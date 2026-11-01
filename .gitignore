@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.build/
+/models/
+/bench/clips/*.wav
+.venv/
+__pycache__/
+.env
