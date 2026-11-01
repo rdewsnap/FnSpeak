@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>FnSpeak</string>
+    <key>CFBundleDisplayName</key>
+    <string>FnSpeak</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.fnspeak.FnSpeak</string>
+    <key>CFBundleExecutable</key>
+    <string>FnSpeak</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>FnSpeak uses the microphone while you hold the Fn key to turn your speech into text. Audio is processed on your Mac and never stored.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>FnSpeak learns the names of your contacts so it spells them correctly when you dictate. Names stay on your Mac.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. They stay on your Mac.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. They stay on your Mac.</string>
+</dict>
+</plist>
