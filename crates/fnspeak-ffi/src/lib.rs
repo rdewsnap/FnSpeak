@@ -2,7 +2,7 @@
 //! `uniffi-bindgen` (see `scripts/build-mac.sh`); a C# binding can come from
 //! the same definitions when the Windows shell lands.
 
-use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
+use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
 use fnspeak_core::context::Style;
 use fnspeak_core::history::History;
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
@@ -77,8 +77,11 @@ pub enum SpeechEngine {
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum CloudProvider {
     Anthropic,
-    /// Groq, OpenRouter, OpenAI, Ollama, LM Studio, FnSpeak Cloud.
+    /// Groq, OpenRouter, OpenAI, Ollama, LM Studio.
     OpenAiCompatible { base_url: String },
+    /// A FnSpeak server's API root (`…/v1`), with the account token as
+    /// the key. Cleanup and meeting summaries both run on the server.
+    FnSpeak { base_url: String },
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -844,12 +847,16 @@ fn build_cleaner(mode: CleanupMode, local: Option<&LocalModel>, cloud: Option<&C
         }
         CleanupMode::Cloud => {
             let cloud = cloud.ok_or_else(|| FnSpeakError::Setup("cloud mode needs a provider".into()))?;
+            if let CloudProvider::FnSpeak { base_url } = &cloud.provider {
+                let token = cloud.api_key.clone().filter(|k| !k.is_empty()).ok_or_else(|| FnSpeakError::Setup("sign in to use the FnSpeak server".into()))?;
+                return Ok(Some(Box::new(FnSpeakCleaner::new(base_url.clone(), token).map_err(setup_err)?)));
+            }
             let make = |model: &str| -> Result<Box<dyn Cleaner>, FnSpeakError> {
                 Ok(match &cloud.provider {
                     CloudProvider::Anthropic => Box::new(
                         AnthropicCleaner::new(cloud.api_key.clone().unwrap_or_default(), Some(model.to_string())).map_err(setup_err)?,
                     ),
-                    CloudProvider::OpenAiCompatible { base_url } => {
+                    CloudProvider::OpenAiCompatible { base_url } | CloudProvider::FnSpeak { base_url } => {
                         Box::new(OpenAiCompatCleaner::new(base_url.clone(), cloud.api_key.clone(), model).map_err(setup_err)?)
                     }
                 })
