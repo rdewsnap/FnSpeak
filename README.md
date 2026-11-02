@@ -53,11 +53,22 @@ Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 
 
 I've also started on a smaller cleanup model so slower Macs can do cleanup locally. Your own recordings are never used for it.
 
+## Connecting an AI assistant
+
+There's a small MCP server in the app bundle so Claude, Cursor or whatever you use can search your dictation history, and later your notes. Nothing leaves the machine.
+
+```json
+{"mcpServers":{"fnspeak":{"command":"/Applications/FnSpeak.app/Contents/MacOS/fnspeak-mcp"}}}
+```
+
+Or for Claude Code: `claude mcp add fnspeak -- /Applications/FnSpeak.app/Contents/MacOS/fnspeak-mcp`. It's read-only and local; add `--allow-write` if you want the assistant to be able to save notes.
+
 ## Layout
 
 ```
 crates/fnspeak-core     the pipeline: STT, filter, vocabulary, cleanup
 crates/fnspeak-ffi      UniFFI bindings for the Mac app
+crates/fnspeak-mcp      the local MCP server
 crates/fnspeak-bench    benchmark CLI
 apps/mac                  the menu bar app (Swift)
 prompts/                  the cleanup prompt
