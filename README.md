@@ -72,6 +72,10 @@ I've also started on a smaller cleanup model so slower Macs can do cleanup local
 
 Or for Claude Code: `claude mcp add fnspeak -- /Applications/FnSpeak.app/Contents/MacOS/fnspeak-mcp`. Add `--allow-write` if you want the assistant to be able to save notes.
 
+## Sync and teams
+
+Everything above works with no account. If you want your notes on two Macs, a shared glossary with your team, or cleanup without running a model or managing a key, the app can sign in to a server. The server is in this repo (`crates/fnspeak-server`), one binary, SQLite or Postgres, docker compose in `deploy/`. Run your own or use mine once it's up. Either way audio never leaves your Mac; the server only sees text you choose to sync.
+
 ## Layout
 
 ```
@@ -79,8 +83,10 @@ crates/fnspeak-core     the pipeline: STT, filter, vocabulary, cleanup, commands
 crates/fnspeak-ffi      UniFFI bindings for the Mac app
 crates/fnspeak-mcp      the local MCP server
 crates/fnspeak-bench    benchmark CLI
+crates/fnspeak-server   optional backend: accounts, teams, sync, hosted cleanup
 apps/mac                  the menu bar app (Swift)
 prompts/                  model prompts
+deploy/                   Dockerfile, compose, Fly config
 ```
 
 Contributions welcome; see CONTRIBUTING.md for how branches work here.
