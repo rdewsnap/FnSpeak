@@ -71,7 +71,7 @@ crates/fnspeak-ffi      UniFFI bindings for the Mac app
 crates/fnspeak-mcp      the local MCP server
 crates/fnspeak-bench    benchmark CLI
 apps/mac                  the menu bar app (Swift)
-prompts/                  the cleanup prompt
+prompts/                  model prompts
 ```
 
 Contributions welcome; see CONTRIBUTING.md for how branches work here.
