@@ -17,3 +17,4 @@ apps/mac/.rust-libs/
 apps/mac/Sources/FnSpeak/Generated/
 apps/mac/Sources/fnspeak_ffiFFI/
 /bench/manifest.tts.jsonl
+
