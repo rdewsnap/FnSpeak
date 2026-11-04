@@ -60,7 +60,7 @@ The cleanup model runs through llama.cpp as a sidecar on localhost. If your Mac 
 cargo run -p fnspeak-bench -- --manifest bench/manifest.example.jsonl --vocab bench/vocab.example.txt
 ```
 
-Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 bench/clips/vocab-01.wav`, and run with `--features whisper,parakeet` for the full pipeline.
+Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 bench/clips/vocab-01.wav`, and run with `--features whisper,parakeet` for the full pipeline. `--beam N` sets Whisper's beam size (1 is greedy), and the table reports STT and cleanup latency separately.
 
 I've also started on a smaller cleanup model so slower Macs can do cleanup locally. Your own recordings are never used for it.
 
