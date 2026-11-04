@@ -32,7 +32,7 @@ final class SyncEngine: ObservableObject {
     private var ownNotesRevision: Int?
     private var ownMeetingsRevision: Int?
     /// Core calls block; they run here, off the main thread.
-    private let worker = DispatchQueue(label: "dev.fnspeak.sync", qos: .utility)
+    private let worker = DispatchQueue(label: "com.fnspeak.sync", qos: .utility)
 
     private static let interval: TimeInterval = 60
     private static let notesPerPush = 200

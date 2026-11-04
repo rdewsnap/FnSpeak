@@ -51,7 +51,7 @@ final class MeetingController: NSObject, ObservableObject {
     private let audio = MeetingAudio()
     private let sink = SegmentSink()
     /// Meeting lifecycle calls, in order. Reads go to a global queue.
-    private let queue = DispatchQueue(label: "dev.fnspeak.meetings", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.fnspeak.meetings", qos: .userInitiated)
     /// The engine the current meeting was started on.
     private var recordingCore: FnSpeakEngine?
     private var subscriptions: Set<AnyCancellable> = []

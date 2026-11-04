@@ -183,7 +183,7 @@ final class Preferences: ObservableObject {
 }
 
 enum Keychain {
-    private static let service = "dev.fnspeak.FnSpeak.api-keys"
+    private static let service = "com.fnspeak.FnSpeak.api-keys"
 
     static func read(account: String) -> String? {
         let query: [String: Any] = [

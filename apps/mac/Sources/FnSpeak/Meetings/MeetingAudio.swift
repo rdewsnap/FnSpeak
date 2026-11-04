@@ -42,7 +42,7 @@ final class MeetingAudio: NSObject, MicLender {
     private let mic = AVAudioEngine()
     private var micResampler: Resampler?
     private var stream: SCStream?
-    private let systemQueue = DispatchQueue(label: "dev.fnspeak.meeting.system-audio", qos: .userInitiated)
+    private let systemQueue = DispatchQueue(label: "com.fnspeak.meeting.system-audio", qos: .userInitiated)
     private var systemResampler: Resampler?
 
     private let lock = NSLock()

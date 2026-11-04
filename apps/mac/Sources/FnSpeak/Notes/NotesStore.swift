@@ -13,7 +13,7 @@ final class NotesStore: ObservableObject {
     /// Set by the app delegate once at launch.
     weak var engine: EngineController?
 
-    private let queue = DispatchQueue(label: "dev.fnspeak.notes", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.fnspeak.notes", qos: .userInitiated)
     private let prefs = Preferences.shared
 
     enum NotesError: LocalizedError {

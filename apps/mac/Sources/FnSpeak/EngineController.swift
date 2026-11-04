@@ -14,7 +14,7 @@ final class EngineController: ObservableObject {
     @Published private(set) var cleanupWarning: String?
 
     private var engine: FnSpeakEngine?
-    private let queue = DispatchQueue(label: "dev.fnspeak.engine", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.fnspeak.engine", qos: .userInitiated)
     private let prefs = Preferences.shared
 
     var isReady: Bool { status == .ready }
@@ -242,7 +242,7 @@ final class EngineController: ObservableObject {
         case .anthropic: provider = .anthropic
         case .groq: provider = .openAiCompatible(baseUrl: "https://api.groq.com/openai/v1")
         case .custom: provider = .openAiCompatible(baseUrl: prefs.customBaseURL)
-        case .fnspeak: provider = .fnspeak(baseUrl: prefs.serverAPIBase)
+        case .fnspeak: provider = .fnSpeak(baseUrl: prefs.serverAPIBase)
         }
         let key = prefs.apiKey
         if prefs.cloudProvider != .custom && (key ?? "").isEmpty { return nil }

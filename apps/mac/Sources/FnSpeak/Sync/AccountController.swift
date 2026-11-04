@@ -193,5 +193,5 @@ final class AccountController: ObservableObject {
 
 extension Notification.Name {
     /// Posted when the user signs in or out.
-    static let accountChanged = Notification.Name("dev.fnspeak.accountChanged")
+    static let accountChanged = Notification.Name("com.fnspeak.accountChanged")
 }

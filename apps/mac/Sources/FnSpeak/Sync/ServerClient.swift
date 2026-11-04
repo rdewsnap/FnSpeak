@@ -5,7 +5,7 @@ import Foundation
 /// the same without an account.
 struct ServerClient {
     /// The hosted service. Self-hosters type their own URL in Settings.
-    static let cloudURL = "https://cloud.fnspeak.app"
+    static let cloudURL = "https://cloud.fnspeak.com"
 
     let baseURL: URL
     var token: String?

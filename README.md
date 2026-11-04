@@ -97,4 +97,4 @@ FnSpeak is free software under the [GNU Affero General Public License](LICENSE),
 
 Use it for anything, at home or at work, at no cost. If you distribute a modified version, or run one as a service for other people, you have to publish your source under the same license.
 
-The name FnSpeak and the icon are not covered by the license. Forks need their own name and icon.
+The name FnSpeak and the keycap icon are not covered by the license. Forks need their own name and icon.

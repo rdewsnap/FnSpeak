@@ -29,7 +29,7 @@ enum Log {
 
     static var fileURL: URL { directory.appendingPathComponent("fnspeak.log") }
 
-    private static let queue = DispatchQueue(label: "dev.fnspeak.log", qos: .utility)
+    private static let queue = DispatchQueue(label: "com.fnspeak.log", qos: .utility)
     private static let maxBytes = 1_000_000
 
     static func error(_ message: @autoclosure () -> String) { write(.error, message()) }

@@ -7,7 +7,7 @@ import UserNotifications
 /// front, or running with the mic in use) during a calendar event. It only
 /// ever suggests; recording starts when you click Start.
 final class MeetingDetector: NSObject {
-    private static let category = "dev.fnspeak.meeting-suggestion"
+    private static let category = "com.fnspeak.meeting-suggestion"
     private static let startAction = "start"
 
     /// Native call apps.
