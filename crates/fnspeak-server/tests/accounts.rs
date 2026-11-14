@@ -133,6 +133,13 @@ async fn app_link_opens_the_app_and_needs_its_verifier() {
     let link = last_link_for(&app, "di@example.com");
     assert!(link.starts_with("http://localhost:8080/v1/auth/verify?token=fsl_"), "{link}");
     assert!(link.ends_with("&app=1"), "{link}");
+    // One click signs the app in, so the email doesn't ask for a paste.
+    {
+        let outbox = app.outbox.lock().unwrap();
+        let html = outbox.last().unwrap().html.clone().unwrap_or_default();
+        assert!(!html.contains("paste it into FnSpeak"), "app email still offers a link to paste");
+        assert!(html.contains("&amp;app=1") || html.contains("&app=1"), "app email lost its button link");
+    }
     let token = app.last_token_for("di@example.com", "token=");
 
     // The token by itself, as a browser or another app would have it.
@@ -163,6 +170,11 @@ async fn app_link_rejects_a_malformed_challenge() {
 async fn a_plain_link_still_works_when_a_verifier_is_not_sent() {
     let app = TestApp::new().await;
     app.call("POST", "/v1/auth/magic-link", None, Some(json!({ "email": "ed@example.com" }))).await;
+    {
+        let outbox = app.outbox.lock().unwrap();
+        let html = outbox.last().unwrap().html.clone().unwrap_or_default();
+        assert!(html.contains("paste it into FnSpeak"), "a plain link's email should still offer the paste");
+    }
     let token = app.last_token_for("ed@example.com", "token=");
     let (status, _) = app.call("POST", "/v1/auth/verify", None, Some(json!({ "token": token }))).await;
     assert_eq!(status, StatusCode::OK);

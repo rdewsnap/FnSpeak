@@ -202,6 +202,7 @@ pub async fn request_link(
         .await?;
     // The app's link always goes through this server's page, which hands it
     // to the app; `app=1` tells the page so.
+    let for_app = challenge.is_some();
     let link = match challenge {
         Some(_) => format!("{}/v1/auth/verify?token={token}&app=1", state.config.base_url),
         None => format!("{}?token={token}", link_target(&state.config, req.return_to.as_deref())?),
@@ -219,7 +220,10 @@ pub async fn request_link(
                 heading: "Sign in to FnSpeak",
                 intro: "Here's your sign-in link. Open it on the Mac where you use FnSpeak.",
                 button: Some(("Sign in", &link)),
-                copy: Some(("Or copy this link and paste it into FnSpeak:", &link)),
+                // The app's link signs in with one click on the Mac that
+                // asked, so there is nothing to paste. A plain link still
+                // offers it, for apps from before that.
+                copy: if for_app { None } else { Some(("Or copy this link and paste it into FnSpeak:", &link)) },
                 note: "The link works once and expires in 15 minutes. If you didn't ask for it, you can ignore this email.",
             })),
         })
