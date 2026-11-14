@@ -221,9 +221,18 @@ final class AccountController: ObservableObject {
         error = nil
     }
 
+    /// Cleanup was on FnSpeak Cloud when the account was signed out.
+    private static let resumeCloudKey = "resumeFnSpeakCloudOnSignIn"
+
     private func didSignIn(token: String, tokenId: String?, me: ServerClient.Me) {
         Keychain.delete(account: Self.linkVerifierAccount)
         Keychain.write(token, account: Preferences.accountKeychainAccount)
+        if UserDefaults.standard.bool(forKey: Self.resumeCloudKey) {
+            UserDefaults.standard.removeObject(forKey: Self.resumeCloudKey)
+            prefs.cloudProvider = .fnspeak
+            prefs.applyProviderDefaults()
+            engine?.reconfigureCleanup()
+        }
         prefs.accountEmail = me.user.email
         prefs.accountUserId = me.user.id
         prefs.accountTokenId = tokenId
@@ -252,6 +261,9 @@ final class AccountController: ObservableObject {
         error = nil
         // Without the token the server can't clean up; stop using it.
         if prefs.cloudProvider == .fnspeak {
+            // Remembered, so signing back in picks it up again. Left on the
+            // stand-in, cleanup would quietly stop: it has no key.
+            UserDefaults.standard.set(true, forKey: Self.resumeCloudKey)
             prefs.cloudProvider = .groq
             prefs.applyProviderDefaults()
             engine?.reconfigureCleanup()
