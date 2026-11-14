@@ -21,9 +21,19 @@ enum Sounds {
     /// Plays a sound by name whether or not sounds are on, so a picker can
     /// let you hear a choice.
     static func play(_ name: String) {
-        guard name != none, let sound = NSSound(named: name) else { return }
-        sound.volume = Float(Preferences.shared.soundVolume)
-        sound.stop()
-        sound.play()
+        guard name != none else { return }
+        let volume = Float(Preferences.shared.soundVolume)
+        // Never on the main thread. Starting a sound waits for the output
+        // device, and AirPods take a second or two to come back from their
+        // call mode when the microphone closes: played inline, the stop
+        // sound held up the text by that long.
+        queue.async {
+            guard let sound = NSSound(named: name) else { return }
+            sound.volume = volume
+            sound.stop()
+            sound.play()
+        }
     }
+
+    private static let queue = DispatchQueue(label: "com.fnspeak.sounds", qos: .userInitiated)
 }
