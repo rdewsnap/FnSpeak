@@ -27,6 +27,7 @@ pub fn filter(text: &str) -> String {
     let tokens = remove_fillers(tokens);
     let tokens = collapse_stutters(tokens);
     let tokens = collapse_repeats(tokens);
+    let tokens = collapse_loops(tokens);
     join(&tokens)
 }
 
@@ -181,9 +182,65 @@ fn capitalize(word: &str) -> String {
     }
 }
 
+/// A run of words has to be at least this long before saying it twice in a
+/// row counts as the speech model looping, not the speaker repeating.
+const LOOP_MIN_WORDS: usize = 5;
+
+/// Drop back-to-back copies of the same passage, keeping the last.
+///
+/// Speech models loop: handed a stretch of silence or a break in the audio
+/// (a microphone switching over mid-sentence), they write the sentence
+/// before it again and again. Nobody dictates the same five or more words
+/// twice running, so a verbatim repeat that long is the model's, not theirs.
+/// Punctuation and capitals are ignored in the comparison, since the copies
+/// often differ in them.
+fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
+    let keys: Vec<String> =
+        tokens.iter().map(|t| t.word.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).collect();
+    let mut keep = vec![true; tokens.len()];
+    let mut i = 0;
+    while i < tokens.len() {
+        let longest = (tokens.len() - i) / 2;
+        // The longest repeat first, so a whole looped sentence goes at once.
+        let repeat = (LOOP_MIN_WORDS..=longest).rev().find(|&n| keys[i..i + n] == keys[i + n..i + 2 * n]);
+        match repeat {
+            Some(n) => {
+                keep[i..i + n].fill(false);
+                i += n;
+            }
+            None => i += 1,
+        }
+    }
+    // A kept copy takes the capital of the dropped one it replaces at the
+    // very start, where there is no full stop before it to earn one.
+    let opening_dropped = keep.first() == Some(&false);
+    let mut out: Vec<Token> = tokens.into_iter().zip(keep).filter(|(_, k)| *k).map(|(t, _)| t).collect();
+    if opening_dropped {
+        if let Some(first) = out.first_mut() {
+            first.word = capitalize(&first.word);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::filter;
+
+    #[test]
+    fn collapses_a_sentence_the_model_looped() {
+        let once = "Let's see if I put my AirPods in on this double tap, what would happen?";
+        let looped = [once; 8].join(" ");
+        assert_eq!(filter(&format!("Hello? Okay. {looped} Now I'm going to carry on.")), format!("Hello? Okay. {once} Now I'm going to carry on."));
+        // Twice is a loop too, and the copies needn't match in punctuation.
+        assert_eq!(filter("we ship the build on friday. We ship the build on Friday"), "We ship the build on Friday");
+    }
+
+    #[test]
+    fn leaves_short_and_partial_repeats_alone() {
+        assert_eq!(filter("No, no, no. Yes it is. Yes it is."), "No, no, no. Yes it is. Yes it is.");
+        assert_eq!(filter("I said we ship on Friday and then we ship on Monday."), "I said we ship on Friday and then we ship on Monday.");
+    }
 
     #[test]
     fn removes_plain_fillers() {
