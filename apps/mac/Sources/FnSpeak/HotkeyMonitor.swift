@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 
 /// Watches the dictation hotkey (Fn by default, see `Hotkey`).
 ///
@@ -38,11 +39,14 @@ final class HotkeyMonitor {
     private var monitors: [Any] = []
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    /// The run loop of the tap's own thread.
+    private var tapLoop: CFRunLoop?
+    private var prefsWatch: AnyCancellable?
     private var upgradeTimer: Timer?
 
     private var triggerDown = false
     /// A recording started by this monitor is running.
-    private var active = false
+    private var active = false { didSet { refreshTapView() } }
     /// When the key went down, on the event's own clock (seconds since boot).
     /// Events can sit in the queue while the microphone starts, so the time
     /// they are handled says nothing about how long the key was held.
@@ -54,14 +58,14 @@ final class HotkeyMonitor {
     private var usedAsModifier = false
     /// The current press was refused or cancelled; ignore it until released.
     private var ignoreUntilRelease = false
-    /// A combo's key-down was consumed, so its key-up should be too.
-    private var comboKeyDown = false
     private var tapTimer: Timer?
 
     private enum Style: String { case hold, toggle, both }
     private var style: Style { Style(rawValue: prefs.triggerStyle) ?? .both }
 
     func start() {
+        // The tap's thread works from a copy of the settings it needs.
+        prefsWatch = prefs.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refreshTapView() }
         if installTap() { return }
         installMonitors()
         // Accessibility is often granted after launch; switch to the tap when it is.
@@ -75,10 +79,11 @@ final class HotkeyMonitor {
     func stop() {
         upgradeTimer?.invalidate()
         removeMonitors()
-        if let tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), tapSource, .commonModes) }
         if let tap { CFMachPortInvalidate(tap) }
+        if let tapLoop { CFRunLoopStop(tapLoop) }
         tap = nil
         tapSource = nil
+        tapLoop = nil
     }
 
     /// A recording was started some other way (the pill's menu) and runs
@@ -100,9 +105,71 @@ final class HotkeyMonitor {
 
     // MARK: - Event sources
 
+    /// A key event, cut down to what the monitor needs, so it can be read
+    /// on the tap's thread and handled on the main one.
+    private struct Key {
+        enum Kind { case flags, down, up }
+        let kind: Kind
+        let keyCode: UInt16
+        let flags: NSEvent.ModifierFlags
+        let isRepeat: Bool
+        /// Seconds since boot, from the event itself.
+        let time: TimeInterval
+
+        init?(_ event: NSEvent) {
+            switch event.type {
+            case .flagsChanged: kind = .flags
+            case .keyDown: kind = .down
+            case .keyUp: kind = .up
+            default: return nil
+            }
+            keyCode = event.keyCode
+            flags = event.modifierFlags
+            isRepeat = kind == .down && event.isARepeat
+            time = event.timestamp
+        }
+
+        init?(_ type: CGEventType, _ event: CGEvent) {
+            switch type {
+            case .flagsChanged: kind = .flags
+            case .keyDown: kind = .down
+            case .keyUp: kind = .up
+            default: return nil
+            }
+            keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
+            isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            time = TimeInterval(event.timestamp) / 1_000_000_000
+        }
+    }
+
+    /// What the tap's thread needs to decide on the spot whether an event
+    /// is kept from other apps. Written on the main thread.
+    private struct TapView {
+        var hotkeyCode: UInt16 = Hotkey.fn.keyCode
+        var hotkeyModifiers: NSEvent.ModifierFlags = []
+        var modifierOnly = true
+        var escapeCancels = true
+        var active = false
+    }
+
+    private let viewLock = NSLock()
+    private var tapView = TapView()
+    /// Only touched on the tap's thread.
+    private var tapComboDown = false
+
+    private func refreshTapView() {
+        let hotkey = prefs.hotkey
+        let view = TapView(hotkeyCode: hotkey.keyCode, hotkeyModifiers: hotkey.modifiers, modifierOnly: hotkey.isModifierOnly,
+                           escapeCancels: prefs.escapeCancels, active: active)
+        viewLock.withLock { tapView = view }
+    }
+
     private func installMonitors() {
         guard monitors.isEmpty else { return }
-        let handler: (NSEvent) -> Void = { [weak self] in _ = self?.process($0) }
+        let handler: (NSEvent) -> Void = { [weak self] in
+            if let key = Key($0) { self?.handle(key) }
+        }
         let types: [NSEvent.EventTypeMask] = [.flagsChanged, .keyDown, .keyUp]
         for type in types {
             monitors.append(NSEvent.addGlobalMonitorForEvents(matching: type, handler: handler) as Any)
@@ -115,6 +182,11 @@ final class HotkeyMonitor {
         monitors.removeAll()
     }
 
+    /// The tap listens on a thread of its own. On the main thread it has to
+    /// wait its turn behind whatever the app is doing, and opening a
+    /// microphone can take seconds (AirPods switching to their call mode).
+    /// macOS switches off a tap that keeps it waiting, and the presses made
+    /// meanwhile are lost: Fn does nothing, or a release is never seen.
     private func installTap() -> Bool {
         guard tap == nil else { return true }
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
@@ -129,79 +201,104 @@ final class HotkeyMonitor {
             eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return false }
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
         tap = port
         tapSource = source
+        refreshTapView()
+        let thread = Thread { [weak self] in
+            let loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(loop, source, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            Log.info("Hotkey tap listening on \(Thread.isMainThread ? "the main thread" : "its own thread")")
+            DispatchQueue.main.async { self?.tapLoop = loop }
+            CFRunLoopRun()
+        }
+        thread.name = "com.fnspeak.hotkey-tap"
+        thread.qualityOfService = .userInteractive
+        thread.start()
         return true
     }
 
+    /// Runs on the tap's thread: decide whether the event is ours to keep,
+    /// hand it to the main thread, and return at once.
     private func tapped(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             Log.error("Hotkey tap was switched off by macOS (\(type == .tapDisabledByTimeout ? "too slow" : "by input")); switching it back on")
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard let nsEvent = NSEvent(cgEvent: event), process(nsEvent) else { return Unmanaged.passUnretained(event) }
-        return nil
+        guard !Self.isSuspended, let key = Key(type, event) else { return Unmanaged.passUnretained(event) }
+        let view = viewLock.withLock { tapView }
+        let mods = key.flags.intersection(Hotkey.relevant)
+        var consume = false
+        switch key.kind {
+        case .flags:
+            break
+        case .down:
+            if key.keyCode == Self.escKeyCode && mods.isEmpty && view.escapeCancels && view.active {
+                consume = true
+            } else if !view.modifierOnly && key.keyCode == view.hotkeyCode && mods == view.hotkeyModifiers {
+                tapComboDown = true
+                consume = true
+            }
+        case .up:
+            if !view.modifierOnly && key.keyCode == view.hotkeyCode {
+                consume = tapComboDown
+                tapComboDown = false
+            }
+        }
+        DispatchQueue.main.async { [weak self] in self?.handle(key) }
+        return consume ? nil : Unmanaged.passUnretained(event)
     }
 
     // MARK: - Events
 
-    /// Returns true if the event should be consumed.
-    private func process(_ event: NSEvent) -> Bool {
-        guard !Self.isSuspended else { return false }
-        switch event.type {
-        case .flagsChanged: return handleFlags(event)
-        case .keyDown: return handleKeyDown(event)
-        case .keyUp: return handleKeyUp(event)
-        default: return false
+    /// Main thread. Events arrive in order, possibly a while after they
+    /// happened; `time` says when.
+    private func handle(_ key: Key) {
+        guard !Self.isSuspended else { return }
+        switch key.kind {
+        case .flags: handleFlags(key)
+        case .down: handleKeyDown(key)
+        case .up: handleKeyUp(key)
         }
     }
 
-    private func handleFlags(_ event: NSEvent) -> Bool {
+    private func handleFlags(_ key: Key) {
         let hotkey = prefs.hotkey
         if hotkey.isModifierOnly {
-            if event.keyCode == hotkey.keyCode {
-                setTrigger(hotkey.isDown(in: event.modifierFlags), at: event.timestamp)
+            if key.keyCode == hotkey.keyCode {
+                setTrigger(hotkey.isDown(in: key.flags), at: key.time)
             }
         } else if triggerDown {
             // Let go of the modifiers before the key: that ends the press too.
-            let held = event.modifierFlags.intersection(Hotkey.relevant)
-            if !held.isSuperset(of: hotkey.modifiers) { setTrigger(false, at: event.timestamp) }
+            let held = key.flags.intersection(Hotkey.relevant)
+            if !held.isSuperset(of: hotkey.modifiers) { setTrigger(false, at: key.time) }
         }
-        return false
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection(Hotkey.relevant)
-        if event.keyCode == Self.escKeyCode && mods.isEmpty && prefs.escapeCancels && active {
-            cancel()
-            return true
+    private func handleKeyDown(_ key: Key) {
+        let mods = key.flags.intersection(Hotkey.relevant)
+        if key.keyCode == Self.escKeyCode && mods.isEmpty && prefs.escapeCancels && active {
+            return cancel()
         }
-        if event.keyCode == Self.zKeyCode && mods == [.control, .option] {
+        if key.keyCode == Self.zKeyCode && mods == [.control, .option] {
             onSwapToRaw?()
-            return false
+            return
         }
 
         let hotkey = prefs.hotkey
         if hotkey.isModifierOnly {
             if triggerDown && !handsFree { usedAsModifier = true }
-            return false
+            return
         }
-        guard event.keyCode == hotkey.keyCode, mods == hotkey.modifiers else { return false }
-        comboKeyDown = true
-        if !event.isARepeat { setTrigger(true, at: event.timestamp) }
-        return true
+        guard key.keyCode == hotkey.keyCode, mods == hotkey.modifiers else { return }
+        if !key.isRepeat { setTrigger(true, at: key.time) }
     }
 
-    private func handleKeyUp(_ event: NSEvent) -> Bool {
+    private func handleKeyUp(_ key: Key) {
         let hotkey = prefs.hotkey
-        guard !hotkey.isModifierOnly, event.keyCode == hotkey.keyCode else { return false }
-        setTrigger(false, at: event.timestamp)
-        let consume = comboKeyDown
-        comboKeyDown = false
-        return consume
+        guard !hotkey.isModifierOnly, key.keyCode == hotkey.keyCode else { return }
+        setTrigger(false, at: key.time)
     }
 
     // MARK: - Trigger
