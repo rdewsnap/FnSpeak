@@ -16,7 +16,13 @@ final class Preferences: ObservableObject {
             case .anthropic: return "Anthropic (Claude)"
             case .groq: return "Groq"
             case .custom: return "Other OpenAI-compatible"
-            case .fnspeak: return "FnSpeak Cloud (or your server)"
+            case .fnspeak:
+                // One choice covers both; say which is in use. The server is
+                // picked on the Account tab, when signing in.
+                let prefs = Preferences.shared
+                if ServerClient.normalize(prefs.serverURL) == ServerClient.normalize(ServerClient.cloudURL) { return "FnSpeak Cloud" }
+                let host = ServerClient.normalize(prefs.serverURL)?.host ?? prefs.serverURL
+                return "Your server (\(host))"
             }
         }
     }

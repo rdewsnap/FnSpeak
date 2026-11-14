@@ -188,7 +188,7 @@ struct AccountTab: View {
                 Text("• **Notes and meetings** (titles, text, summaries, action items and transcript text) only while **Sync** is on. They're private to you unless you share one with a team.")
                 Text("• **Shared items** are readable by every member of that team. Only you can change or delete them.")
                 Text("• **Your teams' glossaries** are downloaded into your vocabulary. Nothing from your own vocabulary is uploaded unless you add it to a team's glossary.")
-                Text("• **Dictation text** is sent for cleanup only when Cleanup uses FnSpeak Cloud (or your server), and **meeting transcripts** for summaries. The server stores token counts, not the text.")
+                Text("• **Dictation text** is sent for cleanup only when Cleanup uses \(Preferences.CloudProviderChoice.fnspeak.label), and **meeting transcripts** for summaries. The server stores token counts, not the text.")
             }
             .font(.callout)
             .foregroundStyle(.secondary)
