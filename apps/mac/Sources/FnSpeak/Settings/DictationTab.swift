@@ -42,6 +42,9 @@ struct DictationTab: View {
                     Text("System default").tag("")
                     ForEach(choices) { Text($0.name).tag($0.id) }
                 }
+                Text("System default follows whatever macOS is using, such as AirPods when they're in. Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops. Pick this Mac's microphone to keep them playing normally.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if micGranted {
                     LabeledContent("Level") { LevelMeterBar(level: meter.level) }
                 } else {

@@ -66,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.addObserver(self, selector: #selector(windowsChanged(_:)), name: name, object: nil)
         }
         recorder.onLevel = { [weak self] in self?.handleLevel($0) }
+        recorder.onFailure = { [weak self] in
+            guard let self, self.phase == .listening else { return }
+            self.hotkeys.recordingEnded()
+            self.cancelRecording()
+            self.overlay.show(.error("Couldn't start the microphone"))
+        }
         hotkeys.onStart = { [weak self] in self?.startRecording() ?? false }
         hotkeys.onFinish = { [weak self] in self?.finishRecording() }
         hotkeys.onCancel = { [weak self] in self?.cancelRecording() }
@@ -267,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
             return true
         } catch {
+            Log.error("Couldn't start recording: \(error.localizedDescription)")
             endLiveDictation()
             overlay.show(.error("Couldn't start the microphone"))
             return false
@@ -295,8 +302,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func finishRecording() {
+        let released = Date()
         let audio = recorder.stop()
+        let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop()
+        let soundMs = Int(Date().timeIntervalSince(released) * 1000) - stopMs
+        if stopMs + soundMs > 50 { Log.debug("After release: stopping the mic took \(stopMs) ms, the sound \(soundMs) ms") }
         phase = .idle
         guard let context = pendingContext else {
             endLiveDictation()
@@ -321,7 +332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.phase = .idle
             switch result {
             case .success(let dictation):
-                Log.info("Dictation ok: stt \(dictation.sttMs) ms after release (\(dictation.sttLiveMs) ms while talking), cleanup \(dictation.cleanupMs) ms (\(dictation.cleanerLabel))")
+                Log.info("Dictation ok: stt \(dictation.sttMs) ms after release (\(dictation.sttLiveMs) ms while talking), cleanup \(dictation.cleanupMs) ms (\(dictation.cleanerLabel)), \(Int(Date().timeIntervalSince(released) * 1000)) ms from release to text")
                 let send = dictation.pressEnter && self.prefs.allowSendCommand
                 guard !dictation.insert.isEmpty else {
                     // "Send it" on its own sends what's already typed.

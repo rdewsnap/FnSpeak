@@ -10,9 +10,11 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .systemLibrary(name: "fnspeak_ffiFFI", path: "Sources/fnspeak_ffiFFI"),
+        // The one thing Swift can't do: catch an Objective-C exception.
+        .target(name: "ObjCGuard", path: "Sources/ObjCGuard"),
         .executableTarget(
             name: "FnSpeak",
-            dependencies: ["fnspeak_ffiFFI"],
+            dependencies: ["fnspeak_ffiFFI", "ObjCGuard"],
             path: "Sources/FnSpeak",
             linkerSettings: [
                 .unsafeFlags([

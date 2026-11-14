@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import ObjCGuard
 import CoreMedia
 import ScreenCaptureKit
 
@@ -108,12 +109,17 @@ final class MeetingAudio: NSObject, MicLender {
 
         let format = input.outputFormat(forBus: 0)
         micResampler = Resampler(from: format)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            self?.handleMic(buffer)
+        // Tapping can raise an Objective-C exception while a microphone is
+        // connecting or changing mode; that must fail the start, not the app.
+        let raised = FNSCatch {
+            input.removeTap(onBus: 0)
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+                self?.handleMic(buffer)
+            }
+            self.mic.prepare()
         }
-        mic.prepare()
         do {
+            if let raised { throw MicFault(reason: raised.reason ?? raised.name.rawValue) }
             try mic.start()
         } catch {
             input.removeTap(onBus: 0)
@@ -122,6 +128,11 @@ final class MeetingAudio: NSObject, MicLender {
             try? input.setVoiceProcessingEnabled(false)
             throw error
         }
+    }
+
+    private struct MicFault: LocalizedError {
+        let reason: String
+        var errorDescription: String? { "The audio system refused: \(reason)" }
     }
 
     /// Starts capturing what the Mac plays. Needs Screen Recording permission.
