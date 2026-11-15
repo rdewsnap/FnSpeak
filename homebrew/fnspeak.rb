@@ -2,8 +2,8 @@
 # After each release, set `version` and `sha256` to the dmg's
 # sha256 from the release job summary (or the SHA256SUMS release asset).
 cask "fnspeak" do
-  version "1.0.2"
-  sha256 "6ed7cc53a55f32b9d5e99f660505d9bf7ee4f66868117db49832574aa64e9b84"
+  version "1.0.3"
+  sha256 "91e48394de00736c9822ffe1e2fcf7a4b2f9ad1886084bb6f52a75ae88888a48"
 
   url "https://github.com/rdewsnap/FnSpeak/releases/download/v#{version}/FnSpeak-#{version}.dmg"
   name "FnSpeak"
