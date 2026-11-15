@@ -293,6 +293,19 @@ final class Overlay {
         return host
     }
 
+    /// For DevTools: the pill in one of its working states, on nothing, so it
+    /// can be laid over other artwork.
+    static func previewView(state: State, level: Float = 0, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
+        let model = Model()
+        model.alignment = alignment
+        model.state = state
+        model.level = level
+        model.scale = scale
+        let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: panelSize.width * scale, height: panelSize.height * scale))
+        return host
+    }
+
     func showMeeting(since: Date, onTap: @escaping () -> Void) {
         meetingSince = since
         model.openMeeting = onTap
@@ -730,7 +743,7 @@ private struct PillView: View {
                 LevelBars(level: model.level, scale: model.scale)
                 Text(handsFree ? "Listening — press \(Preferences.shared.hotkey.displayName) to finish" : "Listening")
             case .working:
-                ProgressView().controlSize(.small)
+                PillSpinner(scale: model.scale)
                 Text("Cleaning up")
             case .pasted:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -961,5 +974,29 @@ private struct LevelBars: View {
             }
         }
         .animation(.easeOut(duration: 0.08), value: level)
+    }
+}
+
+/// The "Cleaning up" spinner. Drawn here in white, because the system one
+/// follows the Mac's appearance and comes out dark grey on the black pill.
+private struct PillSpinner: View {
+    let scale: CGFloat
+    private static let spokes = 8
+    private static let fade: [Double] = [1.0, 0.82, 0.66, 0.52, 0.40, 0.31, 0.25, 0.22]
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            let step = Int(context.date.timeIntervalSinceReferenceDate * 10) % Self.spokes
+            ZStack {
+                ForEach(0..<Self.spokes, id: \.self) { index in
+                    Capsule()
+                        .fill(Color.white.opacity(Self.fade[(step - index + Self.spokes) % Self.spokes]))
+                        .frame(width: 1.8 * scale, height: 4 * scale)
+                        .offset(y: -4.6 * scale)
+                        .rotationEffect(.degrees(Double(index) * 360 / Double(Self.spokes)))
+                }
+            }
+            .frame(width: 14 * scale, height: 14 * scale)
+        }
     }
 }
