@@ -113,12 +113,41 @@ enum TextInserter {
 
         // Slow apps read the clipboard well after ⌘V; restoring too soon
         // pastes the old contents.
-        DispatchQueue.main.asyncAfter(deadline: .now() + restoreDelay) {
-            // Don't clobber something the user copied in the meantime.
-            guard pb.changeCount == changeCount else { return }
-            pb.clearContents()
-            if !saved.isEmpty { pb.writeObjects(saved) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + restoreDelay) {
+            let restorable = saved.filter(filesAnswer)
+            DispatchQueue.main.async {
+                // Don't clobber something the user copied in the meantime.
+                guard pb.changeCount == changeCount else { return }
+                pb.clearContents()
+                if !restorable.isEmpty { pb.writeObjects(restorable) }
+            }
         }
+    }
+
+    /// Whether every file this clipboard item points at can be looked up
+    /// promptly. Writing a file reference makes the pasteboard look the file
+    /// up, and on a volume that has stopped answering (a pulled card, a dead
+    /// share) that never returns. It froze the whole app, pill and all, so an
+    /// item like that is left out of the restore.
+    private static func filesAnswer(_ item: NSPasteboardItem) -> Bool {
+        let paths = [NSPasteboard.PasteboardType.fileURL, NSPasteboard.PasteboardType("NSFilenamesPboardType")]
+            .compactMap { item.string(forType: $0) }
+            .flatMap { value -> [String] in
+                if let url = URL(string: value), url.isFileURL { return [url.path] }
+                let list = value.data(using: .utf8).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String] }
+                return list ?? []
+            }
+        guard !paths.isEmpty else { return true }
+        let answered = DispatchSemaphore(value: 0)
+        // A thread of its own: if the lookup hangs, this is all that's lost.
+        Thread.detachNewThread {
+            var info = stat()
+            for path in paths { _ = stat(path, &info) }
+            answered.signal()
+        }
+        if answered.wait(timeout: .now() + 0.5) == .success { return true }
+        Log.error("Clipboard: a copied file didn't answer, so it wasn't put back")
+        return false
     }
 
     private static func insertViaAccessibility(_ text: String) -> Bool {
