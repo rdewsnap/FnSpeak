@@ -40,9 +40,8 @@ struct Sidebar: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.bottom, 8)
+            .padding(.bottom, 4)
 
-            Divider()
             status
         }
         .background(Theme.sunk.ignoresSafeArea())
