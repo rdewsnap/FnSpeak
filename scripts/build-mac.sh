@@ -40,6 +40,10 @@ FEATURE_ARGS=()
 
 build_rust() {
     echo "==> Building Rust core (features: ${FEATURES:-none})"
+    # The speech library's build script copies its dylibs into target/release/deps
+    # and fails if that folder isn't there. Cargo used to make it first; since
+    # Rust 1.100 it doesn't, so make it here.
+    mkdir -p "$ROOT/target/release/deps"
     cargo build --release -p fnspeak-ffi ${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"} --manifest-path "$ROOT/Cargo.toml"
 
     rm -rf "$LIBS" && mkdir -p "$LIBS"
