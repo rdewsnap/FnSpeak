@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "fnspeak-bench"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "fnspeak-core"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "chrono",
  "log",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "fnspeak-ffi"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "fnspeak-core",
  "log",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "fnspeak-mcp"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "fnspeak-server"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "axum",
