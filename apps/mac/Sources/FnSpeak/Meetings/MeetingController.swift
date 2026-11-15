@@ -503,6 +503,18 @@ final class MeetingController: NSObject, ObservableObject {
         draft = Draft(title: "Weekly product sync", participants: ["Ana", "Sam", "Priya"])
         startedAt = phase == .recording ? Date().addingTimeInterval(-754) : nil
         self.phase = phase
+        // A few lines of talk, so the transcript isn't drawn empty.
+        let lines: [(String, String)] = [
+            ("me", "So the main question is whether we ship the beta on Friday."),
+            ("Priya", "I think Friday works if cleanup runs locally by default."),
+            ("me", "Agreed. Cloud stays opt-in, and pricing copy can wait a week."),
+            ("Sam", "Then I'll review the pgvector migration Tuesday morning."),
+            ("me", "Great. I'll send the release notes Thursday."),
+        ]
+        segments = phase == .recording ? lines.enumerated().map { index, line in
+            Segment(id: Int64(index + 1), meetingId: 0, startedMs: Int64(index) * 9_000, endedMs: Int64(index) * 9_000 + 6_000,
+                    speaker: line.0, raw: line.1, text: line.1)
+        } : []
     }
 
     /// The Meetings page of the main window, on this meeting if there is one.

@@ -134,6 +134,22 @@ final class NotesController: NSObject {
         save(item)
     }
 
+    /// The copy bar's "Add to notes": keep a dictation that had nowhere to go.
+    /// If it was already kept as a note by the setting above, that one counts.
+    func addDictation(_ text: String, completion: @escaping (Bool) -> Void) {
+        let item = RecentDictations.shared.items.first {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == text
+        }
+        if let item, !savedDictations.insert(item.id).inserted { return completion(true) }
+        store.create(text: text, source: .dictation) { [weak self] result in
+            if case .failure = result {
+                if let item { self?.savedDictations.remove(item.id) }
+                return completion(false)
+            }
+            completion(true)
+        }
+    }
+
     private func save(_ item: RecentDictations.Item) {
         guard savedDictations.insert(item.id).inserted else { return }
         store.create(text: item.text, source: .dictation) { [weak self] result in

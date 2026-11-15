@@ -39,7 +39,10 @@ enum DevTools {
             let loadMs = Int(Date().timeIntervalSince(loadStarted) * 1000)
             try? "engine \(engine.status) after \(loadMs) ms\n".write(to: directory.appendingPathComponent("load.txt"), atomically: true, encoding: .utf8)
             selfTest(engine: engine, directory: directory) {
-                let controller = MainWindowController(engine: engine, indexer: indexer, actions: MainWindowActions())
+                // With a meeting controller, so the Meetings page draws what's stored.
+                var actions = MainWindowActions()
+                actions.meetings = MeetingController(engine: engine, overlay: Overlay())
+                let controller = MainWindowController(engine: engine, indexer: indexer, actions: actions)
                 controller.window?.setContentSize(NSSize(width: 1000, height: 700))
                 controller.show(tab: .home)
                 let settings = SettingsWindowController(engine: engine, indexer: indexer)
@@ -138,7 +141,41 @@ enum DevTools {
                         .write(to: directory.appendingPathComponent("copy-bar.png"))
                 }
                 window.close()
-                done()
+                overlay(0)
+            }
+        }
+        /// The pill mid-dictation and the copy bar, on a clear background,
+        /// for artwork (the site's renders are made from these).
+        let overlays: [(String, () -> NSView)] = [
+            ("pill-listening", { Overlay.previewView(state: .listening(handsFree: false), level: 0.62, scale: 4) }),
+            ("pill-listening-quiet", { Overlay.previewView(state: .listening(handsFree: false), level: 0.2, scale: 4) }),
+            ("pill-handsfree", { Overlay.previewView(state: .listening(handsFree: true), level: 0.8, scale: 4) }),
+            ("pill-working", { Overlay.previewView(state: .working, scale: 4) }),
+            ("pill-pasted", { Overlay.previewView(state: .pasted, scale: 4) }),
+            ("pill-learned", { Overlay.previewView(state: .learned("Learned \u{201C}pgvector\u{201D}"), scale: 4) }),
+            ("pill-meeting", { Overlay.previewView(state: .meeting(since: Date().addingTimeInterval(-754)), alignment: .trailing, scale: 4) }),
+            ("copy-bar-clear", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", clear: true) }),
+            ("copy-bar-added", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", note: .added, clear: true) }),
+            ("copy-bar-copied", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", copied: true, clear: true) }),
+        ]
+        func overlay(_ index: Int) {
+            guard index < overlays.count else { return done() }
+            let (name, make) = overlays[index]
+            let view = make()
+            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.contentView = view
+            window.orderFront(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?
+                        .write(to: directory.appendingPathComponent("\(name).png"))
+                }
+                window.close()
+                overlay(index + 1)
             }
         }
         func shoot(_ index: Int) {

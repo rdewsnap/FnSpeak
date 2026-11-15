@@ -116,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AccountController.shared.engine = engine
         SettingsRouter.shared.openSettingsWindow = { [weak self] in self?.showSettingsWindow() }
         notes.showLibrary = { [weak self] in self?.showSettings(tab: .notesPage) }
+        copyBar.saveNote = { [weak self] text, done in
+            guard let self else { return done(false) }
+            self.notes.addDictation(text, completion: done)
+        }
         meetings.showLibrary = { [weak self] in self?.showSettings(tab: .meetingsPage) }
         // Docking a meeting to the edge takes the place of the main window.
         meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }

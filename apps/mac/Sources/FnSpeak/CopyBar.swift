@@ -2,15 +2,22 @@ import AppKit
 import SwiftUI
 
 /// Shown on the right edge of the screen when a dictation had nowhere to go:
-/// the cleaned-up text and one button to copy it. It never takes focus, so
-/// clicking into a field and pasting works straight away.
+/// the cleaned-up text, a button to copy it and one to keep it as a note. It
+/// never takes focus, so clicking into a field and pasting works straight away.
 final class CopyBar {
     final class Model: ObservableObject {
         @Published var text = ""
         @Published var copied = false
+        @Published var note = NoteState.idle
         var copy: () -> Void = {}
+        var addToNotes: () -> Void = {}
         var close: () -> Void = {}
     }
+
+    enum NoteState { case idle, saving, added, failed }
+
+    /// Saves the text as a note and reports whether it worked. Set by the app.
+    var saveNote: ((String, @escaping (Bool) -> Void) -> Void)?
 
     static let width: CGFloat = 320
     /// How long it waits to be used before it goes away by itself.
@@ -32,6 +39,7 @@ final class CopyBar {
         panel.isReleasedWhenClosed = false
         panel.contentView = NSHostingView(rootView: CopyBarView(model: model))
         model.copy = { [weak self] in self?.copy() }
+        model.addToNotes = { [weak self] in self?.addToNotes() }
         model.close = { [weak self] in self?.hide() }
     }
 
@@ -42,6 +50,7 @@ final class CopyBar {
         let current = token
         model.text = text
         model.copied = false
+        model.note = .idle
         place()
         panel.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.lifetime) { [weak self] in
@@ -66,6 +75,25 @@ final class CopyBar {
         }
     }
 
+    private func addToNotes() {
+        guard model.note == .idle || model.note == .failed, let saveNote else { return }
+        model.note = .saving
+        let shown = token
+        saveNote(model.text) { [weak self] saved in
+            DispatchQueue.main.async {
+                // A newer dictation may have taken the bar over while this one saved.
+                guard let self, self.token == shown else { return }
+                self.model.note = saved ? .added : .failed
+                guard saved else { return }
+                self.token += 1
+                let current = self.token
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                    if self?.token == current { self?.hide() }
+                }
+            }
+        }
+    }
+
     /// On the right edge, centred top to bottom. With the pill parked on
     /// that edge too, it sits just inside the pill instead of over it.
     private func place() {
@@ -78,11 +106,12 @@ final class CopyBar {
     }
 
     /// For DevTools.
-    static func previewView(text: String, copied: Bool = false) -> NSView {
+    static func previewView(text: String, copied: Bool = false, note: NoteState = .idle, clear: Bool = false) -> NSView {
         let model = Model()
         model.text = text
         model.copied = copied
-        let host = NSHostingView(rootView: CopyBarView(model: model).padding(20).background(Color.gray))
+        model.note = note
+        let host = NSHostingView(rootView: CopyBarView(model: model).padding(20).background(clear ? Color.clear : Color.gray))
         host.frame = NSRect(origin: .zero, size: NSSize(width: width + 40, height: host.fittingSize.height))
         return host
     }
@@ -90,6 +119,22 @@ final class CopyBar {
 
 private struct CopyBarView: View {
     @ObservedObject var model: CopyBar.Model
+
+    private var noteLabel: String {
+        switch model.note {
+        case .idle, .saving: return "Add to notes"
+        case .added: return "Added"
+        case .failed: return "Try again"
+        }
+    }
+
+    private var noteIcon: String {
+        switch model.note {
+        case .idle, .saving: return "note.text.badge.plus"
+        case .added: return "checkmark"
+        case .failed: return "arrow.clockwise"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -117,19 +162,37 @@ private struct CopyBarView: View {
             .frame(maxHeight: 180)
             .fixedSize(horizontal: false, vertical: true)
 
-            Button { model.copy() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: model.copied ? "checkmark" : "doc.on.doc")
-                    Text(model.copied ? "Copied" : "Copy")
+            HStack(spacing: 8) {
+                Button { model.copy() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.copied ? "checkmark" : "doc.on.doc")
+                        Text(model.copied ? "Copied" : "Copy")
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white))
+                    .contentShape(Capsule())
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.black)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(Color.white))
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+
+                Button { model.addToNotes() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: noteIcon)
+                        Text(noteLabel)
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.18)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(model.note == .idle || model.note == .failed)
+                .help("Keep this as a note")
             }
-            .buttonStyle(.plain)
         }
         .padding(14)
         .frame(width: CopyBar.width)
