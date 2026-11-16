@@ -45,6 +45,12 @@
             </array>
         </dict>
     </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>If you turn on the iPhone link, FnSpeak waits for connections on your network so your iPhone can send it dictations to turn into text.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_fnspeak-link._tcp</string>
+    </array>
     <key>NSAudioCaptureUsageDescription</key>
     <string>FnSpeak records the audio of calls you choose to transcribe, so the other side appears in the meeting notes. No audio is stored.</string>
 </dict>

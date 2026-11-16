@@ -103,6 +103,7 @@ enum AppIcons {
     private static var names: [String: String] = [:]
 
     static func icon(_ bundleId: String) -> NSImage? {
+        if bundleId == PhoneLink.appId { return NSImage(systemSymbolName: "iphone", accessibilityDescription: "iPhone") }
         if let hit = cache[bundleId] { return hit }
         guard let image = AppLookup.icon(for: bundleId) else { return nil }
         cache[bundleId] = image
@@ -111,6 +112,7 @@ enum AppIcons {
 
     /// The app's name, or nothing when it isn't installed any more.
     static func name(_ bundleId: String) -> String? {
+        if bundleId == PhoneLink.appId { return "iPhone" }
         if let hit = names[bundleId] { return hit.isEmpty ? nil : hit }
         let name = AppLookup.url(for: bundleId) == nil ? "" : AppLookup.name(for: bundleId)
         names[bundleId] = name

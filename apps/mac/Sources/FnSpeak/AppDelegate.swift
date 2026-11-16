@@ -35,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pendingContext: Context?
     /// The engine is transcribing the current recording as it goes.
     private var liveDictation = false
-    private var lastInsert: (text: String, appId: String)?
+    /// The raw transcript is kept with it: the engine's last one may be a
+    /// phone dictation that came in since.
+    private var lastInsert: (text: String, appId: String, raw: String)?
     private var started = false
     private var heardSpeech = false
     private var silentSince: Date?
@@ -170,6 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.load()
         hotkeys.start()
         meetings.begin()
+        PhoneLink.shared.begin(engine: engine, isMacDictating: { [weak self] in self?.phase != .idle })
         MainActor.assumeIsolated { SyncEngine.shared.start(engine: engine, meetings: meetings) }
         // Contacts and Calendar prompts wait until onboarding is done.
         if prefs.onboarded { scheduleIndexing() }
@@ -354,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 TextInserter.insert(dictation.insert, bundleId: context.appId)
                 if send { TextInserter.pressReturn() }
-                self.lastInsert = (dictation.insert, context.appId)
+                self.lastInsert = (dictation.insert, context.appId, dictation.raw)
                 // Snippet text isn't something the user dictated; edits to it teach nothing.
                 if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(dictation.insert) }
                 RecentDictations.shared.add(dictation.text)
@@ -417,10 +420,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func swapToRaw() {
-        guard let last = lastInsert, let raw = engine.lastRaw(), !raw.isEmpty,
+        guard let last = lastInsert, !last.raw.isEmpty,
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == last.appId else { return }
+        let raw = last.raw
         TextInserter.replacePrevious(last.text.count, with: raw)
-        lastInsert = (raw, last.appId)
+        lastInsert = (raw, last.appId, raw)
         if prefs.learnFromCorrections { editWatcher.watch(raw) }
     }
 
@@ -469,6 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
+        PhoneLink.shared.shutdown()
         engine.shutdown()
     }
 

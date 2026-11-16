@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case home, history, meetingsPage, notesPage, style, general, dictation, cleanup, vocabulary, snippets, context, notes, meetings, integrations, mcp, account, privacy, advanced, about
+    case home, history, meetingsPage, notesPage, style, general, dictation, cleanup, vocabulary, snippets, context, notes, meetings, integrations, mcp, phone, account, privacy, advanced, about
 
     var id: String { rawValue }
 
@@ -22,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .meetings: return "Meetings"
         case .integrations: return "Connectors"
         case .mcp: return "MCP"
+        case .phone: return "iPhone"
         case .account: return "Account"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
@@ -46,6 +47,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .meetings: return "person.2.wave.2"
         case .integrations: return "puzzlepiece.extension"
         case .mcp: return "sparkles"
+        case .phone: return "iphone"
         case .account: return "person.crop.circle"
         case .privacy: return "hand.raised"
         case .advanced: return "slider.horizontal.3"
@@ -58,7 +60,7 @@ extension SettingsTab {
     /// The top of the sidebar: what you use, as opposed to what you set once.
     /// History has no row of its own: Home shows the latest and links to the rest.
     static let main: [SettingsTab] = [.home, .meetingsPage, .notesPage, .vocabulary, .snippets, .style]
-    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .context, .notes, .meetings, .integrations, .mcp, .account, .privacy, .advanced, .about]
+    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .context, .notes, .meetings, .integrations, .mcp, .phone, .account, .privacy, .advanced, .about]
 
     /// One line under the page title.
     var subtitle: String? {
@@ -75,6 +77,7 @@ extension SettingsTab {
         case .meetings: return "Recording, transcripts and summaries."
         case .integrations: return "Calendars, AI assistants and where your notes can go."
         case .mcp: return "Let your AI search your notes, meetings and dictations."
+        case .phone: return "Dictate on your iPhone and let this Mac turn it into text."
         case .account: return "Optional. Everything works on this Mac without one."
         case .privacy: return "What stays on this Mac, and what you can delete."
         case .advanced: return "Speech engine, models and troubleshooting."
@@ -139,6 +142,7 @@ struct SettingsView: View {
             case .meetings: MeetingsTab()
             case .integrations: ConnectorsTab()
             case .mcp: MCPTab()
+            case .phone: PhoneTab()
             case .account: AccountTab()
             case .privacy: PrivacyTab(engine: engine)
             case .advanced: AdvancedTab(engine: engine)
