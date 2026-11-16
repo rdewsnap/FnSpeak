@@ -24,3 +24,9 @@ git push origin dev:main
 ```
 
 If that push is rejected, `main` has something `dev` doesn't; rebase `dev` onto it first.
+
+## Contributor License Agreement
+
+Before your first pull request can be merged, you sign the [Contributor License Agreement](CLA.md). You keep the copyright in your work. The agreement lets the maintainer license your contribution under other terms as well as the AGPL, and promises that anything accepted is also published under the AGPL.
+
+When you open a pull request, a bot comments with the sentence to reply with. You sign once and it covers your later pull requests.

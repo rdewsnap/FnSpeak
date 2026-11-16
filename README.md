@@ -96,7 +96,7 @@ wordpacks/                known names shared by both apps (phone apps today)
 deploy/                   Dockerfile, compose, Fly config
 ```
 
-Contributions welcome; see CONTRIBUTING.md for how branches work here.
+Contributions welcome; see CONTRIBUTING.md for how branches work here. First-time contributors sign a short [Contributor License Agreement](CLA.md).
 
 ## License
 
