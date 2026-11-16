@@ -3,6 +3,7 @@
 //! the same definitions when the Windows shell lands.
 
 use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
+use fnspeak_core::apps::AppKnowledge;
 use fnspeak_core::context::Style;
 use fnspeak_core::history::History;
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
@@ -226,6 +227,52 @@ impl From<Context> for DictationContext {
     }
 }
 
+/// App knowledge as the settings window shows it.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AppKnowledgeStatus {
+    pub enabled: bool,
+    /// Where the user's own family files go.
+    pub folder: String,
+    /// Families in use, built-in and the user's.
+    pub families: u32,
+    /// How many of those the user added or changed.
+    pub custom: u32,
+    /// Files that couldn't be read, each with the reason.
+    pub errors: Vec<String>,
+}
+
+const APPS_OFF: &str = ".off";
+
+fn apps_dir(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("Apps")
+}
+
+/// The built-in families plus the user's, with a note on the format left in
+/// their folder.
+fn load_app_knowledge(data_dir: &std::path::Path) -> AppKnowledge {
+    let dir = apps_dir(data_dir);
+    if std::fs::create_dir_all(&dir).is_ok() {
+        // Rewritten each launch so it describes this version's format.
+        let _ = std::fs::write(dir.join("README.md"), fnspeak_core::apps::README);
+    }
+    let mut apps = AppKnowledge::with_user_dir(&dir);
+    apps.enabled = !dir.join(APPS_OFF).exists();
+    for error in &apps.errors {
+        eprintln!("fnspeak: skipped an app family file: {error}");
+    }
+    apps
+}
+
+fn app_knowledge_status(apps: &AppKnowledge, data_dir: &std::path::Path) -> AppKnowledgeStatus {
+    AppKnowledgeStatus {
+        enabled: apps.enabled,
+        folder: apps_dir(data_dir).to_string_lossy().into_owned(),
+        families: apps.families().len() as u32,
+        custom: apps.custom_files as u32,
+        errors: apps.errors.clone(),
+    }
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Dictation {
     pub raw: String,
@@ -417,6 +464,7 @@ impl FnSpeakEngine {
                 None
             }
         };
+        pipeline.apps = load_app_knowledge(&dir);
         pipeline.set_cleaner(cleaner);
         Ok(Arc::new(FnSpeakEngine {
             pipeline: Arc::new(Mutex::new(pipeline)),
@@ -482,6 +530,29 @@ impl FnSpeakEngine {
     /// `press_enter`. Off by default: in a chat app it sends the message.
     pub fn set_send_command(&self, enabled: bool) {
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).send_command = enabled;
+    }
+
+    /// Whether each app's own words and commands are applied, the folder
+    /// the user's own family files go in, and any that couldn't be read.
+    pub fn app_knowledge(&self) -> AppKnowledgeStatus {
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        app_knowledge_status(&p.apps, &self.data_dir)
+    }
+
+    /// Switch app knowledge on or off. Remembered across launches.
+    pub fn set_app_knowledge(&self, enabled: bool) {
+        let marker = apps_dir(&self.data_dir).join(APPS_OFF);
+        // If the marker can't be written the setting still holds until quit.
+        let _ = if enabled { std::fs::remove_file(&marker) } else { std::fs::write(&marker, "") };
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).apps.enabled = enabled;
+    }
+
+    /// Read the user's family files again, after they edited one.
+    pub fn reload_app_knowledge(&self) -> AppKnowledgeStatus {
+        let apps = load_app_knowledge(&self.data_dir);
+        let status = app_knowledge_status(&apps, &self.data_dir);
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).apps = apps;
+        status
     }
 
     /// Let go of the speech model and stop the cleanup servers, before the

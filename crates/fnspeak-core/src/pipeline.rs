@@ -980,6 +980,65 @@ mod tests {
         assert_eq!((r.text.as_str(), r.cleaner.as_deref(), r.skipped_cleanup), ("Are there vehicles?", Some("echo"), false));
     }
 
+    fn in_app(app_id: &str) -> DictationContext {
+        DictationContext { app_id: app_id.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_command_never_reaches_the_model() {
+        // The echo is what a model made of it before: one word, no slash.
+        let mut p = pipeline("Slash goal clear.", CleanupMode::Cloud).with_cleaner(Box::new(Echo("GoalClear")));
+        let r = p.dictate(&speech(), &in_app("com.anthropic.claudefordesktop")).unwrap();
+        assert_eq!((r.insert.as_str(), r.cleaner, r.skipped_cleanup), ("/goal clear", None, true));
+        assert_eq!(r.app_families[0], "agents");
+
+        let mut p = pipeline("Git rebase dash i.", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Git rebase I.")));
+        let r = p.dictate(&speech(), &in_app("com.apple.Terminal")).unwrap();
+        assert_eq!((r.insert.as_str(), r.skipped_cleanup), ("git rebase -i", true));
+
+        // The same words in Mail are a sentence, and the model's to clean.
+        let mut p = pipeline("Slash goal clear.", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Slash goal clear.")));
+        let r = p.dictate(&speech(), &in_app("com.apple.mail")).unwrap();
+        assert_eq!((r.insert.as_str(), r.skipped_cleanup), ("Slash goal clear.", true));
+    }
+
+    #[test]
+    fn a_model_that_spells_a_flag_back_out_is_dropped() {
+        let spoken = "So um run it with dash dash force";
+        let mut p = pipeline(spoken, CleanupMode::Cloud).with_cleaner(Box::new(Echo("Run it with force.")));
+        let r = p.dictate(&speech(), &in_app("com.apple.Terminal")).unwrap();
+        assert_eq!(r.text, "So run it with --force");
+        assert!(r.fallback_reason.unwrap().contains("changed a command or symbol"));
+
+        let mut p = pipeline(spoken, CleanupMode::Cloud).with_cleaner(Box::new(Echo("Run it with --force.")));
+        let r = p.dictate(&speech(), &in_app("com.apple.Terminal")).unwrap();
+        assert_eq!((r.text.as_str(), r.cleaner.as_deref()), ("Run it with --force.", Some("echo")));
+    }
+
+    #[test]
+    fn app_rules_work_with_spoken_commands_and_the_cursor() {
+        let mut p = pipeline("Slash clear. Send it.", CleanupMode::FilterOnly);
+        p.send_command = true;
+        let r = p.dictate(&speech(), &in_app("com.anthropic.claudefordesktop")).unwrap();
+        assert_eq!((r.insert.as_str(), r.press_enter), ("/clear", true));
+
+        // A mention after text already in the box still gets its space.
+        let mut p = pipeline("At Priya can you look?", CleanupMode::FilterOnly);
+        let ctx = DictationContext { text_before: "Done.".into(), ..in_app("com.tinyspeck.slackmacgap") };
+        assert_eq!(p.dictate(&speech(), &ctx).unwrap().insert, " @Priya can you look?");
+    }
+
+    #[test]
+    fn the_speech_engine_hears_about_the_app_and_the_user() {
+        let p = pipeline("", CleanupMode::FilterOnly);
+        let hints = p.dictation_hints(&in_app("com.apple.Terminal")).unwrap().vocabulary;
+        assert_eq!(hints[0], "Corvane");
+        assert!(hints.contains(&"kubectl".to_string()));
+        assert!(hints.len() <= VOCAB_PER_DICTATION);
+        // Nothing from a family in an app no family lists.
+        assert_eq!(p.dictation_hints(&in_app("com.example.unknown")).unwrap().vocabulary, ["Corvane"]);
+    }
+
     #[test]
     fn raw_mode_leaves_triggers_alone() {
         let p = pipeline("grab a time on my calendar link", CleanupMode::Raw);

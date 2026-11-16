@@ -62,6 +62,10 @@ struct Args {
     /// to do once the speaker stops. Uses the last cleanup model given.
     #[arg(long)]
     live: bool,
+    /// Leave out what FnSpeak knows about each app (its commands, symbols
+    /// and vocabulary), to see what that layer adds.
+    #[arg(long)]
+    no_app_knowledge: bool,
     /// Write per-clip outputs here as JSONL.
     #[arg(long)]
     details: Option<PathBuf>,
@@ -212,6 +216,7 @@ fn main() -> Result<()> {
             let mut vocab = VocabIndex::in_memory()?;
             vocab.add_terms(Source::User, &vocab_terms)?;
             let mut pipeline = Pipeline::new(Box::new(FixedTranscript(String::new())), vocab, spec.mode());
+            pipeline.apps.enabled = !args.no_app_knowledge;
             pipeline.set_cleaner(cleaner);
 
             let label = format!("{source_name} → {}", spec.label());
@@ -242,6 +247,7 @@ fn main() -> Result<()> {
             let mut vocab = VocabIndex::in_memory()?;
             vocab.add_terms(Source::User, &vocab_terms)?;
             let mut pipeline = Pipeline::new(engine, vocab, spec.mode());
+            pipeline.apps.enabled = !args.no_app_knowledge;
             pipeline.set_cleaner(cleaner);
 
             let mut score = Score::default();

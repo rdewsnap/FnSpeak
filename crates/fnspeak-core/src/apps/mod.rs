@@ -44,6 +44,10 @@ const BUILTIN: &[(&str, &str)] = &[
     ("trackers", include_str!("families/trackers.toml")),
 ];
 
+/// How to write a family file. Put in the user's folder so the format is
+/// at hand where the files go.
+pub const README: &str = include_str!("families/README.md");
+
 /// One family file.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -188,6 +192,8 @@ pub struct AppKnowledge {
     pub enabled: bool,
     /// Files in the user's folder that couldn't be read, with the reason.
     pub errors: Vec<String>,
+    /// How many files from the user's folder are in use.
+    pub custom_files: usize,
 }
 
 /// Top-level lists. In TOML a key written after a `[table]` header belongs
@@ -248,7 +254,8 @@ impl AppKnowledge {
                 Err(e) => errors.push(format!("{name}: {e}")),
             }
         }
-        Self::from_families(Self::merge(user, BUILTIN_FAMILIES.clone()), errors)
+        let custom_files = user.len();
+        AppKnowledge { custom_files, ..Self::from_families(Self::merge(user, BUILTIN_FAMILIES.clone()), errors) }
     }
 
     /// User families in front; one that shares an id with a built-in family
@@ -273,7 +280,7 @@ impl AppKnowledge {
                 }
             }
         }
-        AppKnowledge { families, indexes, enabled: true, errors }
+        AppKnowledge { families, indexes, enabled: true, errors, custom_files: 0 }
     }
 
     pub fn families(&self) -> &[Family] {

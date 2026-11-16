@@ -7,6 +7,7 @@ struct ContextTab: View {
     let indexer: PersonalIndexer
 
     @State private var accessibilityGranted = ContextReader.requestAccessibility(prompt: false)
+    @State private var appKnowledge: AppKnowledgeStatus?
 
     /// Password managers and the like, offered as one-click exclusions.
     private static let suggestions: [(name: String, ids: [String])] = [
@@ -51,6 +52,23 @@ struct ContextTab: View {
                                 accessibilityGranted = ContextReader.requestAccessibility(prompt: false)
                             }
                         }
+                    }
+                }
+            }
+
+            KitSection(title: "App words and commands") {
+                Toggle("Write commands and symbols the way each app expects", isOn: appKnowledgeBinding)
+                    .disabled(appKnowledge == nil)
+                Text("In a coding agent “slash goal clear” types /goal clear, in a terminal “git rebase dash i” types git rebase -i, and in Slack “pound general” types #general. In Mail the same words stay words.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let status = appKnowledge {
+                    HStack {
+                        Button("Open folder") { NSWorkspace.shared.open(URL(fileURLWithPath: status.folder)) }
+                        Button("Reload") { loadAppKnowledge(reload: true) }
+                        Text(Self.summary(of: status)).font(.callout).foregroundStyle(.secondary)
+                    }
+                    ForEach(status.errors, id: \.self) { error in
+                        Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     }
                 }
             }
@@ -100,7 +118,35 @@ struct ContextTab: View {
                 AddAppMenu(title: "Add app…", excluding: Set(prefs.insertionOverrides.keys)) { prefs.insertionOverrides[$0] = "ax" }
             }
         }
-        .onAppear { accessibilityGranted = ContextReader.requestAccessibility(prompt: false) }
+        .onAppear {
+            accessibilityGranted = ContextReader.requestAccessibility(prompt: false)
+            loadAppKnowledge(reload: false)
+        }
+    }
+
+    private static func summary(of status: AppKnowledgeStatus) -> String {
+        let yours = status.custom == 0 ? "Add your own apps and commands in the folder." : "\(status.custom) of your own files in use."
+        return "\(status.families) kinds of app. \(yours)"
+    }
+
+    /// The engine may be busy with a dictation, so ask off the main thread.
+    private func loadAppKnowledge(reload: Bool) {
+        guard let core = engine.core else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let status = reload ? core.reloadAppKnowledge() : core.appKnowledge()
+            DispatchQueue.main.async { appKnowledge = status }
+        }
+    }
+
+    private var appKnowledgeBinding: Binding<Bool> {
+        Binding(
+            get: { appKnowledge?.enabled ?? true },
+            set: { enabled in
+                appKnowledge?.enabled = enabled
+                guard let core = engine.core else { return }
+                DispatchQueue.global(qos: .userInitiated).async { core.setAppKnowledge(enabled: enabled) }
+            }
+        )
     }
 
     private func methodBinding(_ bundleId: String) -> Binding<String> {
