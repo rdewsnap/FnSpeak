@@ -176,7 +176,14 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
     let (said, written) = (marked(input), marked(output));
     for (mark, token) in &written {
         let kept = said.iter().any(|(_, t)| t.eq_ignore_ascii_case(token));
-        let spoken = MARKS.iter().filter(|(m, _)| m == mark).any(|(_, cues)| cues.iter().any(|cue| input_words.iter().any(|w| w == cue)));
+        // The word for the symbol has to sit right next to the word it
+        // marks: "pound general" can become "#general", but "a pound of
+        // coffee" can't become "#coffee".
+        let marked_words = words(token);
+        let cues = MARKS.iter().filter(|(m, _)| m == mark).flat_map(|(_, cues)| cues.iter());
+        let spoken = marked_words.first().zip(marked_words.last()).is_some_and(|(first, last)| {
+            cues.clone().any(|cue| input_words.windows(2).any(|pair| (pair[0] == *cue && pair[1] == *first) || (pair[0] == *last && pair[1] == *cue)))
+        });
         if !kept && !spoken {
             return Err(CleanupError::Rejected(format!("added a symbol that wasn't said: {token}")));
         }
@@ -406,6 +413,10 @@ mod tests {
         assert!(guardrail("ping at priya about the launch", "Ping @Priya about the launch.", &[]).is_ok());
         assert!(guardrail("push with dash dash force", "Push with --force.", &[]).is_ok());
         assert!(guardrail("it fixes issue number 42", "It fixes issue #42.", &[]).is_ok());
+        assert!(guardrail("use the force flag", "Use --force.", &[]).is_ok());
+        // The word was said, but not about this.
+        assert!(guardrail("a pound of coffee and I'm at Priya's place", "#coffee at Priya's place", &[]).is_err());
+        assert!(guardrail("look at the dash board for priya", "Look at the --board for @Priya.", &[]).is_err());
         // Marks that aren't commands: a list, a negative number, a fraction.
         assert!(guardrail("first eggs second milk", "- eggs\n- milk", &[]).is_ok());
         assert!(guardrail("it dropped to minus 5 or so and or less", "It dropped to -5 or so and/or less.", &[]).is_ok());

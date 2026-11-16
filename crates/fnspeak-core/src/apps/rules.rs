@@ -236,6 +236,12 @@ fn long_flag(toks: &[Tok], i: usize, p: &Profile) -> Option<(usize, String)> {
     None
 }
 
+/// "-m", "--force": a flag the speech model already wrote as one.
+fn written_flag(tok: &Tok) -> bool {
+    let name = tok.word.trim_start_matches('-');
+    tok.word.starts_with('-') && tok.word.len() - name.len() <= 2 && name.chars().next().is_some_and(char::is_alphabetic)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Tool,
@@ -264,9 +270,21 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
     let mut has_symbol = false;
     let mut i = 1;
     while i < toks.len() {
-        if quoted_at(i) {
+        if quoted_at(i) || p.quote_after.contains(&toks[i].word) {
             has_symbol = true;
             break;
+        }
+        // A whole flag at once: "force with lease" has a prose word in it.
+        if let Some((used, _)) = long_flag(toks, i, p) {
+            has_symbol = true;
+            i += used;
+            continue;
+        }
+        // The speech model sometimes writes the flag itself.
+        if written_flag(&toks[i]) {
+            has_symbol = true;
+            i += 1;
+            continue;
         }
         if let Some(n) = symbol_at(i) {
             has_symbol = true;
@@ -300,6 +318,8 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
         let mut flag = None;
         if let Some((used, text)) = long_flag(toks, i, p) {
             flag = Some((used, text));
+        } else if written_flag(&toks[i]) {
+            flag = Some((1, toks[i].word.clone()));
         } else if let Some((n, symbol)) = said_any(toks, i, &short) {
             if let Some(next) = toks.get(i + n).filter(|t| t.is_alphanumeric()) {
                 // After a plain argument, a dash and a whole word is a
@@ -391,7 +411,7 @@ fn cell_range(toks: &[Tok], i: usize) -> Option<(usize, String)> {
 /// "Equals sum of B2 through B10" → "=SUM(B2:B10)". Only when every word
 /// after the function is a reference, a number or a joining word.
 fn formula(toks: &[Tok], p: &Profile) -> Option<String> {
-    if !p.has("formula") || toks.len() < 3 || toks[0].low() != "equals" {
+    if !p.has("formula") || toks.len() < 3 || !matches!(toks[0].low().as_str(), "equals" | "equal") {
         return None;
     }
     let function = toks[1].word.to_uppercase();
@@ -482,7 +502,18 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
             let expected = i == 0
                 || toks[i - 1].trail.ends_with(':')
                 || matches!(prev_low(i).as_str(), "at" | "to" | "is" | "email" | "address" | "cc" | "bcc" | "from" | "contact");
-            let name_ok = !tok.word.is_empty() && tok.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            let name_ok = !tok.word.is_empty() && !tok.is_stop() && tok.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            // The speech model often joins the domain itself: "sam at example.com".
+            let joined = toks.get(i + 2).filter(|t| {
+                let mut labels = t.word.rsplit('.');
+                let tld = labels.next().unwrap_or_default().to_lowercase();
+                t.word.contains('.') && is_tld(&tld) && labels.all(|l| !l.is_empty() && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+            });
+            if let Some(domain) = joined.filter(|_| expected && name_ok) {
+                out.wrote(format!("{low}@{}", domain.word.to_lowercase()), tok, domain);
+                i += 3;
+                continue;
+            }
             if let Some((used, domain)) = dotted(i + 2, &is_tld).filter(|_| expected && name_ok) {
                 out.wrote(format!("{low}@{}", domain.to_lowercase()), tok, &toks[i + 1 + used]);
                 i += 2 + used;

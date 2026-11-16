@@ -26,8 +26,7 @@ functions = [
 vocabulary = ["VLOOKUP", "XLOOKUP", "HLOOKUP", "SUMIFS", "COUNTIFS", "IFERROR", "TEXTJOIN", "Airtable", "pivot table"]
 
 hints = [
-  "A cell is a column letter and a row number with no space (B2). A range has a colon (B2:B10).",
-  "A formula starts with an equals sign and has its function in capitals: =SUM(B2:B10).",
+  "Keep cell references such as B2 and formulas such as =SUM(B2:B10) exactly as written.",
 ]
 
 [heard]

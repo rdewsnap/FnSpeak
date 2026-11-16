@@ -18,8 +18,7 @@ rules = ["units"]
 vocabulary = ["Figma", "FigJam", "Dev Mode", "auto layout", "kerning", "SVG", "PNG", "HSL", "RGB", "Penpot"]
 
 hints = [
-  "A colour is a hash and hex digits with no spaces: #FF5733.",
-  "Layer and component names are short labels, not sentences, and keep their slashes: Button/Primary.",
+  "Keep colour codes such as #FF5733 and sizes such as 16px exactly as written.",
 ]
 
 [heard]

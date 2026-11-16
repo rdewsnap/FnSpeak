@@ -23,7 +23,7 @@ titles = [" - Google Docs"]
 vocabulary = ["Notion", "Obsidian", "Logseq", "Evernote", "Confluence", "Markdown", "backlink", "wikilink"]
 
 hints = [
-  "A tag said as 'hashtag word' is written #word. Otherwise 'pound', 'dash' and 'slash' are ordinary words here.",
+  "Keep #tags and `code` exactly as written. Words like 'pound', 'dash' and 'slash' are ordinary words here.",
 ]
 
 [heard]

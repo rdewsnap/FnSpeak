@@ -20,7 +20,6 @@ vocabulary = ["Claude Code", "CLAUDE.md", "AGENTS.md", "Codex", "Gemini CLI", "M
 
 hints = [
   "A message that starts with a slash command keeps it exactly as written, such as /goal clear.",
-  "An at sign in front of a file path mentions that file: @src/main.rs.",
 ]
 
 [heard]

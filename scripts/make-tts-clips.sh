@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Turn bench/tts.jsonl into 16 kHz WAV clips with macOS `say`, and write
-# bench/manifest.tts.jsonl pointing at them.
+# bench/manifest.tts.jsonl pointing at them. Nothing is played aloud.
+#
+#   scripts/make-tts-clips.sh          # bench/tts.jsonl      → bench/manifest.tts.jsonl
+#   scripts/make-tts-clips.sh apps     # bench/tts.apps.jsonl → bench/manifest.apps.tts.jsonl
 set -euo pipefail
 cd "$(dirname "$0")/../bench"
 mkdir -p clips
 VOICE="${VOICE:-Samantha}"
-python3 - "$VOICE" <<'PY'
+SET="${1:+$1.}"
+python3 - "$VOICE" "tts.${SET}jsonl" "manifest.${1:+$1.}tts.jsonl" <<'PY'
 import json, subprocess, sys
-voice = sys.argv[1]
+voice, source, manifest = sys.argv[1:4]
 out = []
-for line in open("tts.jsonl"):
+for line in open(source):
     line = line.strip()
     if not line or line.startswith("//"):
         continue
@@ -18,6 +22,6 @@ for line in open("tts.jsonl"):
     subprocess.run(["say", "-v", voice, "-o", wav, "--file-format=WAVE", "--data-format=LEI16@16000", clip.pop("say")], check=True)
     clip["audio"] = wav
     out.append(json.dumps(clip))
-open("manifest.tts.jsonl", "w").write("\n".join(out) + "\n")
+open(manifest, "w").write("\n".join(out) + "\n")
 print(f"wrote {len(out)} clips with voice {voice}")
 PY

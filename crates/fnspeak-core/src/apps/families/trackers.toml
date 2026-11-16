@@ -18,8 +18,7 @@ vocabulary = [
 ]
 
 hints = [
-  "An issue or pull request is referred to as #123, or by its key, such as ENG-123, with no spaces.",
-  "Addressing someone by name with 'at' is written @name.",
+  "Keep issue references such as #123 and ENG-123, and @mentions, exactly as written.",
 ]
 
 [heard]

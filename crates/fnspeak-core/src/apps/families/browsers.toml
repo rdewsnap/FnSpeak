@@ -21,9 +21,5 @@ apps = [
 
 vocabulary = ["DuckDuckGo", "Chromium"]
 
-hints = [
-  "A spoken web address such as 'github dot com slash foo' is written github.com/foo.",
-]
-
 [heard]
 "duck duck go" = "DuckDuckGo"

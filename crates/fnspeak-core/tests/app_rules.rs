@@ -68,6 +68,13 @@ const CONVERTS: &[(At, &str, &str)] = &[
     (app(TERMINAL), "git log dash dash oneline dash n 5", "git log --oneline -n 5"),
     (app(TERMINAL), "git checkout dash b feature dash login", "git checkout -b feature-login"),
     (app(TERMINAL), "Git status.", "git status"),
+    // What the speech engines really wrote for these (from the spoken clips).
+    (app(TERMINAL), "Git push dash dash force with lease.", "git push --force-with-lease"),
+    (app(TERMINAL), "git commit -m fix the login bug", "git commit -m \"fix the login bug\""),
+    (app(TERMINAL), "C D tilde slash projects slash fnspeak.", "cd ~/projects/fnspeak"),
+    (app(TERMINAL), "npm install dash dash save dash dev type script.", "npm install --save-dev typescript"),
+    (app(NUMBERS), "Equal sum of B2 through B10.", "=SUM(B2:B10)"),
+    (app(MAIL), "You can reach me at Sam at Example.com.", "You can reach me at sam@example.com."),
     (app(TERMINAL), "Cargo test dash p fnspeak dash core", "cargo test -p fnspeak-core"),
     (app(TERMINAL), "docker compose up dash d", "docker compose up -d"),
     (app(TERMINAL), "kubectl get pods dash n kube dash system", "kubectl get pods -n kube-system"),
@@ -179,6 +186,8 @@ const UNCHANGED: &[(At, &str)] = &[
     (app(MAIL), "At Priya's request, I moved it."),
     (app(MAIL), "At Sam, can you review this?"),
     (app(MAIL), "I'll be there at five."),
+    (app(MAIL), "I looked at it at example.com yesterday."),
+    (app(TERMINAL), "The -m flag is the one you want."),
     (app(MAIL), "He's at example level, not expert."),
     // "pound", "hash" and "hashtag" as words.
     (app(SLACK), "a pound of coffee"),

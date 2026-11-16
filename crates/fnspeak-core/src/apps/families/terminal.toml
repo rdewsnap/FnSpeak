@@ -78,6 +78,8 @@ dotfiles = [
 "z shell" = "zsh"
 "zed shell" = "zsh"
 "x args" = "xargs"
+"c d" = "cd"
+"type script" = "typescript"
 
 # Tools and their subcommands, checked against each tool's own help
 # (git help -a, gh --help, cargo --list, pnpm help, docker --help,

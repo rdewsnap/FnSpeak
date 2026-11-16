@@ -32,8 +32,7 @@ titles = [" - Slack"]
 vocabulary = ["Slackbot", "WhatsApp", "iMessage", "Mattermost", "huddle", "DM", "emoji", "GIF"]
 
 hints = [
-  "Addressing someone by name with 'at' is written @name. A channel said with 'pound' or 'hash' is written #channel.",
-  "Elsewhere 'at', 'pound' and 'slash' are ordinary words and stay as said.",
+  "Keep @mentions and #channels exactly as written. Do not add one the speaker did not say.",
 ]
 
 # Names "pound" turns into a channel wherever it's said. Any other name

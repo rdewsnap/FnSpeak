@@ -18,8 +18,7 @@ sites = [
 vocabulary = ["Bluesky", "Mastodon", "Fediverse", "LinkedIn", "TikTok", "subreddit", "retweet", "AMA", "TIL"]
 
 hints = [
-  "A hashtag is written #word with no space. A handle said with 'at' is written @name.",
-  "On Reddit, 'r slash name' is written r/name.",
+  "Keep #hashtags and @handles exactly as written. Do not add one the speaker did not say.",
 ]
 
 [heard]
