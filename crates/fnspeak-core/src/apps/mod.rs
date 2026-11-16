@@ -1,0 +1,607 @@
+//! What each kind of app expects: its vocabulary, its commands, and which
+//! spoken words stand for symbols there.
+//!
+//! Apps are grouped into families (terminals, chat, mail, ...). Each family
+//! is one TOML file in `families/`, built into the binary. Files with the
+//! same shape in the user's `Apps` folder add to a built-in family (same
+//! `id`) or define a new one, and win wherever the two disagree.
+//!
+//! The context decides which families apply: the app's bundle id first, then
+//! the page (URL or window title) for browsers, and the window title for
+//! tools that run inside another app, such as a coding agent in a terminal.
+//! The result is a [`Profile`], which the rule stage in [`rules`] and the
+//! cleanup prompt both read.
+
+pub mod rules;
+
+use crate::context::{DictationContext, Style};
+use crate::vocab::learn::{heard_key, is_ordinary_phrase};
+use crate::vocab::{normalize, LearnedCorrection, Source, Suggestion, VocabIndex};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// The family every profile ends with: rules that hold in any app.
+pub const COMMON: &str = "common";
+/// Window titles name the page in these apps unless a family says otherwise.
+const BROWSERS: &str = "browsers";
+
+const BUILTIN: &[(&str, &str)] = &[
+    ("agents", include_str!("families/agents.toml")),
+    ("ai_chat", include_str!("families/ai_chat.toml")),
+    ("browsers", include_str!("families/browsers.toml")),
+    ("chat", include_str!("families/chat.toml")),
+    ("code_hosts", include_str!("families/code_hosts.toml")),
+    ("common", include_str!("families/common.toml")),
+    ("design", include_str!("families/design.toml")),
+    ("docs", include_str!("families/docs.toml")),
+    ("editors", include_str!("families/editors.toml")),
+    ("mail", include_str!("families/mail.toml")),
+    ("sheets", include_str!("families/sheets.toml")),
+    ("social", include_str!("families/social.toml")),
+    ("terminal", include_str!("families/terminal.toml")),
+    ("trackers", include_str!("families/trackers.toml")),
+];
+
+/// One family file.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Family {
+    pub id: String,
+    pub name: String,
+    /// The writing style for these apps when the user hasn't picked one.
+    pub style: Option<Style>,
+    /// Bundle ids (or Windows exe names), any case.
+    pub apps: Vec<String>,
+    pub app_prefixes: Vec<String>,
+    /// URL substrings.
+    pub sites: Vec<String>,
+    /// Window-title substrings, looked at inside the families in `inside`.
+    pub titles: Vec<String>,
+    /// Where `titles` count. Empty means browsers.
+    pub inside: Vec<String>,
+    /// Other families whose entries these apps also use.
+    pub include: Vec<String>,
+    /// Terms the speech model should expect here, most important first.
+    pub vocabulary: Vec<String>,
+    /// Conventions that need judgment, for the cleanup model.
+    pub hints: Vec<String>,
+    /// What gets transcribed, lowercase, and what was meant.
+    pub heard: BTreeMap<String, String>,
+    pub slash: Slash,
+    /// Command-line tools and their subcommands.
+    pub tools: BTreeMap<String, Vec<String>>,
+    /// Long flags with a hyphen in them, so "dash dash no verify" joins up.
+    pub flags: Vec<String>,
+    /// Flags whose value is free text and gets quoted.
+    pub quote_after: Vec<String>,
+    pub extensions: Vec<String>,
+    pub dotfiles: Vec<String>,
+    pub tlds: Vec<String>,
+    pub channels: Vec<String>,
+    /// Names that take "@" at the start of a sentence whatever their case.
+    pub mentions: Vec<String>,
+    pub functions: Vec<String>,
+    pub units: BTreeMap<String, String>,
+    /// Rules with nothing to configure, switched on by name.
+    pub rules: Vec<String>,
+    pub symbol: Vec<Symbol>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Slash {
+    pub position: Position,
+    /// "slash" plus any word is a command, not only the listed ones.
+    pub any: bool,
+    pub commands: Vec<String>,
+}
+
+/// Where "slash" has to be said for it to start a command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Position {
+    /// First words of the dictation.
+    #[default]
+    Dictation,
+    /// First words of the dictation, in an empty field.
+    Field,
+    /// First words of the dictation, at the start of a line.
+    Line,
+}
+
+/// A spoken form and the symbol it stands for. `rule` names the position
+/// it's allowed in; see [`rules`] for the list.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Symbol {
+    pub say: Vec<String>,
+    pub write: String,
+    pub rule: String,
+    /// For `command_line` symbols: "both", "none" or "spaced".
+    pub glue: String,
+}
+
+/// A slash command as spoken and as typed.
+#[derive(Clone, Debug)]
+pub struct SlashCommand {
+    pub words: Vec<String>,
+    pub write: String,
+    pub position: Position,
+}
+
+/// Everything that applies to one dictation, most specific family first.
+#[derive(Clone, Debug, Default)]
+pub struct Profile {
+    pub ids: Vec<String>,
+    /// The most specific family's name.
+    pub name: String,
+    pub vocabulary: Vec<String>,
+    pub hints: Vec<String>,
+    pub heard: Vec<LearnedCorrection>,
+    pub slash: Vec<SlashCommand>,
+    pub slash_any: Option<Position>,
+    pub tools: HashMap<String, HashSet<String>>,
+    /// Spoken words and the flag they make, longest first.
+    pub flags: Vec<(Vec<String>, String)>,
+    pub quote_after: HashSet<String>,
+    pub extensions: HashSet<String>,
+    pub dotfiles: Vec<(Vec<String>, String)>,
+    pub tlds: HashSet<String>,
+    pub channels: HashSet<String>,
+    pub mentions: HashSet<String>,
+    pub functions: HashSet<String>,
+    pub units: HashMap<String, String>,
+    pub rules: HashSet<String>,
+    pub symbols: Vec<Symbol>,
+}
+
+impl Profile {
+    pub fn is(&self, family: &str) -> bool {
+        self.ids.iter().any(|id| id == family)
+    }
+
+    pub fn has(&self, rule: &str) -> bool {
+        self.rules.contains(rule)
+    }
+
+    /// Symbols for one rule, as (spoken words, written), longest first.
+    pub(crate) fn spoken(&self, rule: &str) -> Vec<(Vec<String>, &Symbol)> {
+        let mut out: Vec<(Vec<String>, &Symbol)> = self
+            .symbols
+            .iter()
+            .filter(|s| s.rule == rule)
+            .flat_map(|s| s.say.iter().map(move |say| (say.split_whitespace().map(str::to_lowercase).collect(), s)))
+            .collect();
+        out.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
+        out
+    }
+}
+
+pub struct AppKnowledge {
+    /// The user's families first, so they're matched first.
+    families: Vec<Family>,
+    /// A sound-alike index per family with vocabulary.
+    indexes: HashMap<String, VocabIndex>,
+    /// Off, and every app gets an empty profile.
+    pub enabled: bool,
+    /// Files in the user's folder that couldn't be read, with the reason.
+    pub errors: Vec<String>,
+}
+
+/// Top-level lists. In TOML a key written after a `[table]` header belongs
+/// to that table, so one of these turning up as a tool or a misheard phrase
+/// means the file has its lists below its tables.
+const LIST_KEYS: &[&str] = &[
+    "apps", "app_prefixes", "sites", "titles", "inside", "include", "vocabulary", "hints", "flags", "quote_after", "extensions", "dotfiles",
+    "tlds", "channels", "mentions", "functions", "rules", "name", "id", "style",
+];
+
+/// Read one family file. `fallback_id` names it when it has no `id`.
+fn parse(text: &str, fallback_id: &str) -> Result<Family, String> {
+    let mut family: Family = toml::from_str(text).map_err(|e| e.to_string().trim().to_string())?;
+    if family.id.is_empty() {
+        family.id = fallback_id.to_lowercase();
+    }
+    let misplaced = family.tools.keys().chain(family.heard.keys()).chain(family.units.keys()).find(|k| LIST_KEYS.contains(&k.as_str()));
+    if let Some(key) = misplaced {
+        return Err(format!("`{key}` is written after a [table] and was read as part of it; move it above the first [table]"));
+    }
+    if let Some(symbol) = family.symbol.iter().find(|s| !rules::SYMBOL_RULES.contains(&s.rule.as_str())) {
+        return Err(format!("unknown symbol rule `{}`; the rules are {}", symbol.rule, rules::SYMBOL_RULES.join(", ")));
+    }
+    if let Some(rule) = family.rules.iter().find(|r| !rules::PLAIN_RULES.contains(&r.as_str())) {
+        return Err(format!("unknown rule `{rule}`; the rules are {}", rules::PLAIN_RULES.join(", ")));
+    }
+    Ok(family)
+}
+
+static BUILTIN_FAMILIES: LazyLock<Vec<Family>> =
+    LazyLock::new(|| BUILTIN.iter().map(|(id, text)| parse(text, id).unwrap_or_else(|e| panic!("families/{id}.toml: {e}"))).collect());
+
+impl Default for AppKnowledge {
+    fn default() -> Self {
+        Self::builtin()
+    }
+}
+
+impl AppKnowledge {
+    pub fn builtin() -> Self {
+        Self::from_families(BUILTIN_FAMILIES.clone(), Vec::new())
+    }
+
+    /// The built-in families plus every `.toml` file in `dir`. A file that
+    /// doesn't parse is skipped and reported in `errors`.
+    pub fn with_user_dir(dir: &Path) -> Self {
+        let mut user = Vec::new();
+        let mut errors = Vec::new();
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .map(|entries| entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect())
+            .unwrap_or_default();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| parse(&text, &stem)) {
+                Ok(family) => user.push(family),
+                Err(e) => errors.push(format!("{name}: {e}")),
+            }
+        }
+        Self::from_families(Self::merge(user, BUILTIN_FAMILIES.clone()), errors)
+    }
+
+    /// User families in front; one that shares an id with a built-in family
+    /// is folded into it, user entries first.
+    fn merge(user: Vec<Family>, builtin: Vec<Family>) -> Vec<Family> {
+        let mut out: Vec<Family> = Vec::new();
+        for family in user.into_iter().chain(builtin) {
+            match out.iter_mut().find(|f| f.id == family.id) {
+                Some(existing) => existing.absorb(family),
+                None => out.push(family),
+            }
+        }
+        out
+    }
+
+    fn from_families(families: Vec<Family>, errors: Vec<String>) -> Self {
+        let mut indexes = HashMap::new();
+        for family in families.iter().filter(|f| !f.vocabulary.is_empty()) {
+            if let Ok(mut index) = VocabIndex::in_memory() {
+                if index.add_terms(Source::Project, &family.vocabulary).is_ok() {
+                    indexes.insert(family.id.clone(), index);
+                }
+            }
+        }
+        AppKnowledge { families, indexes, enabled: true, errors }
+    }
+
+    pub fn families(&self) -> &[Family] {
+        &self.families
+    }
+
+    fn family(&self, id: &str) -> Option<&Family> {
+        self.families.iter().find(|f| f.id == id)
+    }
+
+    /// The families for this context, most specific first: the page or the
+    /// tool inside the app, then the app itself.
+    fn matching(&self, ctx: &DictationContext) -> Vec<&Family> {
+        let app = ctx.app_id.to_lowercase();
+        let base = (!app.is_empty())
+            .then(|| {
+                self.families
+                    .iter()
+                    .find(|f| f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase())))
+            })
+            .flatten();
+        let mut found: Vec<&Family> = Vec::new();
+        if let Some(url) = ctx.url.as_deref() {
+            found.extend(self.families.iter().find(|f| f.sites.iter().any(|s| url.contains(s.as_str()))));
+        }
+        if found.is_empty() && !ctx.window_title.is_empty() {
+            if let Some(base) = base {
+                let inside = |f: &Family| if f.inside.is_empty() { base.id == BROWSERS } else { f.inside.contains(&base.id) };
+                found.extend(
+                    self.families.iter().find(|f| f.id != base.id && inside(f) && f.titles.iter().any(|t| ctx.window_title.contains(t.as_str()))),
+                );
+            }
+        }
+        if let Some(base) = base {
+            if !found.iter().any(|f| f.id == base.id) {
+                found.push(base);
+            }
+        }
+        found
+    }
+
+    /// The style these apps are written in, when a family sets one.
+    pub fn style(&self, ctx: &DictationContext) -> Option<Style> {
+        self.matching(ctx).iter().find_map(|f| f.style)
+    }
+
+    pub fn resolve(&self, ctx: &DictationContext) -> Profile {
+        if !self.enabled {
+            return Profile::default();
+        }
+        // Each family, then what it includes, then what's common to all.
+        let mut order: Vec<&Family> = Vec::new();
+        let mut queue: Vec<&Family> = self.matching(ctx);
+        let direct: Vec<&str> = queue.iter().map(|f| f.id.as_str()).collect();
+        queue.reverse();
+        while let Some(family) = queue.pop() {
+            if order.iter().any(|f| f.id == family.id) {
+                continue;
+            }
+            order.push(family);
+            queue.extend(family.include.iter().rev().filter_map(|id| self.family(id)));
+        }
+        if let Some(common) = self.family(COMMON) {
+            if !order.iter().any(|f| f.id == COMMON) {
+                order.push(common);
+            }
+        }
+
+        let mut p = Profile { name: order.first().filter(|f| f.id != COMMON).map(|f| f.name.clone()).unwrap_or_default(), ..Default::default() };
+        let mut seen_symbols: HashSet<(String, String)> = HashSet::new();
+        for f in order {
+            p.ids.push(f.id.clone());
+            extend_unique(&mut p.vocabulary, &f.vocabulary);
+            extend_unique(&mut p.hints, &f.hints);
+            for (heard, corrected) in &f.heard {
+                let heard = heard_key(heard);
+                if !heard.is_empty() && !p.heard.iter().any(|c| c.heard == heard) {
+                    p.heard.push(LearnedCorrection { heard, corrected: corrected.clone() });
+                }
+            }
+            for command in &f.slash.commands {
+                let name = command.trim_start_matches('/');
+                let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+                if !words.is_empty() && !p.slash.iter().any(|c| c.words == words) {
+                    p.slash.push(SlashCommand { words, write: format!("/{name}"), position: f.slash.position });
+                }
+            }
+            // Included families lend their commands, not their leniency.
+            if f.slash.any && p.slash_any.is_none() && direct.contains(&f.id.as_str()) {
+                p.slash_any = Some(f.slash.position);
+            }
+            for (tool, subcommands) in &f.tools {
+                p.tools.entry(tool.to_lowercase()).or_default().extend(subcommands.iter().map(|s| s.to_lowercase()));
+            }
+            for flag in &f.flags {
+                let words: Vec<String> = flag.trim_start_matches('-').split('-').map(str::to_lowercase).collect();
+                if !p.flags.iter().any(|(w, _)| *w == words) {
+                    p.flags.push((words, flag.clone()));
+                }
+            }
+            for name in &f.dotfiles {
+                let words: Vec<String> = name.trim_start_matches('.').split('.').map(str::to_lowercase).collect();
+                if !p.dotfiles.iter().any(|(w, _)| *w == words) {
+                    p.dotfiles.push((words, format!(".{}", name.trim_start_matches('.'))));
+                }
+            }
+            p.quote_after.extend(f.quote_after.iter().cloned());
+            p.extensions.extend(f.extensions.iter().map(|s| s.to_lowercase()));
+            p.tlds.extend(f.tlds.iter().map(|s| s.to_lowercase()));
+            p.channels.extend(f.channels.iter().map(|s| s.to_lowercase()));
+            p.mentions.extend(f.mentions.iter().map(|s| s.to_lowercase()));
+            p.functions.extend(f.functions.iter().map(|s| s.to_uppercase()));
+            for (spoken, written) in &f.units {
+                p.units.entry(spoken.to_lowercase()).or_insert_with(|| written.clone());
+            }
+            p.rules.extend(f.rules.iter().cloned());
+            for symbol in &f.symbol {
+                // The first family to define a spoken form for a rule keeps
+                // it; an empty `write` there switches it off.
+                let fresh: Vec<String> = symbol.say.iter().filter(|say| seen_symbols.insert((symbol.rule.clone(), say.to_lowercase()))).cloned().collect();
+                if !fresh.is_empty() && !symbol.write.is_empty() {
+                    p.symbols.push(Symbol { say: fresh, ..symbol.clone() });
+                }
+            }
+        }
+        p.flags.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
+        p.dotfiles.sort_by_key(|(words, _)| std::cmp::Reverse(words.len()));
+        p.slash.sort_by_key(|c| std::cmp::Reverse(c.words.len()));
+        p
+    }
+
+    /// Spans of `text` that sound like a term from the profile's families.
+    pub fn suggest(&self, profile: &Profile, text: &str) -> Vec<Suggestion> {
+        let mut out: Vec<Suggestion> = Vec::new();
+        for id in &profile.ids {
+            let Some(found) = self.indexes.get(id).and_then(|index| index.suggest(text).ok()) else { continue };
+            for s in found {
+                // Only the same letters with different spacing or capitals
+                // ("git hub", "type script"). Sound-alikes are listed by
+                // hand in `heard`: a family's terms are too many, and too
+                // close to ordinary words, to trust a phonetic guess.
+                if normalize(&s.heard) != normalize(&s.term) {
+                    continue;
+                }
+                // A product named after a word ("Linear", "Warp") mustn't
+                // capitalize the word every time it's said.
+                if s.heard.to_lowercase() == s.term.to_lowercase() && is_ordinary_phrase(&s.heard) {
+                    continue;
+                }
+                if out.iter().all(|o| s.end <= o.start || s.start >= o.end) {
+                    out.push(s);
+                }
+            }
+        }
+        out.sort_by_key(|s| s.start);
+        out
+    }
+}
+
+impl Family {
+    /// Fold a later family with the same id into this one. What's here
+    /// already comes first and wins.
+    fn absorb(&mut self, other: Family) {
+        if self.name.is_empty() {
+            self.name = other.name;
+        }
+        self.style = self.style.or(other.style);
+        for (mine, theirs) in [
+            (&mut self.apps, other.apps),
+            (&mut self.app_prefixes, other.app_prefixes),
+            (&mut self.sites, other.sites),
+            (&mut self.titles, other.titles),
+            (&mut self.inside, other.inside),
+            (&mut self.include, other.include),
+            (&mut self.vocabulary, other.vocabulary),
+            (&mut self.hints, other.hints),
+            (&mut self.flags, other.flags),
+            (&mut self.quote_after, other.quote_after),
+            (&mut self.extensions, other.extensions),
+            (&mut self.dotfiles, other.dotfiles),
+            (&mut self.tlds, other.tlds),
+            (&mut self.channels, other.channels),
+            (&mut self.mentions, other.mentions),
+            (&mut self.functions, other.functions),
+            (&mut self.rules, other.rules),
+            (&mut self.slash.commands, other.slash.commands),
+        ] {
+            extend_unique(mine, &theirs);
+        }
+        self.slash.any |= other.slash.any;
+        if self.slash.commands.is_empty() || self.slash.position == Position::default() {
+            self.slash.position = other.slash.position;
+        }
+        for (k, v) in other.heard {
+            self.heard.entry(k).or_insert(v);
+        }
+        for (k, v) in other.units {
+            self.units.entry(k).or_insert(v);
+        }
+        for (tool, subcommands) in other.tools {
+            extend_unique(self.tools.entry(tool).or_default(), &subcommands);
+        }
+        self.symbol.extend(other.symbol);
+    }
+}
+
+fn extend_unique(into: &mut Vec<String>, from: &[String]) {
+    for item in from {
+        if !into.contains(item) {
+            into.push(item.clone());
+        }
+    }
+}
+
+/// The style the built-in families give an app, for callers without an
+/// [`AppKnowledge`] to hand.
+pub fn builtin_style(app_id: &str, url: Option<&str>) -> Option<Style> {
+    static KNOWLEDGE: LazyLock<Vec<Family>> = LazyLock::new(|| BUILTIN_FAMILIES.clone());
+    let app = app_id.to_lowercase();
+    if let Some(url) = url {
+        if let Some(style) = KNOWLEDGE.iter().filter(|f| f.sites.iter().any(|s| url.contains(s.as_str()))).find_map(|f| f.style) {
+            return Some(style);
+        }
+    }
+    KNOWLEDGE
+        .iter()
+        .find(|f| f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase())))
+        .and_then(|f| f.style)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(app: &str, title: &str, url: Option<&str>) -> DictationContext {
+        DictationContext { app_id: app.into(), window_title: title.into(), url: url.map(String::from), ..Default::default() }
+    }
+
+    #[test]
+    fn every_built_in_family_parses_and_is_named() {
+        let k = AppKnowledge::builtin();
+        assert_eq!(k.families().len(), BUILTIN.len());
+        for f in k.families() {
+            assert!(!f.name.is_empty(), "{} has no name", f.id);
+            for id in f.include.iter().chain(&f.inside) {
+                assert!(k.family(id).is_some(), "{} refers to unknown family {id}", f.id);
+            }
+            for command in &f.slash.commands {
+                assert!(command.starts_with('/') && command.len() > 1, "{}: {command}", f.id);
+            }
+            for symbol in &f.symbol {
+                assert!(rules::SYMBOL_RULES.contains(&symbol.rule.as_str()), "{}: unknown symbol rule {}", f.id, symbol.rule);
+            }
+            for rule in &f.rules {
+                assert!(rules::PLAIN_RULES.contains(&rule.as_str()), "{}: unknown rule {rule}", f.id);
+            }
+        }
+    }
+
+    #[test]
+    fn no_app_is_in_two_families() {
+        let k = AppKnowledge::builtin();
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        for f in k.families() {
+            for app in &f.apps {
+                if let Some(other) = seen.insert(app.to_lowercase(), &f.id) {
+                    panic!("{app} is in both {other} and {}", f.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_by_app_page_and_title() {
+        let k = AppKnowledge::builtin();
+        assert_eq!(k.resolve(&ctx("com.tinyspeck.slackmacgap", "", None)).ids, ["chat", "common"]);
+        assert_eq!(k.resolve(&ctx("com.jetbrains.intellij", "", None)).ids[0], "editors");
+        // A page in a browser: the page's family, then the browser's.
+        let docs = k.resolve(&ctx("com.google.Chrome", "Plan - Google Docs - Google Chrome", None));
+        assert_eq!(&docs.ids[..2], ["docs", "browsers"]);
+        let x = k.resolve(&ctx("com.apple.Safari", "", Some("https://x.com/home")));
+        assert_eq!(&x.ids[..2], ["social", "browsers"]);
+        // A coding agent in a terminal.
+        let agent = k.resolve(&ctx("com.mitchellh.ghostty", "✳ Claude Code", None));
+        assert_eq!(&agent.ids[..2], ["agents", "terminal"]);
+        // A page title means nothing outside a browser.
+        assert_eq!(k.resolve(&ctx("com.apple.mail", "Re: the plan - Google Docs", None)).ids[0], "mail");
+        assert_eq!(k.resolve(&ctx("com.example.unknown", "", None)).ids, ["common"]);
+    }
+
+    #[test]
+    fn switched_off_means_an_empty_profile() {
+        let mut k = AppKnowledge::builtin();
+        k.enabled = false;
+        let p = k.resolve(&ctx("com.apple.Terminal", "", None));
+        assert!(p.ids.is_empty() && p.symbols.is_empty() && p.slash.is_empty());
+    }
+
+    #[test]
+    fn user_files_add_to_and_override_the_built_ins() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("agents.toml"),
+            "id = \"agents\"\nvocabulary = [\"Corvane\"]\n[slash]\ncommands = [\"/ship-it\"]\n[[symbol]]\nsay = [\"dash dash\"]\nwrite = \"\"\nrule = \"long_flag\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("mine.toml"), "name = \"Mine\"\napps = [\"com.apple.Terminal\"]\nvocabulary = [\"zellij\"]\n").unwrap();
+        std::fs::write(dir.path().join("broken.toml"), "apps = \"not a list\"\n").unwrap();
+        let k = AppKnowledge::with_user_dir(dir.path());
+        assert_eq!(k.errors.len(), 1);
+        assert!(k.errors[0].starts_with("broken.toml"));
+
+        let agent = k.resolve(&ctx("com.anthropic.claudefordesktop", "", None));
+        assert_eq!(agent.vocabulary[0], "Corvane");
+        assert!(agent.slash.iter().any(|c| c.write == "/ship-it" && c.words == ["ship", "it"]));
+        assert!(agent.slash.iter().any(|c| c.write == "/clear"), "built-in commands are still there");
+        assert!(agent.spoken("long_flag").iter().all(|(words, _)| words.join(" ") != "dash dash"));
+
+        // A user family that claims an app takes it from the built-in one.
+        let mine = k.resolve(&ctx("com.apple.Terminal", "", None));
+        assert_eq!(mine.ids, ["mine", "common"]);
+    }
+
+    #[test]
+    fn family_vocabulary_is_matched_by_sound() {
+        let k = AppKnowledge::builtin();
+        let p = k.resolve(&ctx("com.apple.Terminal", "", None));
+        let s = k.suggest(&p, "push it to git hub");
+        assert_eq!(s.first().map(|s| (s.heard.as_str(), s.term.as_str())), Some(("git hub", "GitHub")));
+    }
+}

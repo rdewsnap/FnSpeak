@@ -1,0 +1,33 @@
+# Email. Prose: "slash", "dash", "pound" and "hashtag" are words here. Only
+# spoken addresses convert, and that rule is common to every app.
+name = "Mail"
+
+apps = [
+  "com.apple.mail",                # Mail (read from the app)
+  "com.microsoft.Outlook",         # Outlook (Homebrew cask)
+  "com.readdle.SparkDesktop",      # Spark (Homebrew cask)
+  "com.readdle.smartemail-Mac",    # Spark, App Store build
+  "com.superhuman.electron",       # Superhuman (Homebrew cask)
+  "com.mimestream.Mimestream",     # Mimestream (Homebrew cask)
+  "org.mozilla.thunderbird",       # Thunderbird (Homebrew cask)
+  "ch.protonmail.desktop",         # Proton Mail (Homebrew cask)
+  "com.fastmail.mac.Fastmail",     # Fastmail (Homebrew cask)
+]
+sites = [
+  "mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "app.fastmail.com",
+  "mail.proton.me",
+]
+# Seen in Chrome: "Inbox (12) - name@gmail.com - Gmail".
+titles = [" - Gmail"]
+
+vocabulary = ["Gmail", "CC", "BCC", "RSVP", "EOD", "OOO", "FYI", "ASAP"]
+
+hints = [
+  "A greeting such as 'Hi Sam,' and a sign-off such as 'Thanks,' each get their own line.",
+]
+
+[heard]
+"e o d" = "EOD"
+"o o o" = "OOO"
+"r s v p" = "RSVP"
+"f y i" = "FYI"

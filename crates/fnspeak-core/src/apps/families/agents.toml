@@ -1,0 +1,59 @@
+# Coding agents: Claude Code, Codex and Gemini CLI, in a terminal or in
+# their own app. A message that opens with "slash" is a command.
+name = "Coding agents"
+style = "code"
+
+apps = [
+  "com.anthropic.claudefordesktop",   # Claude (read from the app)
+  "com.openai.codex",                 # Codex (read from the app)
+]
+sites = ["claude.ai/code", "chatgpt.com/codex"]
+
+# How a terminal or editor window is known to be running one. Claude Code
+# puts a glyph and the task in the tab title; the exact text isn't documented.
+titles = ["Claude Code", "✳", "Codex", "Gemini CLI"]
+inside = ["terminal", "editors"]
+
+include = ["terminal"]
+
+vocabulary = ["Claude Code", "CLAUDE.md", "AGENTS.md", "Codex", "Gemini CLI", "MCP", "subagent", "worktree"]
+
+hints = [
+  "A message that starts with a slash command keeps it exactly as written, such as /goal clear.",
+  "An at sign in front of a file path mentions that file: @src/main.rs.",
+]
+
+[heard]
+"cloud code" = "Claude Code"
+"clawed code" = "Claude Code"
+"claude md" = "CLAUDE.md"
+"agents md" = "AGENTS.md"
+"m c p" = "MCP"
+
+[slash]
+position = "dictation"
+# These apps take custom commands too, so one unlisted word after "slash" is
+# a command here. Add your own multi-word ones in your Apps folder.
+any = true
+commands = [
+  # Claude Code, https://code.claude.com/docs/en/commands (read 2026-11-16)
+  "/add-dir", "/advisor", "/agents", "/artifacts", "/autocompact", "/autofix-pr", "/background", "/batch",
+  "/branch", "/btw", "/bug", "/cd", "/chrome", "/clear", "/code-review", "/color", "/compact", "/config",
+  "/context", "/copy", "/cost", "/debug", "/deep-research", "/desktop", "/diff", "/doctor", "/effort",
+  "/exit", "/export", "/fast", "/feedback", "/fewer-permission-prompts", "/focus", "/fork", "/goal",
+  "/help", "/hooks", "/ide", "/import", "/init", "/insights", "/install-github-app", "/install-slack-app",
+  "/keybindings", "/list-agents", "/login", "/logout", "/loop", "/mcp", "/memory", "/mobile", "/model",
+  "/output-style", "/permissions", "/plan", "/plugin", "/privacy-settings", "/recap", "/release-notes",
+  "/reload-plugins", "/reload-skills", "/remote-control", "/remote-env", "/rename", "/restart", "/resume",
+  "/review", "/rewind", "/run", "/sandbox", "/schedule", "/security-review", "/simplify", "/skill-doctor",
+  "/skills", "/stats", "/status", "/statusline", "/stop", "/subtask", "/tasks", "/team-onboarding",
+  "/teleport", "/terminal-setup", "/theme", "/tui", "/ultrareview", "/update-config", "/upgrade", "/usage",
+  "/usage-credits", "/verify", "/voice", "/web-setup", "/workflows",
+  # Codex CLI, codex-rs/tui/src/slash_command.rs in openai/codex (read 2026-11-16)
+  "/approve", "/apps", "/archive", "/debug-config", "/delete", "/experimental", "/keymap", "/memories",
+  "/mention", "/new", "/plugins", "/presets", "/ps", "/pwd", "/quit", "/raw", "/side", "/subagents",
+  "/title", "/vim", "/warnings", "/worktree",
+  # Gemini CLI, docs/reference/commands.md in google-gemini/gemini-cli (read 2026-11-16)
+  "/about", "/auth", "/chat", "/commands", "/compress", "/directory", "/docs", "/editor", "/extensions",
+  "/policies", "/privacy", "/restore", "/settings", "/setup-github", "/tools",
+]

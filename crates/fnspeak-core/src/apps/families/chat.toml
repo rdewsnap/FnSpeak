@@ -1,0 +1,92 @@
+# Chat and messaging. Mentions, channels and slash commands, each only in
+# the position the app reads them in.
+name = "Chat and messaging"
+style = "casual"
+
+apps = [
+  "com.tinyspeck.slackmacgap",           # Slack (Homebrew cask)
+  "com.hnc.Discord",                     # Discord (read from the app)
+  "com.microsoft.teams2",                # Microsoft Teams (Homebrew cask)
+  "com.microsoft.teams",                 # Microsoft Teams classic (Homebrew cask)
+  "com.apple.MobileSMS",                 # Messages (read from the app)
+  "net.whatsapp.WhatsApp",               # WhatsApp (Homebrew cask)
+  "ru.keepcoder.Telegram",               # Telegram (read from the app)
+  "org.whispersystems.signal-desktop",   # Signal (Homebrew cask)
+  "com.facebook.archon",                 # Messenger
+  "im.riot.app",                         # Element (Homebrew cask)
+  "Mattermost.Desktop",                  # Mattermost (Homebrew cask)
+  "slack.exe",
+  "discord.exe",
+  "whatsapp.exe",
+  "telegram.exe",
+]
+sites = [
+  "slack.com", "discord.com", "teams.microsoft.com", "teams.live.com", "web.whatsapp.com",
+  "web.telegram.org", "messages.google.com", "chat.google.com", "mail.google.com/chat", "messenger.com",
+  "app.element.io",
+]
+# Slack's tab title ends this way. The others aren't confirmed, so they're
+# only known by URL.
+titles = [" - Slack"]
+
+vocabulary = ["Slackbot", "WhatsApp", "iMessage", "Mattermost", "huddle", "DM", "emoji", "GIF"]
+
+hints = [
+  "Addressing someone by name with 'at' is written @name. A channel said with 'pound' or 'hash' is written #channel.",
+  "Elsewhere 'at', 'pound' and 'slash' are ordinary words and stay as said.",
+]
+
+# Names "pound" turns into a channel wherever it's said. Any other name
+# needs "in", "to" or "join" in front: "post it in pound launch".
+channels = [
+  "general", "random", "announcements", "engineering", "eng", "design", "marketing", "sales", "support",
+  "dev", "devops", "product", "hiring", "help", "feedback", "bugs", "standup", "team", "ops", "social",
+  "introductions", "off-topic", "releases", "incidents", "alerts",
+]
+
+# These take "@" at the start of a sentence whatever their case.
+mentions = ["here", "channel", "everyone"]
+
+# Tables come last: a plain list written after one would be read as part of it.
+[heard]
+"slack bot" = "Slackbot"
+"whats app" = "WhatsApp"
+
+# Only in an empty message box, and only these.
+[slash]
+position = "field"
+commands = [
+  # Slack, https://slack.com/help/articles/201259356-Slash-commands-in-Slack (read 2026-11-16)
+  "/remind", "/dm", "/msg", "/invite", "/archive", "/leave", "/mute", "/status", "/dnd", "/huddle", "/topic",
+  "/rename", "/remove", "/kick", "/search", "/shrug", "/gif", "/collapse", "/expand", "/snippet", "/send",
+  "/people", "/mentions", "/saved", "/drafts", "/downloads", "/shortcuts", "/darkmode", "/notifications",
+  "/feedback", "/workflow", "/description", "/browse",
+  # Discord. From third-party lists; Discord's own help pages wouldn't load.
+  "/me", "/spoiler", "/nick", "/tableflip", "/unflip", "/tts", "/thread", "/giphy", "/tenor",
+  # Microsoft Teams, https://support.microsoft.com/en-us/office/use-commands-in-teams-88f61508-284d-417f-a53d-9e082164050b
+  "/apps", "/available", "/away", "/brb", "/busy", "/chat", "/code", "/goto", "/hide", "/leavechat", "/loop",
+  "/meetnow", "/offline", "/participants", "/record", "/reset", "/schedulemessage", "/settings", "/unmute",
+  "/window", "/workflows",
+]
+
+# "At Priya, can you look": only where a sentence opens with a name.
+[[symbol]]
+say = ["at"]
+write = "@"
+rule = "mention"
+
+# Said outright, anywhere.
+[[symbol]]
+say = ["at sign", "at mention"]
+write = "@"
+rule = "prefix"
+
+[[symbol]]
+say = ["pound", "hash", "hashtag"]
+write = "#"
+rule = "channel"
+
+[[symbol]]
+say = ["backtick", "back tick"]
+write = "`"
+rule = "wrap"

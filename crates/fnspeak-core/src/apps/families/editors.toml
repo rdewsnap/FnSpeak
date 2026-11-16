@@ -1,0 +1,52 @@
+# Code editors and IDEs. They have terminals and agent panels in them, so
+# everything terminals know applies here too.
+name = "Code editors"
+style = "code"
+
+apps = [
+  "com.apple.dt.Xcode",              # Xcode (read from the app)
+  "com.microsoft.VSCode",            # VS Code (read from the app)
+  "com.microsoft.VSCodeInsiders",    # VS Code Insiders (Homebrew cask)
+  "com.vscodium",                    # VSCodium (Homebrew cask)
+  "com.todesktop.230313mzl4w4u92",   # Cursor (read from the app)
+  "dev.zed.Zed",                     # Zed (Homebrew cask)
+  "com.sublimetext.4",               # Sublime Text (Homebrew cask)
+  "com.google.android.studio",       # Android Studio (Homebrew cask)
+  "code.exe",
+  "cursor.exe",
+]
+# IntelliJ, PyCharm, WebStorm, CLion, GoLand, Rider, RubyMine, PhpStorm,
+# DataGrip and RustRover all start with this (Homebrew casks).
+app_prefixes = ["com.jetbrains."]
+sites = ["replit.com", "codesandbox.io"]
+
+include = ["terminal"]
+
+vocabulary = [
+  "TypeScript", "JavaScript", "SwiftUI", "PostgreSQL", "SQLite", "JSON", "YAML", "TOML", "OAuth", "GraphQL",
+  "gRPC", "useState", "useEffect", "Node.js", "Next.js", "ESLint", "webpack", "Vite", "Tauri", "UIKit",
+  "Xcode", "regex", "enum", "struct", "tuple", "boolean", "async", "CocoaPods", "Kotlin", "Gradle", "Redis",
+  "monorepo", "middleware", "linter",
+]
+
+hints = [
+  "Identifiers keep their code spelling: useState, parse_config, MyViewController.",
+]
+
+[heard]
+"type script" = "TypeScript"
+"java script" = "JavaScript"
+"swift ui" = "SwiftUI"
+"post gres" = "Postgres"
+"postgres sql" = "PostgreSQL"
+"sequel lite" = "SQLite"
+"yamel" = "YAML"
+"o auth" = "OAuth"
+"reg ex" = "regex"
+"graph ql" = "GraphQL"
+"g rpc" = "gRPC"
+"es lint" = "ESLint"
+"web pack" = "webpack"
+"next js" = "Next.js"
+"node js" = "Node.js"
+"docker file" = "Dockerfile"

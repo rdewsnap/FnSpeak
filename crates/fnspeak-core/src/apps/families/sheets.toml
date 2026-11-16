@@ -1,0 +1,37 @@
+# Spreadsheets. Cell references after the word "cell", and a formula when
+# the dictation opens with "equals" and a function.
+name = "Spreadsheets"
+
+apps = [
+  "com.microsoft.Excel",        # Excel (Homebrew cask)
+  "com.apple.iWork.Numbers",    # Numbers (read from the app)
+  "com.FormaGrid.Airtable",     # Airtable (Homebrew cask)
+]
+sites = ["docs.google.com/spreadsheets", "airtable.com"]
+titles = [" - Google Sheets"]
+
+rules = ["cell", "formula"]
+
+# In both Excel and Google Sheets. The Sheets side was checked against
+# https://support.google.com/docs/table/25273.
+functions = [
+  "SUM", "SUMIF", "SUMIFS", "SUMPRODUCT", "AVERAGE", "AVERAGEIF", "AVERAGEIFS", "COUNT", "COUNTA", "COUNTIF",
+  "COUNTIFS", "COUNTBLANK", "MIN", "MAX", "MEDIAN", "LARGE", "SMALL", "ROUND", "ROUNDUP", "ROUNDDOWN", "ABS",
+  "MOD", "IF", "IFS", "IFERROR", "AND", "OR", "NOT", "SWITCH", "VLOOKUP", "HLOOKUP", "XLOOKUP", "INDEX",
+  "MATCH", "FILTER", "SORT", "UNIQUE", "TRANSPOSE", "SEQUENCE", "CONCATENATE", "TEXTJOIN", "LEFT", "RIGHT",
+  "MID", "LEN", "TRIM", "UPPER", "LOWER", "PROPER", "SUBSTITUTE", "TEXT", "FIND", "TODAY", "NOW", "DATE",
+  "EOMONTH", "NETWORKDAYS", "ISBLANK", "ISNUMBER", "PMT",
+]
+
+vocabulary = ["VLOOKUP", "XLOOKUP", "HLOOKUP", "SUMIFS", "COUNTIFS", "IFERROR", "TEXTJOIN", "Airtable", "pivot table"]
+
+hints = [
+  "A cell is a column letter and a row number with no space (B2). A range has a colon (B2:B10).",
+  "A formula starts with an equals sign and has its function in capitals: =SUM(B2:B10).",
+]
+
+[heard]
+"v lookup" = "VLOOKUP"
+"h lookup" = "HLOOKUP"
+"x lookup" = "XLOOKUP"
+"text join" = "TEXTJOIN"

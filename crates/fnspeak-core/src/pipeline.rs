@@ -1,10 +1,11 @@
 //! The whole dictation path: audio → speech-to-text → spoken commands at
-//! the end → rule-based filter → vocabulary fixes → cleanup model →
-//! guardrail → text to insert.
+//! the end → rule-based filter → the app's own commands and symbols →
+//! vocabulary fixes → cleanup model → guardrail → text to insert.
 //!
 //! Every step after speech-to-text has a safe fallback, so a slow or failing
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
+use crate::apps::{self, AppKnowledge};
 use crate::cleanup::{guardrail, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
@@ -18,6 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Terms passed to the speech engine and the cleanup model per dictation.
 const VOCAB_PER_DICTATION: usize = 40;
+/// How many of those the app's family may take in what the speech engine is
+/// told to expect. The user's own names keep the rest.
+const FAMILY_TERMS_FOR_SPEECH: usize = 12;
 
 /// Pause detection while dictating looks at the audio in 20 ms frames.
 const FRAME_SAMPLES: usize = SAMPLE_RATE as usize / 50;
@@ -95,6 +99,9 @@ pub struct DictationResult {
     /// The cleanup model was left out because the text needed nothing.
     #[serde(default)]
     pub skipped_cleanup: bool,
+    /// The app families whose words and rules applied, most specific first.
+    #[serde(default)]
+    pub app_families: Vec<String>,
     pub timings: Timings,
 }
 
@@ -106,6 +113,8 @@ pub struct Pipeline {
     /// Trigger phrases that expand to saved text. `None` when the store
     /// couldn't be opened; dictation works without it.
     pub snippets: Option<SnippetStore>,
+    /// What each kind of app expects: its vocabulary, commands and symbols.
+    pub apps: AppKnowledge,
     pub mode: CleanupMode,
     /// Treat "send it" / "send that" at the end as a request to press Return.
     pub send_command: bool,
@@ -116,7 +125,17 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn new(stt: Box<dyn SttEngine>, vocab: VocabIndex, mode: CleanupMode) -> Self {
-        Pipeline { stt, cleaner: None, vocab, history: None, snippets: None, mode, send_command: false, word_packs: WordPacks::default() }
+        Pipeline {
+            stt,
+            cleaner: None,
+            vocab,
+            history: None,
+            snippets: None,
+            apps: AppKnowledge::builtin(),
+            mode,
+            send_command: false,
+            word_packs: WordPacks::default(),
+        }
     }
 
     pub fn with_cleaner(mut self, cleaner: Box<dyn Cleaner>) -> Self {
@@ -149,6 +168,18 @@ impl Pipeline {
         }
     }
 
+    /// What the speech engine should expect for a dictation: `speech_hints`
+    /// for what's on screen, and the first few terms from the family of the
+    /// app being dictated into.
+    fn dictation_hints(&self, ctx: &DictationContext) -> Result<SttHints, PipelineError> {
+        let mut vocabulary = self.speech_hints(&ctx.searchable())?.vocabulary;
+        let family = self.apps.resolve(ctx).vocabulary;
+        let family: Vec<String> = family.into_iter().filter(|t| !vocabulary.contains(t)).take(FAMILY_TERMS_FOR_SPEECH).collect();
+        vocabulary.truncate(VOCAB_PER_DICTATION - family.len());
+        vocabulary.extend(family);
+        Ok(SttHints { vocabulary })
+    }
+
     /// Run a recorded clip (16 kHz mono f32) through the whole pipeline.
     pub fn dictate(&mut self, audio: &[f32], ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
         let started = Instant::now();
@@ -157,7 +188,7 @@ impl Pipeline {
         let raw = if is_silent(audio) {
             String::new()
         } else {
-            let hints = self.speech_hints(&ctx.searchable())?;
+            let hints = self.dictation_hints(ctx)?;
             sanitize(&self.stt.transcribe(audio, &hints)?, seconds)
         };
         let stt_ms = started.elapsed().as_millis() as u64;
@@ -172,7 +203,7 @@ impl Pipeline {
     /// Start a dictation that's transcribed while it's recorded: feed it
     /// audio with `DictationSession::push` and end it with `finish`.
     pub fn begin_dictation(&self, ctx: &DictationContext) -> Result<DictationSession, PipelineError> {
-        let hints = self.speech_hints(&ctx.searchable())?;
+        let hints = self.dictation_hints(ctx)?;
         Ok(DictationSession {
             ctx: ctx.clone(),
             hints,
@@ -256,6 +287,7 @@ impl Pipeline {
             fallback_reason: None,
             expanded_snippets: 0,
             skipped_cleanup: false,
+            app_families: Vec::new(),
             timings: Timings::default(),
         };
         if raw.trim().is_empty() {
@@ -277,14 +309,32 @@ impl Pipeline {
             return Ok(result);
         }
 
-        let filtered = filter(&spoken);
+        let plain = filter(&spoken);
+        // What this app expects: its misheard terms put right, then its
+        // commands and symbols written the way it reads them. Done by rule,
+        // so it holds with the cleanup model off.
+        let profile = self.apps.resolve(ctx);
+        result.app_families = profile.ids.clone();
+        let applied = apps::rules::apply(&apply_corrections(&plain, &profile.heard), &profile, ctx);
+        let filtered = applied.text;
         let corrections = self.vocab.corrections()?;
         let style = Some(ctx.style());
         // Known names first, so the sound-alike matcher and the model see
-        // "DoorDash", not "door dash".
+        // "DoorDash", not "door dash". A command is left as the rules wrote it.
         let user = self.user_vocab(&corrections)?;
-        let packed = pack_fix(&self.word_packs, &filtered, style, &user);
-        let suggestions = self.vocab.suggest(&packed)?;
+        let packed = if applied.verbatim { filtered.clone() } else { pack_fix(&self.word_packs, &filtered, style, &user) };
+        let protected = relocate(&applied.protected, &filtered, &packed);
+        let mut suggestions = self.vocab.suggest(&packed)?;
+        // The family's terms are matched by sound like the user's own, which
+        // win where both match.
+        for s in self.apps.suggest(&profile, &packed) {
+            if suggestions.iter().all(|o| s.end <= o.start || s.start >= o.end) {
+                suggestions.push(s);
+            }
+        }
+        // Nothing gets respelled inside what the rules wrote.
+        suggestions.retain(|s| !protected.iter().any(|r| s.start < r.end && r.start < s.end));
+        suggestions.sort_by_key(|s| s.start);
         result.filtered = apply_corrections(&apply_suggestions(&packed, &suggestions, AUTO_APPLY_SCORE), &corrections);
         result.text = result.filtered.clone();
         // Snippet triggers the speaker said. The model must leave them
@@ -297,8 +347,10 @@ impl Pipeline {
         // hundred milliseconds later.
         // If the filter took something out it can leave a stray comma behind
         // ("Can you, um, send" → "Can you, send"), which the model tidies.
-        let untouched = filtered.split_whitespace().eq(spoken.split_whitespace());
-        let nothing_to_do = wants_model && untouched && !needs_model(&result.filtered, ctx.style(), &suggestions);
+        let untouched = plain.split_whitespace().eq(spoken.split_whitespace());
+        // A command is typed as it stands: there is nothing in it to clean,
+        // and a model can only get it wrong.
+        let nothing_to_do = wants_model && (applied.verbatim || (untouched && !needs_model(&result.filtered, ctx.style(), &suggestions)));
         match self.cleaner.as_mut() {
             Some(_) if nothing_to_do => result.skipped_cleanup = true,
             Some(cleaner) if wants_model && !filtered.is_empty() => {
@@ -321,7 +373,7 @@ impl Pipeline {
                         vocabulary.push(term);
                     }
                 }
-                let req = CleanupRequest { transcript: &packed, context: ctx, vocabulary: &vocabulary, suggestions: &suggestions };
+                let req = CleanupRequest { transcript: &packed, context: ctx, vocabulary: &vocabulary, suggestions: &suggestions, hints: &profile.hints };
                 let cleaned = cleaner.clean(&req).and_then(|out| guardrail(&packed, &out, &vocabulary).map(|_| out));
                 match cleaned {
                     Ok(text) => {
@@ -497,6 +549,24 @@ impl DictationSession {
 }
 
 /// Word-pack fixes. Skipped for code, where `youtube` may well be an identifier.
+/// Where the rules' ranges are once word packs have respelled the text
+/// around them. A range a pack wrote into is dropped.
+fn relocate(ranges: &[std::ops::Range<usize>], before: &str, after: &str) -> Vec<std::ops::Range<usize>> {
+    if before == after {
+        return ranges.to_vec();
+    }
+    let mut from = 0;
+    let mut moved = Vec::new();
+    for range in ranges {
+        if let Some(at) = after[from..].find(&before[range.clone()]) {
+            let start = from + at;
+            from = start + range.len();
+            moved.push(start..from);
+        }
+    }
+    moved
+}
+
 fn pack_fix(packs: &WordPacks, text: &str, style: Option<Style>, user: &UserVocab) -> String {
     if packs.is_empty() || style == Some(Style::Code) {
         return text.to_string();
@@ -544,7 +614,9 @@ fn fit(text: &str, ctx: &DictationContext, may_lowercase: bool) -> String {
         return text.to_string();
     };
     let mut out = String::with_capacity(text.len() + 1);
-    let needs_space = !last.is_whitespace() && text.chars().next().is_some_and(|c| c.is_alphanumeric());
+    // Text that opens with a mention, a tag or a flag needs the space too.
+    let opens_a_word = |c: char| c.is_alphanumeric() || matches!(c, '@' | '#' | '~' | '`') || text.starts_with("--");
+    let needs_space = !last.is_whitespace() && text.chars().next().is_some_and(opens_a_word);
     if needs_space {
         out.push(' ');
     }

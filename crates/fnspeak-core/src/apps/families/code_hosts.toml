@@ -1,0 +1,11 @@
+# GitHub and GitLab in a browser: an issue tracker where people also write
+# commands, file names and flags.
+name = "Code hosts"
+style = "code"
+
+sites = ["github.com", "gitlab.com"]
+# Page titles as GitHub and GitLab serve them (read 2026-11-16):
+# "Title · Issue #1 · owner/repo · GitHub", "Title (#1) · Issues · Group / Project · GitLab".
+titles = [" · GitHub", " · Issue #", " · Pull Request #", " · GitLab"]
+
+include = ["trackers", "editors"]

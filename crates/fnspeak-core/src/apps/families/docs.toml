@@ -1,0 +1,52 @@
+# Documents and notes. Prose, plus tags, code spans, and Notion's block
+# commands at the start of a line.
+name = "Documents and notes"
+
+apps = [
+  "notion.id",                # Notion (Homebrew cask)
+  "md.obsidian",              # Obsidian (Homebrew cask)
+  "com.microsoft.Word",       # Word (Homebrew cask)
+  "com.apple.iWork.Pages",    # Pages (read from the app)
+  "com.apple.Notes",          # Notes (read from the app)
+  "com.apple.TextEdit",       # TextEdit (read from the app)
+  "net.shinyfrog.bear",       # Bear
+  "com.lukilabs.lukiapp",     # Craft (Homebrew cask)
+  "com.electron.logseq",      # Logseq (Homebrew cask)
+  "com.evernote.Evernote",    # Evernote (Homebrew cask)
+]
+sites = [
+  "notion.so", "notion.com", "docs.google.com/document", "roamresearch.com", "coda.io", "evernote.com",
+  "paper.dropbox.com", "docs.craft.do", ".atlassian.net/wiki",
+]
+titles = [" - Google Docs"]
+
+vocabulary = ["Notion", "Obsidian", "Logseq", "Evernote", "Confluence", "Markdown", "backlink", "wikilink"]
+
+hints = [
+  "A tag said as 'hashtag word' is written #word. Otherwise 'pound', 'dash' and 'slash' are ordinary words here.",
+]
+
+[heard]
+"log seq" = "Logseq"
+"wiki link" = "wikilink"
+
+# Notion's block commands, https://www.notion.com/help/keyboard-shortcuts
+# (read 2026-11-16). Only at the start of a line, and only these.
+[slash]
+position = "line"
+commands = [
+  "/text", "/page", "/bullet", "/num", "/todo", "/toggle", "/div", "/quote", "/h1", "/h2", "/h3", "/link",
+  "/mention", "/date", "/reminder", "/equation", "/emoji", "/image", "/pdf", "/book", "/video", "/audio",
+  "/code", "/file", "/embed", "/duplicate", "/moveto", "/delete", "/toc", "/button", "/template", "/bread",
+  "/math", "/latex",
+]
+
+[[symbol]]
+say = ["hashtag"]
+write = "#"
+rule = "tag"
+
+[[symbol]]
+say = ["backtick", "back tick"]
+write = "`"
+rule = "wrap"

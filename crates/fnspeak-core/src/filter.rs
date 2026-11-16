@@ -16,9 +16,10 @@ static FILLER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(u+m+|u+h+|u+h+m+|e+r+m*|a+h+|h+m+|m{2,})$").unwrap()
 });
 
-/// Words that are legitimately doubled in normal speech ("had had", "that that").
+/// Words that are legitimately doubled in normal speech ("had had", "that that"),
+/// or said twice to name a symbol ("dash dash force", "cd dot dot").
 const ALLOWED_REPEATS: &[&str] = &[
-    "had", "that", "very", "really", "so", "no", "bye", "ha", "yeah", "knock", "blah",
+    "had", "that", "very", "really", "so", "no", "bye", "ha", "yeah", "knock", "blah", "dash", "dot",
 ];
 
 /// Run the full rule-based filter.
@@ -317,6 +318,12 @@ mod tests {
         assert_eq!(filter("call 555 555 1234"), "call 555 555 1234");
         assert_eq!(filter("I I think so"), "I think so");
         assert_eq!(filter("mm, sounds good"), "Sounds good");
+    }
+
+    #[test]
+    fn keeps_doubled_symbol_names() {
+        assert_eq!(filter("push with dash dash force"), "push with dash dash force");
+        assert_eq!(filter("cd dot dot"), "cd dot dot");
     }
 
     #[test]

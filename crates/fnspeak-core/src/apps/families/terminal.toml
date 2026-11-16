@@ -1,0 +1,214 @@
+# Terminal emulators. A dictation that opens with a tool and one of its
+# subcommands is typed as a command line. Anything else is prose (usually to
+# a coding agent) and only the unmistakable forms convert.
+name = "Terminals"
+style = "code"
+
+apps = [
+  "com.apple.Terminal",       # Terminal (read from the app)
+  "com.googlecode.iterm2",    # iTerm2 (read from the app)
+  "com.mitchellh.ghostty",    # Ghostty (read from the app)
+  "dev.warp.Warp-Stable",     # Warp (Homebrew cask)
+  "net.kovidgoyal.kitty",     # kitty (Homebrew cask)
+  "org.alacritty",            # Alacritty (Homebrew cask)
+  "io.alacritty",             # Alacritty, older builds
+  "com.github.wez.wezterm",   # WezTerm (Homebrew cask)
+  "co.zeit.hyper",            # Hyper (Homebrew cask)
+  "org.tabby",                # Tabby (Homebrew cask)
+  "windowsterminal.exe",
+  "wt.exe",
+]
+
+# Coding agents run here, so their commands are known here too. Only the
+# listed ones: an unknown word after "slash" is left alone in a plain shell.
+include = ["agents"]
+
+rules = ["command_line", "files"]
+
+# Most important first: the speech model is told about the first few.
+vocabulary = [
+  "kubectl", "pnpm", "npx", "nginx", "pytest", "ripgrep", "rustup", "rustfmt", "GitHub", "Homebrew",
+  "sudo", "chmod", "chown", "grep", "rsync", "tmux", "zsh", "xargs", "stdout", "stderr", "localhost",
+  "nvm", "pyenv", "pipx", "uvicorn", "gunicorn", "Dockerfile", "Ghostty", "iTerm2", "WezTerm",
+]
+
+hints = [
+  "Flags keep their hyphens (--force, -m), paths keep their slashes, and command names stay lowercase.",
+]
+
+# Long flags with a hyphen inside, so "dash dash no verify" comes out joined.
+# One-word flags ("dash dash force") need no entry.
+flags = [
+  "--force-with-lease", "--no-verify", "--no-edit", "--dry-run", "--no-ff", "--ff-only", "--set-upstream",
+  "--save-dev", "--save-exact", "--legacy-peer-deps", "--frozen-lockfile", "--no-default-features",
+  "--all-targets", "--all-features", "--no-cache", "--no-pager", "--no-color", "--ignore-case",
+]
+
+# After these the rest of the command is free text and gets quoted.
+quote_after = ["-m", "--message"]
+
+extensions = [
+  "sh", "zsh", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs", "json", "yaml", "yml", "toml", "md", "txt",
+  "log", "rs", "swift", "cpp", "rb", "php", "java", "kt", "lock", "conf", "ini", "plist", "dmg", "pkg",
+  "zip", "gz", "tgz", "csv", "sql", "html", "css", "scss", "xml", "pem", "ipynb", "vue", "svelte",
+]
+
+dotfiles = [
+  "env", "env.local", "gitignore", "gitattributes", "gitconfig", "zshrc", "zprofile", "zshenv", "bashrc",
+  "bash_profile", "vimrc", "tmux.conf", "npmrc", "nvmrc", "dockerignore", "editorconfig", "prettierrc",
+  "eslintrc", "github", "claude", "vscode", "config",
+]
+
+# Tables come last: a plain list written after one would be read as part of it.
+[heard]
+"cube control" = "kubectl"
+"cube ctl" = "kubectl"
+"cube cuddle" = "kubectl"
+"kube control" = "kubectl"
+"p npm" = "pnpm"
+"engine x" = "nginx"
+"pie test" = "pytest"
+"py test" = "pytest"
+"rip grep" = "ripgrep"
+"rust up" = "rustup"
+"sue doe" = "sudo"
+"ch mod" = "chmod"
+"t mux" = "tmux"
+"tea mux" = "tmux"
+"z shell" = "zsh"
+"zed shell" = "zsh"
+"x args" = "xargs"
+
+# Tools and their subcommands, checked against each tool's own help
+# (git help -a, gh --help, cargo --list, pnpm help, docker --help,
+# docker compose --help, kubectl --help, uv --help, brew commands). npm, yarn
+# and pip are from their docs. A tool with no subcommands counts as a command
+# line only when a flag or path follows it.
+[tools]
+git = ["status", "add", "commit", "push", "pull", "fetch", "clone", "checkout", "switch", "restore", "branch", "merge", "rebase", "cherry-pick", "stash", "log", "diff", "show", "reset", "revert", "tag", "remote", "reflog", "bisect", "blame", "worktree", "submodule", "clean", "init", "config", "mv", "rm"]
+gh = ["auth", "browse", "pr", "issue", "repo", "release", "run", "workflow", "gist", "api", "codespace", "project", "cache"]
+npm = ["install", "ci", "run", "test", "start", "init", "publish", "update", "uninstall", "outdated", "audit", "link", "version", "pack", "exec", "ls"]
+pnpm = ["install", "add", "remove", "update", "run", "exec", "dlx", "audit", "outdated", "publish", "store", "test"]
+yarn = ["install", "add", "remove", "upgrade", "run", "dlx"]
+cargo = ["build", "run", "test", "check", "clippy", "fmt", "doc", "bench", "add", "remove", "new", "init", "install", "uninstall", "update", "publish", "tree", "clean", "fix", "search"]
+docker = ["run", "exec", "ps", "build", "pull", "push", "images", "login", "logout", "compose", "container", "image", "volume", "network", "system", "logs", "stop", "start", "rm", "rmi", "inspect", "cp", "tag"]
+kubectl = ["get", "describe", "apply", "delete", "logs", "exec", "edit", "create", "patch", "rollout", "scale", "port-forward", "config", "cp", "top", "drain", "cordon", "uncordon", "label", "annotate", "diff", "wait", "explain", "run", "expose", "debug", "auth"]
+brew = ["install", "uninstall", "reinstall", "update", "upgrade", "outdated", "list", "info", "search", "doctor", "cleanup", "services", "tap", "untap", "link", "unlink", "pin", "deps", "leaves", "autoremove", "bundle"]
+uv = ["run", "init", "add", "remove", "sync", "lock", "export", "tree", "tool", "python", "pip", "venv", "build", "publish", "cache"]
+pip = ["install", "uninstall", "freeze", "list", "show", "download"]
+cd = []
+ls = []
+cat = []
+rm = []
+mkdir = []
+mv = []
+cp = []
+touch = []
+chmod = []
+grep = []
+tar = []
+ssh = []
+curl = []
+npx = []
+bun = []
+python = []
+python3 = []
+node = []
+open = []
+
+# Anywhere in these apps.
+[[symbol]]
+say = ["dash dash", "double dash"]
+write = "--"
+rule = "long_flag"
+
+# Before one letter ("dash m"), or anything inside a command line ("dash la").
+[[symbol]]
+say = ["dash"]
+write = "-"
+rule = "short_flag"
+
+# Between two words: "parse underscore config".
+[[symbol]]
+say = ["underscore"]
+write = "_"
+rule = "join"
+
+# Said twice, around what it wraps: "backtick foo backtick".
+[[symbol]]
+say = ["backtick", "back tick"]
+write = "`"
+rule = "wrap"
+
+# The rest only inside a command line.
+[[symbol]]
+say = ["slash", "forward slash"]
+write = "/"
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["dot dot"]
+write = ".."
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["dot"]
+write = "."
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["tilde"]
+write = "~"
+rule = "command_line"
+glue = "none"
+
+[[symbol]]
+say = ["underscore"]
+write = "_"
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["at"]
+write = "@"
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["colon"]
+write = ":"
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["equals"]
+write = "="
+rule = "command_line"
+glue = "both"
+
+[[symbol]]
+say = ["pipe"]
+write = "|"
+rule = "command_line"
+glue = "spaced"
+
+[[symbol]]
+say = ["double ampersand", "and then run"]
+write = "&&"
+rule = "command_line"
+glue = "spaced"
+
+[[symbol]]
+say = ["greater than"]
+write = ">"
+rule = "command_line"
+glue = "spaced"
+
+[[symbol]]
+say = ["star", "asterisk"]
+write = "*"
+rule = "command_line"
+glue = "none"

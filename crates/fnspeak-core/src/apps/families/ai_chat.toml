@@ -1,0 +1,36 @@
+# AI chat apps. Prose, with model and product names spelled right. None of
+# them documents built-in slash commands for the message box, so none are
+# listed.
+name = "AI chat"
+
+apps = [
+  "com.openai.chat",            # ChatGPT (read from the app)
+  "ai.elementlabs.lmstudio",    # LM Studio (read from the app)
+  "com.electron.ollama",        # Ollama (read from the app)
+  "ai.perplexity.macv3",        # Perplexity (Homebrew cask)
+]
+sites = [
+  "claude.ai", "chatgpt.com", "chat.openai.com", "gemini.google.com", "perplexity.ai",
+  "copilot.microsoft.com", "grok.com", "chat.mistral.ai", "chat.deepseek.com",
+]
+
+rules = ["files"]
+extensions = ["py", "js", "ts", "tsx", "json", "yaml", "toml", "md", "txt", "rs", "swift", "csv", "sql", "html", "css"]
+
+vocabulary = [
+  "Claude", "Anthropic", "ChatGPT", "OpenAI", "GPT", "Gemini", "DeepSeek", "Grok", "Ollama", "LM Studio",
+  "LLM", "RAG", "MCP", "embeddings", "tokenizer", "agentic", "Llama", "Qwen",
+]
+
+[heard]
+"chat gpt" = "ChatGPT"
+"chat g p t" = "ChatGPT"
+"g p t" = "GPT"
+"deep seek" = "DeepSeek"
+"l l m" = "LLM"
+"m c p" = "MCP"
+
+[[symbol]]
+say = ["backtick", "back tick"]
+write = "`"
+rule = "wrap"

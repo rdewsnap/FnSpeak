@@ -1,0 +1,43 @@
+# Social posting. Hashtags and handles.
+name = "Social apps"
+style = "casual"
+
+apps = [
+  "com.tapbots.Ivory",                # Ivory (App Store lookup)
+  "com.thomasricouard.IceCubesApp",   # Ice Cubes (App Store lookup)
+  "com.jonny.supermona",              # Mona (App Store lookup)
+]
+# X, Bluesky, Threads, LinkedIn, Instagram and Reddit have no Mac app with a
+# confirmed id; they're known by URL.
+sites = [
+  "//x.com", "twitter.com", "bsky.app", "threads.net", "threads.com", "linkedin.com", "instagram.com",
+  "reddit.com", "facebook.com", "tiktok.com", "mastodon.social", "mastodon.online", "hachyderm.io",
+  "fosstodon.org",
+]
+
+vocabulary = ["Bluesky", "Mastodon", "Fediverse", "LinkedIn", "TikTok", "subreddit", "retweet", "AMA", "TIL"]
+
+hints = [
+  "A hashtag is written #word with no space. A handle said with 'at' is written @name.",
+  "On Reddit, 'r slash name' is written r/name.",
+]
+
+[heard]
+"fedi verse" = "Fediverse"
+"sub reddit" = "subreddit"
+
+# "hashtag launch", unless it's "the hashtag" or "what hashtag should we use".
+[[symbol]]
+say = ["hashtag"]
+write = "#"
+rule = "tag"
+
+[[symbol]]
+say = ["at"]
+write = "@"
+rule = "mention"
+
+[[symbol]]
+say = ["at sign", "at mention"]
+write = "@"
+rule = "prefix"

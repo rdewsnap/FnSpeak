@@ -1,0 +1,29 @@
+# Web browsers. The page decides most things: a browser showing Google Docs
+# or Slack gets that family's entries on top of these.
+name = "Browsers"
+
+apps = [
+  "com.apple.Safari",               # Safari (read from the app)
+  "com.google.Chrome",              # Chrome (read from the app)
+  "com.google.Chrome.beta",         # Chrome Beta (Homebrew cask)
+  "com.google.Chrome.canary",       # Chrome Canary (Homebrew cask)
+  "org.mozilla.firefox",            # Firefox (read from the app)
+  "org.torproject.torbrowser",      # Tor Browser (read from the app)
+  "company.thebrowser.Browser",     # Arc (Homebrew cask)
+  "com.microsoft.edgemac",          # Edge (Homebrew cask)
+  "com.brave.Browser",              # Brave (Homebrew cask)
+  "com.vivaldi.Vivaldi",            # Vivaldi (Homebrew cask)
+  "com.operasoftware.Opera",        # Opera (Homebrew cask)
+  "com.kagi.kagimacOS",             # Orion (Homebrew cask)
+  "app.zen-browser.zen",            # Zen (Homebrew cask)
+  "com.duckduckgo.macos.browser",   # DuckDuckGo (Homebrew cask)
+]
+
+vocabulary = ["DuckDuckGo", "Chromium"]
+
+hints = [
+  "A spoken web address such as 'github dot com slash foo' is written github.com/foo.",
+]
+
+[heard]
+"duck duck go" = "DuckDuckGo"

@@ -58,58 +58,11 @@ pub enum Style {
     Code,
 }
 
-const CASUAL_APPS: &[&str] = &[
-    "com.tinyspeck.slackmacgap",
-    "com.apple.mobilesms",
-    "net.whatsapp.whatsapp",
-    "com.hnc.discord",
-    "ru.keepcoder.telegram",
-    "org.whispersystems.signal-desktop",
-    "com.facebook.archon",
-    "slack.exe",
-    "discord.exe",
-    "whatsapp.exe",
-    "telegram.exe",
-];
-
-const CODE_APPS: &[&str] = &[
-    "com.microsoft.vscode",
-    "com.todesktop.230313mzl4w4u92", // Cursor
-    "dev.zed.zed",
-    "com.apple.dt.xcode",
-    "com.apple.terminal",
-    "com.googlecode.iterm2",
-    "com.mitchellh.ghostty",
-    "dev.warp.warp-stable",
-    "net.kovidgoyal.kitty",
-    "io.alacritty",
-    "code.exe",
-    "cursor.exe",
-    "windowsterminal.exe",
-    "wt.exe",
-];
-
-const CASUAL_SITES: &[&str] = &["slack.com", "discord.com", "web.whatsapp.com", "messages.google.com", "x.com"];
-const CODE_SITES: &[&str] = &["github.com", "gitlab.com", "claude.ai/code", "replit.com", "codesandbox.io"];
-
 impl Style {
+    /// The style for an app, from the built-in app families. Prose for
+    /// anything they don't list.
     pub fn for_app(app_id: &str, url: Option<&str>) -> Style {
-        let app = app_id.to_lowercase();
-        if let Some(url) = url {
-            if CODE_SITES.iter().any(|s| url.contains(s)) {
-                return Style::Code;
-            }
-            if CASUAL_SITES.iter().any(|s| url.contains(s)) {
-                return Style::Casual;
-            }
-        }
-        if CODE_APPS.contains(&app.as_str()) || app.starts_with("com.jetbrains.") {
-            Style::Code
-        } else if CASUAL_APPS.contains(&app.as_str()) {
-            Style::Casual
-        } else {
-            Style::Prose
-        }
+        crate::apps::builtin_style(app_id, url).unwrap_or(Style::Prose)
     }
 
     pub fn instructions(self) -> &'static str {

@@ -1,0 +1,11 @@
+# Rules that hold in every app, including ones no family lists.
+name = "Everywhere"
+
+# "sam at example dot com" after "to", "at", "is" and the like, and
+# "example dot com" anywhere. The word before "dot" is never a word like
+# "the", so "the dot com bubble" stays as said.
+rules = ["email", "domain"]
+
+# Endings that aren't also everyday words. "so", "me", "us" and "app" are
+# left out on purpose.
+tlds = ["com", "org", "net", "io", "dev", "ai", "edu", "gov", "co", "uk", "ca", "de", "fr"]

@@ -1,5 +1,6 @@
 //! FnSpeak core: the platform-independent dictation pipeline.
 
+pub mod apps;
 pub mod cleanup;
 pub mod commands;
 pub mod context;

@@ -1,0 +1,52 @@
+# Design tools. Hex colours, sizes with their unit, and mentions in comments.
+name = "Design tools"
+
+apps = [
+  "com.figma.Desktop",             # Figma (Homebrew cask)
+  "com.bohemiancoding.sketch3",    # Sketch (Homebrew cask)
+  "com.framer.electron",           # Framer (Homebrew cask)
+  "com.canva.CanvaDesktop",        # Canva (Homebrew cask)
+  "com.electron.realtimeboard",    # Miro (Homebrew cask)
+  "com.whimsical.desktop",         # Whimsical (Homebrew cask)
+  "app.rive.editor",               # Rive (read from the app)
+]
+sites = ["figma.com", "miro.com", "canva.com", "framer.com", "sketch.com", "design.penpot.app", "whimsical.com", "rive.app"]
+
+rules = ["units"]
+
+# Feature names from help.figma.com (read 2026-11-16).
+vocabulary = ["Figma", "FigJam", "Dev Mode", "auto layout", "kerning", "SVG", "PNG", "HSL", "RGB", "Penpot"]
+
+hints = [
+  "A colour is a hash and hex digits with no spaces: #FF5733.",
+  "Layer and component names are short labels, not sentences, and keep their slashes: Button/Primary.",
+]
+
+[heard]
+"fig jam" = "FigJam"
+"fig ma" = "Figma"
+"s v g" = "SVG"
+"p n g" = "PNG"
+
+# After a number: "16 pixels" is 16px.
+[units]
+pixels = "px"
+pixel = "px"
+percent = "%"
+degrees = "°"
+
+# "hash FF5733", "hex FF 57 33". Three, six or eight hex digits.
+[[symbol]]
+say = ["hash", "pound", "hex"]
+write = "#"
+rule = "hex"
+
+[[symbol]]
+say = ["at"]
+write = "@"
+rule = "mention"
+
+[[symbol]]
+say = ["at sign", "at mention"]
+write = "@"
+rule = "prefix"

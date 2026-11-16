@@ -1,0 +1,67 @@
+# Issue trackers. Issue numbers, issue keys, mentions and code spans.
+name = "Issue trackers"
+
+apps = [
+  "com.linear",                # Linear (Homebrew cask)
+  "com.github.GitHubClient",   # GitHub Desktop (read from the app)
+  "com.electron.asana",        # Asana (read from the app)
+  "com.clickup.desktop-app",   # ClickUp (Homebrew cask)
+]
+sites = ["linear.app", ".atlassian.net", "app.asana.com", "trello.com", "app.shortcut.com", "app.clickup.com", "height.app", ".youtrack.cloud"]
+
+# "ENG dash 123" is ENG-123.
+rules = ["issue_key"]
+
+vocabulary = [
+  "GitHub", "GitLab", "Jira", "Asana", "Trello", "ClickUp", "Atlassian", "PR", "repo", "triage", "backlog",
+  "changelog", "rebase", "CI/CD", "semver", "Dependabot", "kanban", "CODEOWNERS",
+]
+
+hints = [
+  "An issue or pull request is referred to as #123, or by its key, such as ENG-123, with no spaces.",
+  "Addressing someone by name with 'at' is written @name.",
+]
+
+[heard]
+"git hub" = "GitHub"
+"get hub" = "GitHub"
+"git lab" = "GitLab"
+"ci cd" = "CI/CD"
+"sem ver" = "semver"
+"dependa bot" = "Dependabot"
+"depend a bot" = "Dependabot"
+
+# Comment-box commands, at the start of a line.
+[slash]
+position = "line"
+commands = [
+  # GitLab quick actions, https://docs.gitlab.com/user/project/quick_actions/ (read 2026-11-16)
+  "/approve", "/assign", "/assign_reviewer", "/award", "/blocked_by", "/blocks", "/cc", "/close", "/due",
+  "/estimate", "/label", "/lock", "/milestone", "/reassign", "/relabel", "/relate", "/reopen",
+  "/request_review", "/spend", "/subscribe", "/unapprove", "/unassign", "/unlabel", "/unlock", "/unsubscribe",
+  # GitHub, "About slash commands" in github/docs
+  "/code", "/details", "/saved-replies", "/table", "/template",
+  # Linear, https://linear.app/docs/editor
+  "/diagram", "/collapsible", "/date", "/file", "/insert",
+]
+
+# "pound 123", "hash 123"
+[[symbol]]
+say = ["pound", "hash", "number sign"]
+write = "#"
+rule = "number"
+
+[[symbol]]
+say = ["at"]
+write = "@"
+rule = "mention"
+
+[[symbol]]
+say = ["at sign", "at mention"]
+write = "@"
+rule = "prefix"
+
+[[symbol]]
+say = ["backtick", "back tick"]
+write = "`"
+rule = "wrap"

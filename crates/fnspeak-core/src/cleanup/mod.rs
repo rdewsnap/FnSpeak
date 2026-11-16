@@ -59,6 +59,8 @@ pub struct CleanupRequest<'a> {
     pub vocabulary: &'a [String],
     /// Sound-alike matches found in the transcript.
     pub suggestions: &'a [Suggestion],
+    /// What the app being dictated into expects, from its app family.
+    pub hints: &'a [String],
 }
 
 pub trait Cleaner: Send {
@@ -132,6 +134,79 @@ fn dropped_words(input_words: &[String], output_words: &[String]) -> Vec<String>
     dropped
 }
 
+/// The symbols that turn a word into a command, a flag, a mention or a tag,
+/// and the words a speaker uses for them. Word comparison can't see these:
+/// "/goal clear" and "goal clear" are the same words.
+const MARKS: &[(&str, &[&str])] = &[
+    ("--", &["dash", "flag", "hyphen", "minus", "option"]),
+    ("-", &["dash", "flag", "hyphen", "minus", "option"]),
+    ("/", &["slash", "command", "path", "directory", "folder"]),
+    ("@", &["at", "mention", "handle", "tag"]),
+    ("#", &["pound", "hash", "hashtag", "number", "channel", "tag", "issue", "hex"]),
+];
+
+/// The marked words in a text: "/goal", "--force", "-m", "@Priya", "#general".
+/// Returns each with its mark.
+fn marked(text: &str) -> Vec<(&'static str, &str)> {
+    text.split_whitespace()
+        .filter_map(|raw| {
+            let token = raw.trim_start_matches(['(', '[', '"', '“']).trim_end_matches([',', '.', '!', '?', ';', ':', ')', ']', '"', '”']);
+            let (mark, _) = MARKS.iter().find(|(mark, _)| token.starts_with(mark))?;
+            let rest = &token[mark.len()..];
+            let first = rest.chars().next()?;
+            let shaped = match *mark {
+                // A short flag, not a negative number or a hyphenated aside.
+                "-" => first.is_ascii_alphabetic() && rest.chars().count() <= 4 && rest.chars().all(char::is_alphanumeric),
+                "/" => first.is_alphabetic(),
+                _ => first.is_alphanumeric(),
+            };
+            shaped.then_some((*mark, token))
+        })
+        .collect()
+}
+
+/// Commands and symbols have to come through cleanup as they went in.
+///
+/// A marked word in the output has to be one from the input, or stand for a
+/// word that was said ("slash" for "/"): a model can't invent a command.
+/// A marked word in the input has to still be there: a model can't spell it
+/// back out or drop its symbol. It can only go when the speaker took it back
+/// ("--force, no wait, --force-with-lease").
+fn check_marks(input: &str, output: &str, input_words: &[String], output_words: &[String]) -> Result<(), CleanupError> {
+    let (said, written) = (marked(input), marked(output));
+    for (mark, token) in &written {
+        let kept = said.iter().any(|(_, t)| t.eq_ignore_ascii_case(token));
+        let spoken = MARKS.iter().filter(|(m, _)| m == mark).any(|(_, cues)| cues.iter().any(|cue| input_words.iter().any(|w| w == cue)));
+        if !kept && !spoken {
+            return Err(CleanupError::Rejected(format!("added a symbol that wasn't said: {token}")));
+        }
+    }
+    let output_lower = output.to_lowercase();
+    for (_, token) in &said {
+        if output_lower.contains(&token.to_lowercase()) {
+            continue;
+        }
+        let spelled_out = words(token).iter().all(|w| output_words.contains(w));
+        if spelled_out || !needs_repair(input) {
+            return Err(CleanupError::Rejected(format!("changed a command or symbol: {token}")));
+        }
+    }
+    Ok(())
+}
+
+/// "B2" from "b two", "v2" from "v two": letters that were said, joined to
+/// digits. Digits are never counted as new words.
+fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
+    let mut runs: Vec<String> = Vec::new();
+    for c in word.chars() {
+        match runs.last_mut().filter(|run| run.chars().next_back().is_some_and(|l| l.is_ascii_digit() == c.is_ascii_digit())) {
+            Some(run) => run.push(c),
+            None => runs.push(c.to_string()),
+        }
+    }
+    runs.len() > 1 && runs.iter().all(|run| run.chars().all(|c| c.is_ascii_digit()) || known.contains(run))
+}
+
 /// Check that the model only cleaned the text and didn't write new content.
 ///
 /// The model may remove, reorder and repunctuate words, and spell vocabulary
@@ -143,6 +218,9 @@ fn dropped_words(input_words: &[String], output_words: &[String]) -> Vec<String>
 /// correction cue is left to the model. Without one, every word that isn't
 /// filler has to survive: small models "tidy" a sentence that was already
 /// fine by dropping a word or a clause from it.
+///
+/// It also may not add, drop or spell out a command or symbol; see
+/// [`check_marks`].
 pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(), CleanupError> {
     let output = output.trim();
     let input_words = words(input);
@@ -158,6 +236,7 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
     if output.chars().count() > input.chars().count() * 3 / 2 + 40 {
         return Err(CleanupError::Rejected("output much longer than the dictation".into()));
     }
+    check_marks(input, output, &input_words, &output_words)?;
 
     let known: HashSet<String> = input_words
         .iter()
@@ -170,7 +249,9 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
 
     let novel: Vec<&String> = output_words
         .iter()
-        .filter(|w| !known.contains(*w) && !w.chars().all(|c| c.is_ascii_digit()) && !joined_input.contains(w.as_str()))
+        .filter(|w| {
+            !known.contains(*w) && !w.chars().all(|c| c.is_ascii_digit()) && !joined_input.contains(w.as_str()) && !pieced_together(w, &known)
+        })
         .collect();
     // Nothing in the output came from the speaker: a placeholder such as
     // "(Nothing to output.)" for a dictation that was only filler.
@@ -189,7 +270,11 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
     // characters, so their words are expected to go.
     let may_cut = needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
     if !may_cut {
-        let dropped = dropped_words(&input_words, &output_words);
+        let mut dropped = dropped_words(&input_words, &output_words);
+        // A word that became its symbol ("number 42" → "#42") was written,
+        // not dropped.
+        let written: Vec<&str> = marked(output).iter().map(|(mark, _)| *mark).collect();
+        dropped.retain(|w| !MARKS.iter().any(|(mark, cues)| written.contains(mark) && cues.contains(&w.as_str())));
         // A misheard word swapped for the vocabulary term it was ("Tori" →
         // "Tauri") leaves the output one word the speaker "said" short.
         let said: HashSet<&String> = input_words.iter().collect();
@@ -296,6 +381,49 @@ mod tests {
         assert!(guardrail("rename the function to parse underscore config", "Rename the function to parse_config.", &[]).is_ok());
         // A correction: taking words out is the point.
         assert!(guardrail("Let's meet at three, no wait, four, in the big room.", "Let's meet at four in the big room.", &[]).is_ok());
+    }
+
+    #[test]
+    fn guardrail_keeps_commands_and_symbols() {
+        // Same words, different text: only the marks tell them apart.
+        assert!(guardrail("/goal clear", "/goal clear", &[]).is_ok());
+        assert!(guardrail("/goal clear", "GoalClear", &[]).is_err());
+        assert!(guardrail("/goal clear", "Goal clear.", &[]).is_err());
+        assert!(guardrail("so run it with --force", "Run it with --force.", &[]).is_ok());
+        assert!(guardrail("so run it with --force", "Run it with force.", &[]).is_err());
+        assert!(guardrail("um @Priya can you review this", "@Priya, can you review this?", &[]).is_ok());
+        assert!(guardrail("um @Priya can you review this", "Priya, can you review this?", &[]).is_err());
+        assert!(guardrail("post it in #general", "Post it in general.", &[]).is_err());
+        assert!(guardrail("git commit -m wip", "Git commit m wip.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_rejects_symbols_nobody_said() {
+        assert!(guardrail("the goal is clear", "/goal is clear", &[]).is_err());
+        assert!(guardrail("tell priya the build is green", "@Priya the build is green", &[]).is_err());
+        assert!(guardrail("we launch on friday", "We #launch on Friday.", &[]).is_err());
+        // Said as a word, written as its symbol: that's cleanup's job.
+        assert!(guardrail("ping at priya about the launch", "Ping @Priya about the launch.", &[]).is_ok());
+        assert!(guardrail("push with dash dash force", "Push with --force.", &[]).is_ok());
+        assert!(guardrail("it fixes issue number 42", "It fixes issue #42.", &[]).is_ok());
+        // Marks that aren't commands: a list, a negative number, a fraction.
+        assert!(guardrail("first eggs second milk", "- eggs\n- milk", &[]).is_ok());
+        assert!(guardrail("it dropped to minus 5 or so and or less", "It dropped to -5 or so and/or less.", &[]).is_ok());
+    }
+
+    #[test]
+    fn guardrail_lets_a_correction_take_a_symbol_back() {
+        let input = "send it to @Sam, no wait, @Priya";
+        assert!(guardrail(input, "Send it to @Priya.", &[]).is_ok());
+        // Without a correction, a mention can't just vanish.
+        assert!(guardrail("send it to @Sam and @Priya today", "Send it to @Priya today.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_accepts_letters_joined_to_digits() {
+        assert!(guardrail("b two", "B2", &[]).is_ok());
+        assert!(guardrail("put the total in cell b 2", "Put the total in cell B2.", &[]).is_ok());
+        assert!(guardrail("b two", "Q7", &[]).is_err());
     }
 
     #[test]
