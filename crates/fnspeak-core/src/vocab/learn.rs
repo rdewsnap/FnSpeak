@@ -9,7 +9,7 @@
 use super::{normalize, word_spans};
 use rphonetic::DoubleMetaphone;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Longest phrase, in words, on either side of a correction.
@@ -63,37 +63,220 @@ pub fn corrections_from_edit(inserted: &str, final_text: &str) -> Vec<LearnedCor
 }
 
 /// Replace phrases the user has corrected before. Matching is by whole
-/// words, ignoring case, longest phrase first.
+/// words, ignoring case, longest phrase first (see [`PhraseRules`]).
 pub fn apply_corrections(text: &str, corrections: &[LearnedCorrection]) -> String {
     if corrections.is_empty() {
         return text.to_string();
     }
-    let spans = word_spans(text);
-    let lower: Vec<String> = spans.iter().map(|&(s, e)| text[s..e].to_lowercase()).collect();
-    let rules: Vec<(Vec<&str>, &str)> =
-        corrections.iter().map(|c| (c.heard.split(' ').collect(), c.corrected.as_str())).collect();
+    PhraseRules::new(corrections.iter().map(|c| (c.heard.as_str(), c.corrected.as_str()))).apply(text)
+}
 
-    let mut out = String::with_capacity(text.len());
-    let (mut cursor, mut i) = (0, 0);
-    while i < spans.len() {
-        let rest = &lower[i..];
-        let best = rules
-            .iter()
-            .filter(|(heard, _)| heard.len() <= rest.len() && heard.iter().zip(rest).all(|(h, w)| h == w))
-            .max_by_key(|(heard, _)| heard.len());
-        match best {
-            Some((heard, corrected)) => {
-                let (start, end) = (spans[i].0, spans[i + heard.len() - 1].1);
-                out.push_str(&text[cursor..start]);
-                out.push_str(corrected);
-                cursor = end;
-                i += heard.len();
+/// Phrase → replacement rules, indexed by first word. Shared by learned
+/// corrections and word packs, and mirrored in Swift by the iPhone app
+/// (`apps/ios/App/WordPacks`); `wordpacks/README.md` documents the rules
+/// and `wordpacks/tests/cases.json` holds the cases both sides test.
+///
+/// - Whole words only, ignoring case, so a phrase never matches inside
+///   another word. Curly and straight apostrophes are the same.
+/// - At each word the longest matching phrase wins.
+/// - The words of a phrase must be separated only by spaces in the text:
+///   "door, dash" is two thoughts, not a misheard "door dash".
+/// - A possessive on the last word is kept: "door dash's" → "DoorDash's".
+/// - Nothing that's part of an address, handle, path or hashtag is touched:
+///   "youtube.com", "@doordash", "#tiktok", "youtube-dl".
+#[derive(Clone, Debug, Default)]
+pub struct PhraseRules {
+    rules: Vec<PhraseRule>,
+    /// First word → rules starting with it, longest first.
+    by_first: HashMap<String, Vec<usize>>,
+}
+
+#[derive(Clone, Debug)]
+struct PhraseRule {
+    words: Vec<String>,
+    replacement: String,
+}
+
+impl PhraseRules {
+    /// `heard` is split into words the same way transcripts are. A rule
+    /// whose words are already taken by an earlier one is dropped.
+    pub fn new<'a>(rules: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut out = PhraseRules::default();
+        for (heard, replacement) in rules {
+            out.push(heard, replacement);
+        }
+        out
+    }
+
+    /// Add a rule. Returns false if it was empty or its phrase was already taken.
+    pub fn push(&mut self, heard: &str, replacement: &str) -> bool {
+        let words: Vec<String> = match_words(heard);
+        if words.is_empty() || self.rules.iter().any(|r| r.words == words) {
+            return false;
+        }
+        let idx = self.rules.len();
+        self.rules.push(PhraseRule { words, replacement: replacement.to_string() });
+        let list = self.by_first.entry(self.rules[idx].words[0].clone()).or_default();
+        list.push(idx);
+        let rules = &self.rules;
+        list.sort_by_key(|&i| std::cmp::Reverse(rules[i].words.len()));
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn apply(&self, text: &str) -> String {
+        self.apply_with(text, |_, replacement| Some(replacement.to_string()))
+    }
+
+    /// Like `apply`, but `pick` sees each match (the rule's phrase as
+    /// lowercase words joined by spaces, and its replacement) and returns
+    /// the text to write, or None to pass on it and try shorter rules.
+    pub fn apply_with(&self, text: &str, pick: impl Fn(&str, &str) -> Option<String>) -> String {
+        if self.rules.is_empty() {
+            return text.to_string();
+        }
+        let spans = match_spans(text);
+        let lower: Vec<String> = spans.iter().map(|&(s, e)| fold(&text[s..e])).collect();
+
+        let mut out = String::with_capacity(text.len());
+        let (mut cursor, mut i) = (0, 0);
+        while i < spans.len() {
+            let mut matched = None;
+            for idx in self.candidates(&lower[i]) {
+                let rule = &self.rules[idx];
+                let Some(end) = self.match_at(text, &spans, &lower, i, rule) else { continue };
+                if let Some(replacement) = pick(&rule.words.join(" "), &rule.replacement) {
+                    matched = Some((rule.words.len(), end, replacement));
+                    break;
+                }
             }
-            None => i += 1,
+            match matched {
+                Some((n, end, replacement)) => {
+                    out.push_str(&text[cursor..spans[i].0]);
+                    out.push_str(&replacement);
+                    cursor = end;
+                    i += n;
+                }
+                None => i += 1,
+            }
+        }
+        out.push_str(&text[cursor..]);
+        out
+    }
+
+    /// Rules that could start at a word, longest first. A possessive word
+    /// can also end a one-word rule.
+    fn candidates(&self, word: &str) -> Vec<usize> {
+        let mut out: Vec<usize> = self.by_first.get(word).cloned().unwrap_or_default();
+        if let Some(stem) = possessive_stem(word) {
+            if let Some(list) = self.by_first.get(stem) {
+                out.extend(list.iter().copied().filter(|&i| self.rules[i].words.len() == 1));
+            }
+            let rules = &self.rules;
+            out.sort_by_key(|&i| std::cmp::Reverse(rules[i].words.len()));
+        }
+        out
+    }
+
+    /// Where the replaced text ends if `rule` matches at word `i`.
+    fn match_at(&self, text: &str, spans: &[(usize, usize)], lower: &[String], i: usize, rule: &PhraseRule) -> Option<usize> {
+        let n = rule.words.len();
+        if i + n > spans.len() {
+            return None;
+        }
+        let mut end = spans[i + n - 1].1;
+        for (k, word) in rule.words.iter().enumerate() {
+            let heard = &lower[i + k];
+            if heard == word {
+                continue;
+            }
+            // Only the last word may carry a possessive.
+            if k + 1 == n && possessive_stem(heard) == Some(word.as_str()) && possessive_stem(word).is_none() {
+                let (s, e) = spans[i + k];
+                end = e - possessive_len(&text[s..e]);
+                continue;
+            }
+            return None;
+        }
+        // Spaces only between the words of a phrase.
+        for k in i..i + n - 1 {
+            if !text[spans[k].1..spans[k + 1].0].chars().all(char::is_whitespace) {
+                return None;
+            }
+        }
+        let before = text[..spans[i].0].chars().next_back();
+        let mut after = text[spans[i + n - 1].1..].chars();
+        let (next, then) = (after.next(), after.next());
+        let in_address = matches!(before, Some('@' | '#' | '/' | '\\' | '.' | '_' | '-'))
+            || matches!(next, Some('/' | '@' | '_' | '\\'))
+            || (matches!(next, Some('.' | '-' | ':')) && then.is_some_and(|c| c.is_alphanumeric() || c == '/'));
+        (!in_address).then_some(end)
+    }
+}
+
+/// Words as matching sees them: lowercase, curly apostrophes made straight.
+pub fn match_words(text: &str) -> Vec<String> {
+    match_spans(text).into_iter().map(|(s, e)| fold(&text[s..e])).collect()
+}
+
+/// The words of `text` joined by single spaces, as `match_words` sees them.
+pub fn match_key(text: &str) -> String {
+    match_words(text).join(" ")
+}
+
+/// Runs of letters, digits, apostrophes and hyphens, without apostrophes
+/// or hyphens at either end (quotes and dashes aren't part of a word).
+pub(crate) fn match_spans(text: &str) -> Vec<(usize, usize)> {
+    let edge = |c: char| matches!(c, '\'' | '’' | '-');
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    let push = |s: usize, e: usize, spans: &mut Vec<(usize, usize)>| {
+        let word = &text[s..e];
+        let trimmed = word.trim_start_matches(edge);
+        let s = s + (word.len() - trimmed.len());
+        let e = s + trimmed.trim_end_matches(edge).len();
+        if e > s {
+            spans.push((s, e));
+        }
+    };
+    for (i, c) in text.char_indices() {
+        let in_word = c.is_alphanumeric() || edge(c);
+        match (in_word, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                push(s, i, &mut spans);
+                start = None;
+            }
+            _ => {}
         }
     }
-    out.push_str(&text[cursor..]);
-    out
+    if let Some(s) = start {
+        push(s, text.len(), &mut spans);
+    }
+    spans
+}
+
+fn fold(word: &str) -> String {
+    word.to_lowercase().replace('’', "'")
+}
+
+/// "dash's" → "dash". Takes a folded word.
+fn possessive_stem(word: &str) -> Option<&str> {
+    word.strip_suffix("'s").filter(|s| !s.is_empty())
+}
+
+/// Bytes of the "'s" or "’s" ending a word.
+fn possessive_len(word: &str) -> usize {
+    let mut chars = word.chars().rev();
+    chars.next();
+    chars.next().map_or(0, |c| 1 + c.len_utf8())
 }
 
 /// The lookup key for what was heard: "Kin, ju" and "kin ju" are the same.
@@ -303,6 +486,16 @@ mod tests {
         ];
         assert_eq!(apply_corrections("Kin ju and kenju use PG Vector.", &corrections), "Corvane and Corvane use pgvector.");
         assert_eq!(apply_corrections("corvanegate the kin", &corrections), "corvanegate the kin");
+        assert_eq!(apply_corrections("kin ju's build, kin, ju", &corrections), "Corvane's build, kin, ju");
+        assert_eq!(apply_corrections("see kenju.dev or @kenju", &corrections), "see kenju.dev or @kenju");
+    }
+
+    #[test]
+    fn phrase_rules_index_longest_first() {
+        let rules = PhraseRules::new([("you tube", "YouTube"), ("you tube music", "YouTube Music"), ("you tube", "Dupe")]);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules.apply("You tube music and you tube’s feed"), "YouTube Music and YouTube’s feed");
+        assert_eq!(rules.apply_with("you tube music", |heard, _| (heard == "you tube").then(|| "YT".into())), "YT music");
     }
 
     #[test]

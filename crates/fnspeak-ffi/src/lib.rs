@@ -11,9 +11,10 @@ use fnspeak_core::snippets::{self, SnippetError, SnippetSource, SnippetStore};
 use fnspeak_core::stt::SttEngine;
 use fnspeak_core::summary;
 use fnspeak_core::tier::HardwareInfo;
-use fnspeak_core::vocab::{self, VocabIndex};
+use fnspeak_core::vocab::{self, VocabIndex, WordPacks};
 use fnspeak_core::pipeline::DictationSession;
 use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -315,6 +316,20 @@ pub struct Term {
     pub hits: i64,
 }
 
+/// A word pack: a shared list of known names (apps, brands) that misheard
+/// spellings are corrected against. See `wordpacks/README.md`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct WordPackInfo {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub version: String,
+    /// How many names it knows.
+    pub entries: u32,
+    pub enabled: bool,
+    pub default_enabled: bool,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Hardware {
     pub total_memory_gb: f64,
@@ -578,6 +593,28 @@ impl FnSpeakEngine {
             recent_dictations: s.recent_dictations,
             recent_words: s.recent_words,
         })
+    }
+
+    /// Load the word packs in `dir` (the app's bundled `wordpacks` folder),
+    /// replacing any loaded before. Packs start on or off as the pack file
+    /// says, then `overrides` (pack id → on) applies the user's choices.
+    pub fn load_word_packs(&self, dir: String, overrides: HashMap<String, bool>) -> Result<Vec<WordPackInfo>, FnSpeakError> {
+        let mut packs = WordPacks::load_dir(Path::new(&dir), "macos").map_err(storage_err)?;
+        for (id, on) in &overrides {
+            packs.set_enabled(id, *on);
+        }
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        p.word_packs = packs;
+        Ok(word_pack_infos(&p.word_packs))
+    }
+
+    pub fn word_packs(&self) -> Vec<WordPackInfo> {
+        word_pack_infos(&self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).word_packs)
+    }
+
+    /// Turn a loaded pack on or off. False if there's no such pack.
+    pub fn set_word_pack_enabled(&self, id: String, enabled: bool) -> bool {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).word_packs.set_enabled(&id, enabled)
     }
 
     pub fn purge_history(&self, older_than_days: u32) -> Result<u32, FnSpeakError> {
@@ -1162,6 +1199,22 @@ fn missing_meeting(e: notes::Error, id: i64) -> FnSpeakError {
 /// Text the vocabulary index scans for hints during a meeting.
 fn vocab_context(meeting: &notes::Meeting) -> String {
     format!("{}\n{}", meeting.title, meeting.participants.join("\n"))
+}
+
+fn word_pack_infos(packs: &WordPacks) -> Vec<WordPackInfo> {
+    packs
+        .packs()
+        .iter()
+        .map(|p| WordPackInfo {
+            id: p.id.clone(),
+            title: p.title.clone(),
+            summary: p.description.clone(),
+            version: p.version.clone(),
+            entries: p.entries.len() as u32,
+            enabled: packs.is_enabled(&p.id),
+            default_enabled: p.default_enabled,
+        })
+        .collect()
 }
 
 fn source_name(s: vocab::Source) -> String {

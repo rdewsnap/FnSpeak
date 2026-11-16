@@ -92,6 +92,7 @@ crates/fnspeak-bench    benchmark CLI
 crates/fnspeak-server   optional backend: accounts, teams, sync, hosted cleanup
 apps/mac                  the menu bar app (Swift)
 prompts/                  model prompts
+wordpacks/                known names shared by both apps (phone apps today)
 deploy/                   Dockerfile, compose, Fly config
 ```
 

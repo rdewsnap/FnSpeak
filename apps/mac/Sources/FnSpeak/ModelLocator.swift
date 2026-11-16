@@ -117,6 +117,20 @@ enum ModelLocator {
         return fastModelCandidates.first { $0.lastPathComponent == name }
     }
 
+    /// The word packs: bundled in Resources/wordpacks, or the repo's
+    /// wordpacks/packs when running a development build.
+    static var wordPacksDirectory: URL? {
+        var candidates = [Bundle.main.resourceURL?.appendingPathComponent("wordpacks", isDirectory: true)]
+        if let override = ProcessInfo.processInfo.environment["FNSPEAK_WORDPACKS_DIR"], !override.isEmpty {
+            candidates.insert(URL(fileURLWithPath: override, isDirectory: true), at: 0)
+        }
+        // A build run from the repo without a bundle: apps/mac/Sources/FnSpeak → wordpacks/packs.
+        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../wordpacks/packs", isDirectory: true).standardized)
+        var isDir: ObjCBool = false
+        return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDir) && isDir.boolValue }
+    }
+
     /// Bundled in the app's Resources, else Homebrew's.
     static var llamaServer: URL? {
         let candidates = [

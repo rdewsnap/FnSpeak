@@ -87,6 +87,9 @@ assemble_bundle() {
     cp "$APP_SRC/Support/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
     cp "$APP_SRC"/Support/Logos/*.png "$OUT/Contents/Resources/"
     cp "$LIBS"/*.dylib "$OUT/Contents/Frameworks/"
+    # Shared with the iPhone app; see wordpacks/README.md.
+    mkdir -p "$OUT/Contents/Resources/wordpacks"
+    cp "$ROOT"/wordpacks/packs/*.json "$OUT/Contents/Resources/wordpacks/"
     if [[ -n "${LLAMA_SERVER:-}" ]]; then
         cp "$LLAMA_SERVER" "$OUT/Contents/Resources/llama-server"
     fi

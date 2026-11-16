@@ -7,9 +7,11 @@
 //! string-similarity score breaks ties.
 
 pub mod learn;
+pub mod packs;
 pub mod projects;
 
-pub use learn::{apply_corrections, corrections_from_edit, LearnedCorrection};
+pub use learn::{apply_corrections, corrections_from_edit, LearnedCorrection, PhraseRules};
+pub use packs::{UserVocab, WordPack, WordPacks};
 
 use rphonetic::DoubleMetaphone;
 use rusqlite::{params, Connection};

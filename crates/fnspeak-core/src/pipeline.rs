@@ -7,12 +7,12 @@
 
 use crate::cleanup::{guardrail, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
-use crate::context::DictationContext;
+use crate::context::{DictationContext, Style};
 use crate::filter::filter;
 use crate::history::History;
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{is_silent, sanitize, SttEngine, SttError, SttHints, SAMPLE_RATE};
-use crate::vocab::{apply_corrections, apply_suggestions, VocabIndex, AUTO_APPLY_SCORE};
+use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -109,11 +109,14 @@ pub struct Pipeline {
     pub mode: CleanupMode,
     /// Treat "send it" / "send that" at the end as a request to press Return.
     pub send_command: bool,
+    /// Shared datasets of known names (apps, brands). Empty until the shell
+    /// loads some; the user's own vocabulary always wins over them.
+    pub word_packs: WordPacks,
 }
 
 impl Pipeline {
     pub fn new(stt: Box<dyn SttEngine>, vocab: VocabIndex, mode: CleanupMode) -> Self {
-        Pipeline { stt, cleaner: None, vocab, history: None, snippets: None, mode, send_command: false }
+        Pipeline { stt, cleaner: None, vocab, history: None, snippets: None, mode, send_command: false, word_packs: WordPacks::default() }
     }
 
     pub fn with_cleaner(mut self, cleaner: Box<dyn Cleaner>) -> Self {
@@ -154,7 +157,7 @@ impl Pipeline {
         let raw = if is_silent(audio) {
             String::new()
         } else {
-            let hints = SttHints { vocabulary: self.vocab.relevant_terms(&ctx.searchable(), &[], VOCAB_PER_DICTATION)? };
+            let hints = self.speech_hints(&ctx.searchable())?;
             sanitize(&self.stt.transcribe(audio, &hints)?, seconds)
         };
         let stt_ms = started.elapsed().as_millis() as u64;
@@ -169,7 +172,7 @@ impl Pipeline {
     /// Start a dictation that's transcribed while it's recorded: feed it
     /// audio with `DictationSession::push` and end it with `finish`.
     pub fn begin_dictation(&self, ctx: &DictationContext) -> Result<DictationSession, PipelineError> {
-        let hints = SttHints { vocabulary: self.vocab.relevant_terms(&ctx.searchable(), &[], VOCAB_PER_DICTATION)? };
+        let hints = self.speech_hints(&ctx.searchable())?;
         Ok(DictationSession {
             ctx: ctx.clone(),
             hints,
@@ -195,14 +198,47 @@ impl Pipeline {
             return Ok((String::new(), String::new()));
         }
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
-        let hints = SttHints { vocabulary: self.vocab.relevant_terms(context, &[], VOCAB_PER_DICTATION)? };
+        let hints = self.speech_hints(context)?;
         let raw = sanitize(&self.stt.transcribe(audio, &hints)?, seconds);
         if raw.is_empty() || self.mode == CleanupMode::Raw {
             return Ok((raw.clone(), raw));
         }
         let filtered = filter(&raw);
+        let corrections = self.vocab.corrections()?;
+        let filtered = pack_fix(&self.word_packs, &filtered, None, &self.user_vocab(&corrections)?);
         let suggestions = self.vocab.suggest(&filtered)?;
         Ok((raw, apply_suggestions(&filtered, &suggestions, AUTO_APPLY_SCORE)))
+    }
+
+    /// Terms for the speech engine: the user's vocabulary as ranked by
+    /// `relevant_terms`, with word-pack names that are on screen slotted in
+    /// after the user's own on-screen terms. Pack names nobody mentioned
+    /// aren't sent: the user's vocabulary is a better use of the prompt.
+    fn speech_hints(&self, context: &str) -> Result<SttHints, PipelineError> {
+        let mut terms = self.vocab.relevant_terms(context, &[], VOCAB_PER_DICTATION)?;
+        let on_screen = self.word_packs.terms_in(context);
+        if !on_screen.is_empty() {
+            let lower = context.to_lowercase();
+            // relevant_terms lists the terms found in the context first.
+            let mut at = terms.iter().take_while(|t| lower.contains(&t.to_lowercase())).count();
+            for term in on_screen {
+                if !terms.iter().any(|t| t.eq_ignore_ascii_case(&term)) {
+                    terms.insert(at, term);
+                    at += 1;
+                }
+            }
+            terms.truncate(VOCAB_PER_DICTATION);
+        }
+        Ok(SttHints { vocabulary: terms })
+    }
+
+    /// What the user taught FnSpeak, which word packs defer to. Not read
+    /// when no pack is on.
+    fn user_vocab(&self, corrections: &[LearnedCorrection]) -> Result<UserVocab, PipelineError> {
+        if self.word_packs.is_empty() {
+            return Ok(UserVocab::default());
+        }
+        Ok(UserVocab { heard: corrections.iter().map(|c| c.heard.clone()).collect(), spellings: self.vocab.spellings()? })
     }
 
     /// Everything after speech-to-text. Also used by the benchmark to score
@@ -242,9 +278,14 @@ impl Pipeline {
         }
 
         let filtered = filter(&spoken);
-        let suggestions = self.vocab.suggest(&filtered)?;
         let corrections = self.vocab.corrections()?;
-        result.filtered = apply_corrections(&apply_suggestions(&filtered, &suggestions, AUTO_APPLY_SCORE), &corrections);
+        let style = Some(ctx.style());
+        // Known names first, so the sound-alike matcher and the model see
+        // "DoorDash", not "door dash".
+        let user = self.user_vocab(&corrections)?;
+        let packed = pack_fix(&self.word_packs, &filtered, style, &user);
+        let suggestions = self.vocab.suggest(&packed)?;
+        result.filtered = apply_corrections(&apply_suggestions(&packed, &suggestions, AUTO_APPLY_SCORE), &corrections);
         result.text = result.filtered.clone();
         // Snippet triggers the speaker said. The model must leave them
         // alone; they're swapped for their text at the very end.
@@ -275,13 +316,19 @@ impl Pipeline {
                         vocabulary.push(phrase);
                     }
                 }
-                let req = CleanupRequest { transcript: &filtered, context: ctx, vocabulary: &vocabulary, suggestions: &suggestions };
-                let cleaned = cleaner.clean(&req).and_then(|out| guardrail(&filtered, &out, &vocabulary).map(|_| out));
+                for term in self.word_packs.terms_in(&result.filtered) {
+                    if !vocabulary.contains(&term) {
+                        vocabulary.push(term);
+                    }
+                }
+                let req = CleanupRequest { transcript: &packed, context: ctx, vocabulary: &vocabulary, suggestions: &suggestions };
+                let cleaned = cleaner.clean(&req).and_then(|out| guardrail(&packed, &out, &vocabulary).map(|_| out));
                 match cleaned {
                     Ok(text) => {
                         // Again on the model's output: it works from the
                         // unfixed transcript and may keep what was misheard.
-                        let text = apply_corrections(&trim_expanded_terms(&filtered, &text, &vocabulary), &corrections);
+                        let text = trim_expanded_terms(&packed, &text, &vocabulary);
+                        let text = apply_corrections(&pack_fix(&self.word_packs, &text, style, &user), &corrections);
                         if snippets::find(&text, &active).len() < said.len() {
                             // The filtered text still has every trigger.
                             result.fallback_reason = Some("cleanup changed a snippet trigger".into());
@@ -447,6 +494,14 @@ impl DictationSession {
         self.quiet_from = None;
         self.tried_ahead = false;
     }
+}
+
+/// Word-pack fixes. Skipped for code, where `youtube` may well be an identifier.
+fn pack_fix(packs: &WordPacks, text: &str, style: Option<Style>, user: &UserVocab) -> String {
+    if packs.is_empty() || style == Some(Style::Code) {
+        return text.to_string();
+    }
+    packs.apply(text, user)
 }
 
 fn rms(audio: &[f32]) -> f32 {

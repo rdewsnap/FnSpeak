@@ -14,6 +14,8 @@ final class EngineController: ObservableObject {
     @Published private(set) var cleanupWarning: String?
     /// Goes up whenever the dictation history changes, so lists can reload.
     @Published private(set) var historyRevision = 0
+    /// The bundled word packs and whether each is on.
+    @Published private(set) var wordPacks: [WordPackInfo] = []
 
     private var engine: FnSpeakEngine?
     private let queue = DispatchQueue(label: "com.fnspeak.engine", qos: .userInitiated)
@@ -36,8 +38,10 @@ final class EngineController: ObservableObject {
                 let engine = try FnSpeakEngine(config: config)
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
                 Log.info("Engine ready (\(self.prefs.speechEngine), \(self.prefs.mode))")
+                let packs = Self.loadWordPacks(into: engine)
                 DispatchQueue.main.async {
                     self.engine = engine
+                    self.wordPacks = packs
                     self.status = .ready
                 }
             } catch {
@@ -45,8 +49,10 @@ final class EngineController: ObservableObject {
                 // start, keep dictating with the rule-based filter.
                 if config.mode != .filterOnly && config.mode != .raw,
                    let engine = try? FnSpeakEngine(config: Self.withMode(config, .filterOnly)) {
+                    let packs = Self.loadWordPacks(into: engine)
                     DispatchQueue.main.async {
                         self.engine = engine
+                        self.wordPacks = packs
                         self.status = .ready
                         self.cleanupWarning = Self.cleanupWarning(for: error)
                     }
@@ -94,13 +100,15 @@ final class EngineController: ObservableObject {
         }
     }
 
-    func dictate(_ audio: [Float], context: Context, completion: @escaping (Result<Dictation, Error>) -> Void) {
+    /// `sendCommand` overrides the "send it" setting, for dictations that
+    /// can't press Return (the phone link).
+    func dictate(_ audio: [Float], context: Context, sendCommand: Bool? = nil, completion: @escaping (Result<Dictation, Error>) -> Void) {
         guard let engine else {
             completion(.failure(FnSpeakError.Setup("Speech model is still loading")))
             return
         }
         // Read per dictation so the setting applies without a reload.
-        let send = prefs.allowSendCommand
+        let send = sendCommand ?? prefs.allowSendCommand
         queue.async {
             engine.setSendCommand(enabled: send)
             let result = Result { try engine.dictate(audio: audio, context: context) }
@@ -191,6 +199,33 @@ final class EngineController: ObservableObject {
     func removeTerm(_ term: String) {
         guard let engine else { return }
         queue.async { _ = try? engine.removeTerm(term: term) }
+    }
+
+    // MARK: - Word packs
+
+    /// Pack id → on, for packs the user switched away from the pack's default.
+    private static let wordPackChoicesKey = "wordPackChoices"
+
+    /// Runs on `queue` while the engine loads.
+    private static func loadWordPacks(into engine: FnSpeakEngine) -> [WordPackInfo] {
+        guard let dir = ModelLocator.wordPacksDirectory else {
+            Log.error("No word packs found in the app bundle")
+            return []
+        }
+        let choices = UserDefaults.standard.dictionary(forKey: wordPackChoicesKey) as? [String: Bool] ?? [:]
+        return logged("loading word packs") { try engine.loadWordPacks(dir: dir.path, overrides: choices) } ?? []
+    }
+
+    func setWordPack(_ id: String, enabled: Bool) {
+        guard let engine else { return }
+        var choices = UserDefaults.standard.dictionary(forKey: Self.wordPackChoicesKey) as? [String: Bool] ?? [:]
+        choices[id] = enabled
+        UserDefaults.standard.set(choices, forKey: Self.wordPackChoicesKey)
+        queue.async {
+            _ = engine.setWordPackEnabled(id: id, enabled: enabled)
+            let packs = engine.wordPacks()
+            DispatchQueue.main.async { self.wordPacks = packs }
+        }
     }
 
     // MARK: - Snippets

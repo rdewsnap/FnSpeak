@@ -66,6 +66,15 @@ struct VocabularyTab: View {
                 Button("Export…", action: exportTerms).disabled(terms.isEmpty)
             }
 
+            // MARK: Word packs
+            // Shared lists of known names. Your own terms always win over them.
+            ForEach(engine.wordPacks, id: \.id) { pack in
+                Toggle(isOn: Binding(get: { pack.enabled }, set: { engine.setWordPack(pack.id, enabled: $0) })) {
+                    Text("Fix names from the \(pack.title) list") + Text("  \(pack.entries) names").foregroundColor(.secondary)
+                }
+                .help(pack.summary)
+            }
+
             // MARK: Learned vocabulary
             // Learned terms list above with their own badge.
             Toggle("Learn from my corrections", isOn: $prefs.learnFromCorrections)
