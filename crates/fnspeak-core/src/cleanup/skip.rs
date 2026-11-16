@@ -37,7 +37,7 @@ static LEAD_IN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(so|well|okay|ok|yeah|yep|yes|alright|right|oh|and|but|now|look|hey)\b").unwrap());
 
 /// Words that ask for formatting: lists, line breaks, spoken punctuation.
-static FORMAT_CUES: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static FORMAT_CUES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)\b(
             new\s+line | next\s+line | new\s+paragraph | bullet | number\s+(one|two|three) |
@@ -49,7 +49,7 @@ static FORMAT_CUES: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// In a coding tool, words that stand for a symbol or a naming style.
-static CODE_CUES: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static CODE_CUES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)\b(
             underscore | dot | slash | backslash | dash | hyphen | camel | snake | kebab | pascal | equals |

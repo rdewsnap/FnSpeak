@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn a_model_that_rewords_the_trigger_is_dropped() {
         let p = pipeline("So grab a time on my calendar link, thanks.", CleanupMode::Cloud)
-            .with_cleaner(Box::new(Echo("Grab a time on my calendar. Thanks.")));
+            .with_cleaner(Box::new(Echo("Grab a time on the link in my calendar. Thanks.")));
         let mut p = with_snippet(p, "my calendar link", "https://cal.com/rory");
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.cleaner, None);
