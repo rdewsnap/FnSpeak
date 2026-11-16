@@ -170,6 +170,11 @@ capture() {
     echo "The clips play through the speakers and the sound is muted or very low. Turn it up to a normal speaking level and run again." >&2
     exit 1
   fi
+  # grep -c, not -q: -q hangs up on ioreg early and pipefail reads that as a failure.
+  if [ "$(ioreg -n Root -d1 | grep -c '"CGSSessionScreenIsLocked"=Yes')" != 0 ]; then
+    echo "The screen is locked, so nothing can be typed into. Unlock it, keep the display awake (caffeinate -d) and run again." >&2
+    exit 1
+  fi
   echo "capturing ${running[0]} as \"$name\"" >&2
   mkdir -p "$DATA/bin"
   [ "$bin" -nt "$src" ] || swiftc -O "$src" -o "$bin"
