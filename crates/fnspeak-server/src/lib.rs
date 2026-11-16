@@ -1,10 +1,11 @@
 //! FnSpeak's optional backend: accounts and teams, note and meeting sync,
-//! a shared team glossary and team snippets, hosted cleanup, and an MCP endpoint so AI
+//! a shared team glossary and team snippets, hosted cleanup and dictation, and an MCP endpoint so AI
 //! assistants can read what you've dictated. The app works fully without it.
 
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod dictate;
 pub mod error;
 pub mod glossary;
 pub mod google;
@@ -80,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sync", get(sync::pull).post(sync::push))
         .route("/v1/search", get(sync::search))
         .route("/v1/cleanup", post(llm::cleanup))
+        .route("/v1/dictate", post(dictate::dictate))
         .route("/v1/summarize", post(llm::summarize))
         .route("/v1/chat/completions", post(llm::chat_completions));
 

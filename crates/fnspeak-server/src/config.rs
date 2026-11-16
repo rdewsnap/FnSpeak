@@ -20,6 +20,8 @@ pub struct Config {
     pub trust_proxy: bool,
     /// Upstream model for hosted cleanup and summaries; `None` disables them.
     pub llm: Option<LlmConfig>,
+    /// Upstream speech-to-text for hosted dictation; `None` disables it.
+    pub stt: Option<SttConfig>,
     /// A Google OAuth client; `None` leaves sign-in to emailed links.
     pub google: Option<GoogleConfig>,
 }
@@ -54,6 +56,24 @@ impl std::fmt::Debug for LlmConfig {
             .field("model", &self.model)
             .field("summary_model", &self.summary_model)
             .field("reasoning_effort", &self.reasoning_effort)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An OpenAI-compatible `/audio/transcriptions` API.
+#[derive(Clone)]
+pub struct SttConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+// Hand-written so the API key never lands in logs.
+impl std::fmt::Debug for SttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SttConfig")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
             .finish_non_exhaustive()
     }
 }
@@ -136,6 +156,14 @@ impl Config {
             }
             None => None,
         };
+        let stt = var("FNSPEAK_STT_API_KEY").map(|api_key| SttConfig {
+            base_url: var("FNSPEAK_STT_BASE_URL")
+                .unwrap_or_else(|| "https://api.groq.com/openai/v1".into())
+                .trim_end_matches('/')
+                .to_string(),
+            api_key,
+            model: var("FNSPEAK_STT_MODEL").unwrap_or_else(|| "whisper-large-v3-turbo".into()),
+        });
         let google = match var("FNSPEAK_GOOGLE_CLIENT_ID") {
             Some(client_id) => Some(GoogleConfig {
                 client_id,
@@ -155,6 +183,7 @@ impl Config {
             cors_origins,
             trust_proxy: var("FNSPEAK_TRUST_PROXY").is_some_and(|v| v == "1" || v == "true"),
             llm,
+            stt,
             google,
         })
     }
@@ -171,6 +200,7 @@ impl Config {
             cors_origins: vec!["http://localhost:8080".into()],
             trust_proxy: false,
             llm: None,
+            stt: None,
             google: None,
         }
     }

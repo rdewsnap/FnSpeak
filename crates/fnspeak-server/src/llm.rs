@@ -25,7 +25,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SUMMARY_TIMEOUT: Duration = Duration::from_secs(180);
 const CLEANUP_MAX_TOKENS: u32 = 2048;
 const SUMMARY_MAX_TOKENS: u32 = 8192;
-const MAX_DICTATION_CHARS: usize = 20_000;
+pub(crate) const MAX_DICTATION_CHARS: usize = 20_000;
 const MAX_TRANSCRIPT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VOCAB: usize = 40;
 const MAX_CONTEXT_CHARS: usize = 500;
@@ -151,7 +151,7 @@ async fn read(resp: reqwest::Response) -> ApiResult<Value> {
 }
 
 /// Strip the `<think>` block some open models emit, and stray whitespace.
-fn tidy(raw: &str) -> String {
+pub(crate) fn tidy(raw: &str) -> String {
     let raw = match (raw.find("<think>"), raw.find("</think>")) {
         (Some(start), Some(end)) if end > start => format!("{}{}", &raw[..start], &raw[end + "</think>".len()..]),
         _ => raw.to_string(),
@@ -165,33 +165,33 @@ fn llm_config(state: &AppState) -> ApiResult<&LlmConfig> {
 
 #[derive(Deserialize)]
 pub struct LikelyFix {
-    heard: String,
-    term: String,
+    pub(crate) heard: String,
+    pub(crate) term: String,
 }
 
 /// What the app already knows about a dictation, as in its local cleanup.
 #[derive(Deserialize)]
 pub struct CleanupRequest {
     /// Transcript after the app's rule-based filter.
-    transcript: String,
+    pub(crate) transcript: String,
     #[serde(default)]
-    app_name: String,
+    pub(crate) app_name: String,
     #[serde(default)]
-    window_title: String,
+    pub(crate) window_title: String,
     /// Text before the cursor; only the last few hundred characters are used.
     #[serde(default)]
-    text_before: String,
+    pub(crate) text_before: String,
     /// Writing-style instructions for the target app.
     #[serde(default)]
-    style: String,
+    pub(crate) style: String,
     #[serde(default)]
-    vocabulary: Vec<String>,
+    pub(crate) vocabulary: Vec<String>,
     #[serde(default)]
-    likely_fixes: Vec<LikelyFix>,
+    pub(crate) likely_fixes: Vec<LikelyFix>,
 }
 
 /// The user message for cleanup, laid out the way the app's prompt expects.
-fn cleanup_message(req: &CleanupRequest) -> String {
+pub(crate) fn cleanup_message(req: &CleanupRequest) -> String {
     let mut msg = String::new();
     let recent: String = {
         let t = req.text_before.trim();
@@ -246,7 +246,7 @@ pub async fn cleanup(
     })))
 }
 
-async fn run_cleanup(state: &AppState, llm: &LlmConfig, user_message: &str) -> ApiResult<Completion> {
+pub(crate) async fn run_cleanup(state: &AppState, llm: &LlmConfig, user_message: &str) -> ApiResult<Completion> {
     let call = Call {
         model: &llm.model,
         system: CLEANUP_PROMPT,

@@ -8,9 +8,10 @@ The optional backend behind FnSpeak Cloud. The app is fully usable without it; t
 - **Team glossary**: names and jargon your teammates' apps pull into their vocabulary.
 - **Team snippets**: trigger phrases that expand to saved text in every teammate's dictations.
 - **Hosted cleanup and meeting summaries**, forwarded to Anthropic or any OpenAI-compatible endpoint.
+- **Hosted dictation**: audio from a phone keyboard is transcribed by an OpenAI-compatible speech-to-text API, then cleaned up.
 - **MCP** at `/mcp`, so an AI assistant can search and read your notes, meetings and summaries.
 
-One binary. SQLite by default; Postgres with `--features postgres`. Request and response text sent for cleanup is never logged or stored.
+One binary. SQLite by default; Postgres with `--features postgres`. Request and response text sent for cleanup, and audio and transcripts sent for dictation, are never logged or stored.
 
 ## Self-hosting with Docker Compose
 
@@ -18,7 +19,7 @@ One binary. SQLite by default; Postgres with `--features postgres`. Request and 
 git clone https://github.com/rdewsnap/fnspeak && cd fnspeak
 cp deploy/.env.example deploy/.env
 # In deploy/.env: set POSTGRES_PASSWORD, FNSPEAK_SECRET (openssl rand -hex 32)
-# and FNSPEAK_BASE_URL. Add SMTP and FNSPEAK_LLM_API_KEY if you want them.
+# and FNSPEAK_BASE_URL. Add SMTP, FNSPEAK_LLM_API_KEY and FNSPEAK_STT_API_KEY if you want them.
 docker compose -f deploy/docker-compose.yml up -d
 curl http://localhost:8080/healthz
 # Without SMTP, sign-in links appear in the log:
@@ -50,6 +51,9 @@ docker compose -f deploy/docker-compose.yml logs -f server
 | `FNSPEAK_LLM_MODEL` | `claude-haiku-5-5` | Cleanup model |
 | `FNSPEAK_LLM_SUMMARY_MODEL` | same as above | Summary model |
 | `FNSPEAK_LLM_REASONING_EFFORT` | unset | `openai` only: sent as `reasoning_effort` on cleanup, e.g. `none` for gpt-6-luna. Values differ per model |
+| `FNSPEAK_STT_API_KEY` | unset | Unset: hosted dictation (`/v1/dictate`) is off |
+| `FNSPEAK_STT_BASE_URL` | `https://api.groq.com/openai/v1` | Any OpenAI-compatible API with `/audio/transcriptions` |
+| `FNSPEAK_STT_MODEL` | `whisper-large-v3-turbo` | Transcription model |
 | `FNSPEAK_LOG_FORMAT` | text | `json` for structured logs; levels via `RUST_LOG` |
 
 ## API
@@ -77,6 +81,7 @@ Everything except sign-in and `/healthz` takes `Authorization: Bearer <token>`. 
 | `POST /v1/sync` `{notes, meetings}` | Push a batch; per-item `applied`, `stale`, `forbidden` or `rejected` |
 | `GET /v1/search?q=` | Full-text search |
 | `POST /v1/cleanup` | Clean up a dictation |
+| `POST /v1/dictate` (multipart) | Turn speech into text. Parts: `audio` (required, a WAV file, up to 16 MB) and `context` (optional JSON: `{text_before, app_name, style, vocabulary}`, all optional). Answers `{text, raw, cleaned}`: `raw` is the transcript, `text` is what to type. Uses hosted cleanup when it's set up; if it isn't, or it fails or times out, `text` is the raw transcript and `cleaned` is `false`. Needs `FNSPEAK_STT_API_KEY` |
 | `POST /v1/summarize` | Summarize a meeting transcript into Markdown and action items |
 | `POST /v1/chat/completions` | Cleanup in OpenAI format, for the app's existing cloud mode |
 | `POST /mcp` | MCP (Streamable HTTP) |
