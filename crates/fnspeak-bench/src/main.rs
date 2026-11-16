@@ -151,6 +151,7 @@ fn main() -> Result<()> {
         for clip in clips.iter() {
             if let Some(text) = clip.external.get(name) {
                 score.add(clip, text, 0, 0, false);
+                details.push(serde_json::json!({ "system": name, "id": clip.id, "output": text, "reference": clip.reference }));
             }
         }
         rows.push(score.row(name, false));
@@ -194,6 +195,9 @@ fn main() -> Result<()> {
         let mut score = Score::default();
         for (clip, (raw, ms)) in usable.iter().zip(&raws) {
             score.add(clip, raw, *ms, 0, false);
+            details.push(serde_json::json!({
+                "system": format!("{source_name} (raw)"), "id": clip.id, "raw": raw, "output": raw, "reference": clip.reference,
+            }));
         }
         rows.push(score.row(&format!("{source_name} (raw)"), engine.is_some()));
 

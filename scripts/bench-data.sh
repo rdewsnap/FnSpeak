@@ -3,7 +3,8 @@
 #
 #   scripts/bench-data.sh librispeech [N]   real voices: N clips (default 500) from LibriSpeech test-clean
 #   scripts/bench-data.sh tts [voice ...]   bench/tts.jsonl spoken by every voice named (default: six macOS voices)
-#   scripts/bench-data.sh run <set>         score a set (librispeech or tts), table and per-clip output in bench/results/
+#   scripts/bench-data.sh run <set>         score a set, table, error bars and per-clip output in bench/results/
+#   scripts/bench-data.sh stats <set>       error bars again for the latest run of a set (see scripts/bench-stats.py)
 #   scripts/bench-data.sh all [N]           the lot
 #   scripts/bench-data.sh capture <set> <name> [options]
 #                                           play a set into whichever dictation app is running and record what it
@@ -22,7 +23,10 @@
 #
 # Models are looked for in the app's folder first, then models/. Override with
 # WHISPER, PARAKEET, LOCAL_MODEL, LLAMA_SERVER. Set LIBRISPEECH_DIR to an
-# already unpacked test-clean folder to skip the download (346 MB).
+# already unpacked test-clean folder to skip the download (346 MB). With
+# ANTHROPIC_API_KEY set, `run` adds a hosted cleanup row using CLOUD_MODEL
+# (default claude-haiku-5-5). For any OpenAI-compatible host instead, set
+# COMPAT_URL, CLOUD_MODEL and OPENAI_COMPAT_API_KEY.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -69,7 +73,7 @@ for utt in picked:
     wav = out / "wav" / f"{utt}.wav"
     if not wav.exists():
         subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(flac), str(wav)], check=True)
-    lines.append(json.dumps({"id": f"ls-{utt}", "category": "read", "audio": f"wav/{utt}.wav", "reference": text}))
+    lines.append(json.dumps({"id": f"ls-{utt}", "category": "read", "group": utt.split("-")[0], "audio": f"wav/{utt}.wav", "reference": text}))
 (out / "manifest.jsonl").write_text("\n".join(lines) + "\n")
 print(f"librispeech: {len(lines)} of {len(ids)} clips in {out / 'manifest.jsonl'}")
 PY
@@ -95,7 +99,7 @@ for voice in voices:
         if not wav.exists():
             subprocess.run(["say", "-v", voice, "-o", str(wav), "--file-format=WAVE", "--data-format=LEI16@16000", clip["say"]], check=True)
         row = {k: v for k, v in clip.items() if k != "say"}
-        row.update(id=f"{clip['id']}-{voice.lower()}", audio=f"{voice}/{clip['id']}.wav")
+        row.update(id=f"{clip['id']}-{voice.lower()}", group=clip["id"], audio=f"{voice}/{clip['id']}.wav")
         lines.append(json.dumps(row))
 if not lines:
     sys.exit("tts: none of those voices are installed")
@@ -119,6 +123,14 @@ run() {
   [ -n "$whisper" ] && { args+=(--whisper "$whisper"); features+=(whisper); }
   [ -n "$parakeet" ] && { args+=(--parakeet "$parakeet"); features+=(parakeet); }
   [ -n "$model" ] && [ -n "$server" ] && args+=(--llama-server "$server" --local-model "$model")
+  local cloud=""
+  if [ -n "${COMPAT_URL:-}" ]; then
+    cloud="${CLOUD_MODEL:?set CLOUD_MODEL to the model name at COMPAT_URL}"
+    args+=(--compat-url "$COMPAT_URL" --compat-model "$cloud")
+  elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+    cloud="${CLOUD_MODEL:-claude-haiku-5-5}"
+    args+=(--anthropic-model "$cloud")
+  fi
   [ "$set" = tts ] && args+=(--vocab "$ROOT/bench/vocab.example.txt")
   [ "${#features[@]}" -gt 0 ] || { echo "no speech model found; run scripts/fetch-models.sh or set WHISPER" >&2; exit 1; }
   mkdir -p "$RESULTS"
@@ -128,9 +140,13 @@ run() {
   {
     echo "# $set, $stamp"
     echo
-    echo "$(wc -l < "$manifest" | tr -d ' ') clips. Speech: ${whisper##*/} ${parakeet##*/}. Cleanup: ${model##*/}. Commit $(git -C "$ROOT" rev-parse --short HEAD)."
+    echo "$(wc -l < "$manifest" | tr -d ' ') clips. Speech: ${whisper##*/} ${parakeet##*/}. Cleanup: ${model##*/} ${cloud}. Commit $(git -C "$ROOT" rev-parse --short HEAD)."
     echo
     (cd "$ROOT" && cargo run --release -q -p fnspeak-bench --features "$(IFS=,; echo "${features[*]}")" -- "${args[@]}" --details "$out.jsonl")
+    echo
+    echo "## How sure"
+    echo
+    python3 -I "$ROOT/scripts/bench-stats.py" "$out.jsonl" --manifest "$manifest"
   } | tee "$out.md"
   echo "saved $out.md and $out.jsonl" >&2
 }
@@ -160,11 +176,20 @@ capture() {
   "$bin" --manifest "$manifest" --name "$name" "$@"
 }
 
+stats() {
+  local set="${1:?which set}" latest
+  shift
+  latest="$(ls -t "$RESULTS/$set"-*.jsonl 2>/dev/null | head -1)"
+  [ -n "$latest" ] || { echo "no results for $set yet, run: scripts/bench-data.sh run $set" >&2; exit 1; }
+  python3 -I "$ROOT/scripts/bench-stats.py" "$latest" --manifest "$DATA/$set/manifest.jsonl" "$@"
+}
+
 case "${1:-}" in
   librispeech) shift; librispeech "$@" ;;
   tts) shift; tts "$@" ;;
   run) shift; run "$@" ;;
+  stats) shift; stats "$@" ;;
   capture) shift; capture "$@" ;;
   all) shift; librispeech "$@"; tts; run tts; run librispeech ;;
-  *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
