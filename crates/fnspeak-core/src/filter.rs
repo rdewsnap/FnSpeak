@@ -65,6 +65,22 @@ impl Token {
     fn is_filler(&self) -> bool {
         FILLER.is_match(&self.word)
     }
+
+    /// Written in capitals, like "ER" or "MM": an abbreviation, not a noise.
+    fn is_acronym(&self) -> bool {
+        self.word.chars().count() >= 2 && self.word.chars().all(|c| c.is_uppercase())
+    }
+
+    fn ends_in_digit(&self) -> bool {
+        self.word.chars().last().is_some_and(|c| c.is_ascii_digit())
+    }
+
+    /// A name or a number, where saying it twice is the point: "Bora Bora",
+    /// "555 555".
+    fn is_name_or_number(&self) -> bool {
+        self.word.chars().any(|c| c.is_ascii_digit())
+            || (self.word.chars().count() >= 2 && self.word.chars().next().is_some_and(|c| c.is_uppercase()))
+    }
 }
 
 fn is_trailing_punct(c: char) -> bool {
@@ -76,7 +92,9 @@ fn remove_fillers(tokens: Vec<Token>) -> Vec<Token> {
     let mut capitalize_next = false;
 
     for tok in tokens {
-        if tok.is_filler() {
+        // "5 mm" is a measurement and "the ER" is a place.
+        let unit = out.last().is_some_and(|t| t.ends_in_digit() && t.punct.is_empty());
+        if tok.is_filler() && !tok.is_acronym() && !unit {
             let at_sentence_start = out.last().is_none_or(|t| t.ends_sentence());
             if at_sentence_start {
                 capitalize_next = true;
@@ -142,7 +160,8 @@ fn collapse_repeats(mut tokens: Vec<Token>) -> Vec<Token> {
             let same = first.iter().zip(second).all(|(a, b)| a.key() == b.key());
             let unbroken = first.iter().all(|t| t.punct.is_empty());
             let allowed = n == 1 && ALLOWED_REPEATS.contains(&first[0].key().as_str());
-            if same && unbroken && !allowed {
+            let meant = first.iter().chain(second).all(|t| t.is_name_or_number());
+            if same && unbroken && !allowed && !meant {
                 // Keep the first copy's capitalization (it may start a sentence).
                 let caps: Vec<String> = first.iter().map(|t| t.word.clone()).collect();
                 tokens.drain(i..i + n);
@@ -288,6 +307,16 @@ mod tests {
         assert_eq!(filter("what he had had was enough"), "what he had had was enough");
         assert_eq!(filter("no, no, that's fine"), "no, no, that's fine");
         assert_eq!(filter("it was very very good"), "it was very very good");
+    }
+
+    #[test]
+    fn keeps_units_abbreviations_names_and_numbers() {
+        assert_eq!(filter("It's 5 mm wide"), "It's 5 mm wide");
+        assert_eq!(filter("we went to the ER"), "we went to the ER");
+        assert_eq!(filter("a week in Bora Bora"), "a week in Bora Bora");
+        assert_eq!(filter("call 555 555 1234"), "call 555 555 1234");
+        assert_eq!(filter("I I think so"), "I think so");
+        assert_eq!(filter("mm, sounds good"), "Sounds good");
     }
 
     #[test]
