@@ -161,9 +161,6 @@ struct AccountTab: View {
             KitSection(title: "Plan") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(summary)
-                    if let progress = plan.progress {
-                        ProgressView(value: min(max(progress, 0), 1))
-                    }
                     if let detail = plan.detail {
                         Text(detail)
                             .font(.callout).foregroundStyle(.secondary)

@@ -45,8 +45,8 @@ final class AccountController: ObservableObject {
             phase = .signedIn
             plan = ServerClient.Plan(
                 summary: "Example plan",
-                detail: "128 of 1,000 used this month. Resets December 1.",
-                progress: 0.128,
+                detail: "Billed monthly.",
+                progress: nil,
                 actions: [.init(id: "change", title: "Change plan")]
             )
             if Self.previewsTeam { previewTeam() }

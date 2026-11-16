@@ -228,8 +228,8 @@ struct KitGallery: View {
         }
 
         KitSection(title: "Account") {
-            KitRow(title: "Plan", detail: "128 of 1,000 used this month. Resets December 1.") {
-                KitProgress(value: 0.128).frame(width: 120)
+            KitRow(title: "Plan", detail: "Billed monthly.") {
+                Button("Change plan") {}.buttonStyle(KitButtonStyle(kind: .secondary, size: .small))
             }
             KitRow(title: "Signed in as you@example.com") {
                 Button("Sign out") {}.buttonStyle(KitButtonStyle(kind: .destructive, size: .small))
