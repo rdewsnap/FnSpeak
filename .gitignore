@@ -7,6 +7,7 @@ DerivedData/
 .build/
 /models/
 /bench/clips/*.wav
+/bench/data/
 .venv/
 __pycache__/
 .env
