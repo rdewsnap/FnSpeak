@@ -33,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Captured when recording starts, so the text goes where the user was.
     private var pendingContext: Context?
+    /// What had focus when the dictation began, and in which app, to tell
+    /// whether the user has clicked out of the field by the time it's done.
+    private var pendingFocus: (target: TextInserter.Target, pid: pid_t?) = (.unknown, nil)
     /// The engine is transcribing the current recording as it goes.
     private var liveDictation = false
     /// The raw transcript is kept with it: the engine's last one may be a
@@ -268,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let context = ContextReader.current()
         pendingContext = context
+        pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
         // Transcribe while the user talks, so release has little left to do.
         let sink = engine.beginDictation(context: context)
         liveDictation = sink != nil
@@ -321,6 +325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return overlay.show(.hidden)
         }
         pendingContext = nil
+        let startFocus = pendingFocus
         // Under ~0.3 s there's nothing to transcribe.
         guard audio.count > 4_800 else {
             endLiveDictation()
@@ -349,7 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.notes.insertDictation(dictation.insert) { return self.overlay.show(.pasted) }
                 // Nowhere to put it: keep the text on screen to copy, rather
                 // than pasting into nothing and calling it done.
-                if TextInserter.target() == .nothing {
+                let sameApp = startFocus.pid != nil && startFocus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
+                if TextInserter.hasNowhereToGo(started: startFocus.target, now: TextInserter.target(), sameApp: sameApp) {
                     Log.info("Nothing to paste into; showing the copy bar")
                     RecentDictations.shared.add(dictation.text)
                     self.copyBar.show(dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines))

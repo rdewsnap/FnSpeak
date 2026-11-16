@@ -52,6 +52,19 @@ enum TextInserter {
         return vagueRoles.contains(role) ? .unknown : .nothing
     }
 
+    /// Whether a finished dictation has nowhere to go. Besides the plain case,
+    /// this catches clicking out of the field mid-dictation: it began in a
+    /// text field and the same app now reports only something vague (its
+    /// window, a web page). A different app is left alone, since one that says
+    /// little through Accessibility may well have an editor focused.
+    static func hasNowhereToGo(started: Target, now: Target, sameApp: Bool) -> Bool {
+        switch now {
+        case .field: return false
+        case .nothing: return true
+        case .unknown: return started == .field && sameApp
+        }
+    }
+
     static func insert(_ text: String, bundleId: String?) {
         guard !text.isEmpty else { return }
         let override = bundleId.flatMap { Preferences.shared.insertionOverrides[$0] }.flatMap(Method.init(rawValue:))
