@@ -62,6 +62,13 @@ jobs:
       # The same Rust build a release does (Whisper, Parakeet, Metal), stopping
       # before the bundle. A new Rust or a moved dependency that breaks the
       # native builds shows up here, not on the day of a release.
+      # The speech library's build step downloads its dylibs to a folder
+      # outside target/, which the cache doesn't keep. A restored cache says
+      # the step already ran, so the link then looks for libraries that aren't
+      # there. Forget that one crate so its step runs again; Whisper, the slow
+      # part, stays cached.
+      - name: Rerun the speech library's build step
+        run: cargo clean --release -p sherpa-rs-sys
       - name: Build Rust core with speech engines, bindings and Swift app
         run: scripts/build-mac.sh --skip-bundle
 
