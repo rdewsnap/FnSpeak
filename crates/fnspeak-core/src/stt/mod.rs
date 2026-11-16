@@ -44,16 +44,43 @@ pub trait SttEngine: Send {
     }
 }
 
-/// Below this RMS level a clip is treated as silence. Whisper in particular
-/// "hears" things in silence ("Thank you."), so silent clips never reach it.
-const SILENCE_RMS: f32 = 0.004;
+/// A 20 ms frame at or above this RMS level always counts as sound.
+const SOUND_RMS: f32 = 0.003;
+/// A frame can count as sound below that, down to here, when it stands this
+/// many times above the room the clip was recorded in. That is what lets a
+/// whisper through in a quiet room and keeps a fan out in a noisy one.
+const SOUND_RMS_FLOOR: f32 = 0.0006;
+const SOUND_OVER_ROOM: f32 = 4.0;
+const FRAME_SAMPLES: usize = SAMPLE_RATE as usize / 50;
+/// A clip needs this many frames of sound (160 ms, not necessarily in a
+/// row) to be worth transcribing.
+const SOUND_FRAMES: usize = 8;
 
+/// Whether a clip holds nothing worth transcribing. Whisper in particular
+/// "hears" things in silence ("Thank you."), so silent clips never reach it.
+///
+/// Judged frame by frame, not by the level of the whole clip: a quiet voice
+/// with pauses between phrases averages out close to room noise, and was
+/// being thrown away as silence. The room's own level is taken from the
+/// clip's quietest frames, so steady noise never counts however long it
+/// lasts, and speech only has to rise above it.
 pub fn is_silent(audio: &[f32]) -> bool {
-    if audio.is_empty() {
+    let mut levels: Vec<f32> = audio
+        .chunks(FRAME_SAMPLES)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect();
+    if levels.len() < SOUND_FRAMES {
         return true;
     }
-    let rms = (audio.iter().map(|s| s * s).sum::<f32>() / audio.len() as f32).sqrt();
-    rms < SILENCE_RMS
+    let mut sorted = levels.clone();
+    sorted.retain(|l| *l > 0.0);
+    sorted.sort_by(f32::total_cmp);
+    // The 5th percentile: low enough to be room noise even when the speaker
+    // barely paused, and not thrown by a few frames of digital silence.
+    let room = sorted.get(sorted.len() / 20).copied().unwrap_or(0.0);
+    let sound = (room * SOUND_OVER_ROOM).clamp(SOUND_RMS_FLOOR, SOUND_RMS);
+    levels.retain(|l| *l >= sound);
+    levels.len() < SOUND_FRAMES
 }
 
 /// Phrases speech models are known to invent from noise, mostly picked up
@@ -104,6 +131,30 @@ mod tests {
         assert!(is_silent(&vec![0.001; 16_000]));
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
         assert!(!is_silent(&tone));
+    }
+
+    #[test]
+    fn quiet_speech_with_pauses_is_not_silence() {
+        // Ten seconds of a quiet room with a second and a half of soft speech in
+        // it: the whole clip averages 0.003, under the old whole-clip limit.
+        let mut clip = vec![0.0002f32; 160_000];
+        for (i, s) in clip[40_000..64_000].iter_mut().enumerate() {
+            *s = (i as f32 * 0.2).sin() * 0.011;
+        }
+        assert!(!is_silent(&clip));
+        // A whisper in a quiet room: far below the fixed level, well above the room.
+        let mut whisper = vec![0.0002f32; 160_000];
+        for (i, s) in whisper[40_000..64_000].iter_mut().enumerate() {
+            *s = (i as f32 * 0.2).sin() * 0.0017;
+        }
+        assert!(!is_silent(&whisper));
+        // The same level as steady room noise (a fan) is not speech.
+        let fan: Vec<f32> = (0..160_000).map(|i| (i as f32 * 0.37).sin() * (0.0015 + 0.0004 * (i as f32 * 0.0011).sin())).collect();
+        assert!(is_silent(&fan));
+        // A click or a cough on its own is still silence.
+        let mut click = vec![0.0002f32; 160_000];
+        click[40_000..41_000].fill(0.3);
+        assert!(is_silent(&click));
     }
 
     #[test]
