@@ -177,7 +177,7 @@ impl VocabIndex {
                 if norm.chars().count() < 3 {
                     continue;
                 }
-                let codes = self.dm.double_metaphone(&norm);
+                let codes = self.dm.double_metaphone(&for_sound(&norm));
                 stmt.execute(params![
                     term,
                     norm,
@@ -230,7 +230,7 @@ impl VocabIndex {
                 if norm.chars().count() < 3 {
                     continue;
                 }
-                let codes = self.dm.double_metaphone(&norm);
+                let codes = self.dm.double_metaphone(&for_sound(&norm));
                 let rows = lookup.query_map(params![codes.primary(), codes.alternate()], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })?;
@@ -483,6 +483,34 @@ pub fn apply_suggestions(text: &str, suggestions: &[Suggestion], min_score: f64)
 }
 
 /// Lowercase letters and digits only: "Pellam Fenwick-Transfer" → "marrow".
+/// The phonetic encoder only understands ASCII, and slices its input by
+/// byte, so an accented letter makes it panic. Accented Latin letters are
+/// folded to their base letter and anything else outside ASCII is left out.
+pub(crate) fn for_sound(normalized: &str) -> String {
+    normalized
+        .chars()
+        .filter_map(|c| match c {
+            c if c.is_ascii() => Some(c),
+            'à'..='å' | 'ā' | 'ă' | 'ą' => Some('a'),
+            'ç' | 'ć' | 'č' => Some('c'),
+            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => Some('e'),
+            'ì'..='ï' | 'ī' | 'į' | 'ı' => Some('i'),
+            'ñ' | 'ń' | 'ň' => Some('n'),
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => Some('o'),
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => Some('u'),
+            'ý' | 'ÿ' => Some('y'),
+            'ś' | 'š' | 'ß' => Some('s'),
+            'ź' | 'ż' | 'ž' => Some('z'),
+            'ł' => Some('l'),
+            'đ' | 'ď' => Some('d'),
+            'ř' => Some('r'),
+            'ť' => Some('t'),
+            'ğ' => Some('g'),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn normalize(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
@@ -565,6 +593,18 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_outside_ascii_do_not_crash_the_phonetic_index() {
+        // rphonetic slices by byte and panicked on "Ôter" and friends.
+        let mut index = VocabIndex::in_memory().unwrap();
+        index.add_terms(Source::User, &["Siobhán", "Ôter", "Zoë", "北京", "naïve"]).unwrap();
+        for text in ["Ôter le café à Zoë, c'est naïve.", "去北京 with Siobhán", "Ø Æ ß þ"] {
+            index.suggest(text).unwrap();
+        }
+        assert_eq!(for_sound("siobhán"), "siobhan");
+        assert_eq!(for_sound("北京"), "");
+    }
 
     fn index() -> VocabIndex {
         let mut v = VocabIndex::in_memory().unwrap();

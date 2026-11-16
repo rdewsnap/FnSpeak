@@ -342,7 +342,7 @@ fn is_respelling(heard: &str, corrected: &str, sentence_start: bool) -> bool {
     let (hl, cl) = (hn.chars().count() as f64, cn.chars().count() as f64);
     let close_length = hl.min(cl) / hl.max(cl) >= 0.75;
     let dm = DoubleMetaphone::new(None);
-    let (hc, cc) = (dm.double_metaphone(&hn), dm.double_metaphone(&cn));
+    let (hc, cc) = (dm.double_metaphone(&super::for_sound(&hn)), dm.double_metaphone(&super::for_sound(&cn)));
     let sounds_alike = [hc.primary(), hc.alternate()].iter().any(|h| !h.is_empty() && (*h == cc.primary() || *h == cc.alternate()));
     close_length && ((sounds_alike && similarity >= 0.75) || similarity >= 0.9)
 }
