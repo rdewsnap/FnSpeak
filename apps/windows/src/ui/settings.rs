@@ -421,7 +421,7 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// One tiny request through the core's own cleaner, as the Mac's test does.
-fn test_connection(settings: &config::Settings, key: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
+pub(crate) fn test_connection(settings: &config::Settings, key: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
     use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, OpenAiCompatCleaner};
     let (tx, rx) = std::sync::mpsc::channel();
     let provider = settings.cloud_provider.clone();

@@ -54,3 +54,27 @@ pub fn write(account: &str, value: &str) -> std::io::Result<()> {
     }
     std::fs::write(path, sealed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpapi_round_trip() {
+        let key = "sk-test-not-a-real-key-123";
+        let sealed = protect(key.as_bytes()).expect("protect");
+        assert!(!sealed.windows(key.len()).any(|w| w == key.as_bytes()), "the key is stored in the clear");
+        assert_eq!(unprotect(&sealed).as_deref(), Some(key.as_bytes()));
+        let mut tampered = sealed.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert_eq!(unprotect(&tampered), None);
+    }
+
+    #[test]
+    fn account_names_stay_in_the_keys_folder() {
+        let path = file("../custom");
+        assert_eq!(path.file_name().unwrap(), "___custom.dpapi");
+        assert!(path.parent().unwrap().ends_with("Keys"));
+    }
+}

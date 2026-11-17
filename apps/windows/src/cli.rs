@@ -13,7 +13,7 @@ use fnspeak_ffi::Context;
 use std::time::{Duration, Instant};
 
 pub fn handles(flag: &str) -> bool {
-    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--quit" | "--help" | "-h" | "--version")
+    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--test-connection" | "--quit" | "--help" | "-h" | "--version")
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -44,6 +44,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         "--fetch-models" => fetch_models(&args[1..]),
+        "--test-connection" => test_connection(),
         "--quit" => {
             if crate::ipc::tell_tray(crate::ipc::QUIT, 0) {
                 println!("asked FnSpeak to quit");
@@ -81,6 +82,7 @@ const HELP: &str = "FnSpeak for Windows
   FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
               [--foreground --delay S] or into whatever window is in front after S seconds
   FnSpeak.exe --quit                   quit the running tray app
+  FnSpeak.exe --test-connection        try the saved cloud cleanup provider and key, as Settings does
   FnSpeak.exe --fetch-models [parakeet whisper cleanup llama-server speakers | all]
                                        download models (Parakeet when none are named;
                                        cleanup brings llama-server with it)";
@@ -116,6 +118,18 @@ fn fetch_models(names: &[String]) -> Result<(), String> {
     }
     println!("models are in {}", paths::models_dir().display());
     Ok(())
+}
+
+/// Settings → Cleanup → Test connection, with the saved provider and key.
+fn test_connection() -> Result<(), String> {
+    let settings = Settings::load(&paths::settings_file());
+    let key = crate::secret::read(&settings.cloud_provider).unwrap_or_default();
+    let endpoint = if settings.cloud_provider == "custom" { settings.custom_base_url.as_str() } else { "its usual endpoint" };
+    println!("testing {} at {endpoint} ({} key saved)", settings.cloud_provider, if key.is_empty() { "no" } else { "a" });
+    let started = Instant::now();
+    let result = crate::ui::settings::test_connection(&settings, key).recv_timeout(Duration::from_secs(60)).map_err(|_| "no answer within a minute".to_string())?;
+    println!("{} after {} ms", result.as_deref().unwrap_or_else(|e| e), started.elapsed().as_millis());
+    result.map(|_| ())
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<f64> {

@@ -9,7 +9,7 @@ mod data;
 mod kit;
 mod onboarding;
 mod pages;
-mod settings;
+pub(crate) mod settings;
 mod theme;
 
 use crate::config::Settings;
