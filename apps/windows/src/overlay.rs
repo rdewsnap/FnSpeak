@@ -390,8 +390,10 @@ impl Pill {
         pill
     }
 
+    /// Not listening or working: what Overlay.isIdle counts on the Mac, so a
+    /// "Learned" note can replace a Pasted, message or error pill.
     pub fn is_idle(&self) -> bool {
-        matches!(self.state, State::Hidden | State::Idle)
+        matches!(self.state, State::Hidden | State::Idle | State::Pasted | State::Message(_) | State::Error(_) | State::Learned(_))
     }
 
     pub fn set_look(&mut self, look: Look) {

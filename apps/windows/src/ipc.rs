@@ -14,6 +14,8 @@ pub const TRAY_CLASS: windows::core::PCWSTR = w!("FnSpeakTray");
 pub const SETTINGS_CHANGED: &str = "FnSpeak.SettingsChanged";
 /// Load the speech model and cleanup again (a model arrived, Reload models).
 pub const RELOAD_ENGINE: &str = "FnSpeak.ReloadEngine";
+/// History was cleared in the window: empty the menu's recent dictations.
+pub const CLEAR_RECENTS: &str = "FnSpeak.ClearRecents";
 /// Build the cleaner again (an API key was saved; it isn't in settings.json).
 pub const RECONFIGURE_CLEANUP: &str = "FnSpeak.ReconfigureCleanup";
 /// wParam 1: the hotkey recorder is listening, leave keys alone. 0: done.

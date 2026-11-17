@@ -204,6 +204,7 @@ impl Worker {
 fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
     let mut engine: Option<Arc<FnSpeakEngine>> = None;
     let mut session = false;
+    let mut started_context: Option<Context> = None;
     let mut loading = false;
     // A reload asked for while one is running starts when it ends.
     let mut queued_load: Option<Box<Settings>> = None;
@@ -292,6 +293,9 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
             Job::BeginWith(arrives, fallback) => {
                 session = false;
                 let context = arrives.recv_timeout(std::time::Duration::from_millis(400)).unwrap_or(*fallback);
+                // Kept for finishing without a live session, so cleanup
+                // still sees the text before the cursor.
+                started_context = Some(context.clone());
                 if let Some(e) = &engine {
                     match e.begin_dictation(context) {
                         Ok(()) => session = true,
@@ -314,7 +318,8 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                     Some(e) => {
                         e.set_send_command(send_command);
                         let live = std::mem::take(&mut session);
-                        let r = if live { e.finish_dictation() } else { e.dictate(audio, *context) };
+                        let context = started_context.take().unwrap_or(*context);
+                        let r = if live { e.finish_dictation() } else { e.dictate(audio, context) };
                         r.map_err(|err| err.to_string())
                     }
                 };
@@ -322,6 +327,7 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
             }
             Job::Cancel => {
                 session = false;
+                started_context = None;
                 if let Some(e) = &engine {
                     e.cancel_dictation();
                 }
@@ -357,7 +363,7 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
 pub fn reason(text: &str) -> String {
     let lower = text.to_lowercase();
     if lower.contains("model")
-        && (lower.contains("no whisper") || lower.contains("no parakeet") || lower.contains("not found") || lower.contains("no such file") || lower.contains("missing") || lower.contains("isn't downloaded"))
+        && (lower.contains("no whisper") || lower.contains("no parakeet") || lower.contains("not found") || lower.contains("no such file") || lower.contains("missing"))
     {
         return "Model not found".into();
     }

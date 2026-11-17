@@ -103,6 +103,7 @@ struct App {
     msg_settings: u32,
     msg_reload: u32,
     msg_reconfigure: u32,
+    msg_clear_recents: u32,
     msg_suspend: u32,
     msg_show: u32,
     msg_pause: u32,
@@ -125,7 +126,7 @@ fn inbox() -> &'static Mutex<VecDeque<Inbox>> {
 
 enum Inbox {
     Engine(Event),
-    Inserted { outcome: Outcome, text: String, raw: String, pid: u32, watch: bool, copy_bar: bool },
+    Inserted { outcome: Outcome, text: String, raw: String, recent: String, pid: u32, watch: bool, copy_bar: bool },
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -164,7 +165,15 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    let settings = Settings::load(&paths::settings_file());
+    let mut settings = Settings::load(&paths::settings_file());
+    // Pause lasts until FnSpeak quits, as on the Mac, so one forgotten
+    // weeks ago can't leave the hotkey dead.
+    if settings.paused {
+        settings.paused = false;
+        if let Err(e) = settings.save(&paths::settings_file()) {
+            log::error!("Couldn't save settings: {e}");
+        }
+    }
     let window_value = window.0 as isize;
     let worker = Worker::spawn(move |event| post_inbox(window_value, Inbox::Engine(event), WM_ENGINE));
     let shared = keyboard::shared();
@@ -196,6 +205,7 @@ pub fn run() -> i32 {
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
         msg_reload: ipc::message(ipc::RELOAD_ENGINE),
         msg_reconfigure: ipc::message(ipc::RECONFIGURE_CLEANUP),
+        msg_clear_recents: ipc::message(ipc::CLEAR_RECENTS),
         msg_suspend: ipc::message(ipc::SUSPEND_HOTKEY),
         msg_show: ipc::message(ipc::SHOW),
         msg_pause: ipc::message(ipc::TOGGLE_PAUSE),
@@ -484,6 +494,11 @@ impl App {
         self.bar.hide();
         // Whatever the user did to the last dictation, they're done with it.
         self.finish_watching();
+        // The hotkey can't start one while paused, but the pill's Dictate can.
+        if self.settings.paused {
+            self.pill.show(State::Message("Dictation is paused".into()));
+            return false;
+        }
         let front = context::foreground();
         if self.settings.is_excluded(&front.app_id) {
             self.pill.show(State::Message(format!("Dictation is off in {}", front.app_name)));
@@ -509,7 +524,8 @@ impl App {
             let target_slot = started_target.clone();
             std::thread::spawn(move || {
                 if read_field {
-                    context.text_before = context::text_before(600, context::CONTEXT_BUDGET);
+                    // As much as ContextReader.swift reads on the Mac.
+                    context.text_before = context::text_before(2000, context::CONTEXT_BUDGET);
                 }
                 let _ = ctx_tx.send(context);
                 *target_slot.lock().unwrap_or_else(|e| e.into_inner()) = context::target(context::CONTEXT_BUDGET);
@@ -574,6 +590,7 @@ impl App {
         let released = Instant::now();
         self.stop_level_timer();
         let Some(recording) = self.recording.take() else { return };
+        let meter = recording.meter.clone();
         let (audio_data, rest) = recording.stop();
         if !rest.is_empty() {
             self.worker.send(Job::Push(rest));
@@ -589,6 +606,14 @@ impl App {
         if audio_data.len() <= MIN_SAMPLES {
             self.worker.send(Job::Cancel);
             return self.pill.show(State::Hidden);
+        }
+        // Not one non-zero sample: the microphone is muted, or Windows'
+        // privacy settings are handing FnSpeak silence. Say so rather than
+        // let the dictation vanish.
+        if meter.peak() == 0.0 {
+            self.worker.send(Job::Cancel);
+            log::warn!("The microphone gave nothing but silence");
+            return self.pill.show(State::Error("No sound from the microphone".into()));
         }
         match &self.status {
             Status::Ready { .. } => {}
@@ -673,23 +698,27 @@ impl App {
         let start_pid = pending.app_pid;
         let text = dictation.insert.clone();
         let raw = dictation.raw.clone();
+        // The menu's recent dictations list what was said, before snippets
+        // expanded, as the Mac's does.
+        let recent = dictation.text.clone();
         std::thread::spawn(move || {
             let front = context::foreground();
             let now = if context::is_shell_window(&front.class) { Target::Nothing } else { context::target(context::CONTEXT_BUDGET) };
             let same_app = start_pid != 0 && start_pid == front.pid;
             if context::has_nowhere_to_go(started, now, same_app) {
                 log::info!("Nothing to paste into; showing the copy bar");
-                post_inbox(window, Inbox::Inserted { outcome: Outcome::Copied, text: text.trim().to_string(), raw, pid: front.pid, watch: false, copy_bar: true }, WM_INSERTED);
+                post_inbox(window, Inbox::Inserted { outcome: Outcome::Copied, text: text.trim().to_string(), raw, recent, pid: front.pid, watch: false, copy_bar: true }, WM_INSERTED);
                 return;
             }
             let outcome = insert::insert_text(&text, method, send);
             log::info!("Inserted into {} ({}): {outcome:?}", front.app_name, front.app_id);
-            post_inbox(window, Inbox::Inserted { outcome, text, raw, pid: front.pid, watch, copy_bar: false }, WM_INSERTED);
+            post_inbox(window, Inbox::Inserted { outcome, text, raw, recent, pid: front.pid, watch, copy_bar: false }, WM_INSERTED);
         });
     }
 
-    fn on_inserted(&mut self, outcome: Outcome, text: String, raw: String, pid: u32, watch: bool, copy_bar: bool) {
-        self.add_recent(&text);
+    #[allow(clippy::too_many_arguments)]
+    fn on_inserted(&mut self, outcome: Outcome, text: String, raw: String, recent: String, pid: u32, watch: bool, copy_bar: bool) {
+        self.add_recent(&recent);
         if copy_bar {
             self.pill.show(State::Hidden);
             self.bar.show(&text);
@@ -722,7 +751,6 @@ impl App {
         if text.is_empty() {
             return;
         }
-        self.recent.retain(|t| *t != text);
         self.recent.push_front(text);
         self.recent.truncate(5);
     }
@@ -760,6 +788,9 @@ impl App {
     }
 
     fn on_watch_tick(&mut self) {
+        if !self.settings.learn_from_corrections {
+            return;
+        }
         let worker = self.worker.clone();
         std::thread::spawn(move || {
             if let Some((inserted, edited)) = context::watch_tick() {
@@ -892,8 +923,8 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     Inbox::Engine(event) => {
                         with_app(|a| a.on_engine(event));
                     }
-                    Inbox::Inserted { outcome, text, raw, pid, watch, copy_bar } => {
-                        with_app(|a| a.on_inserted(outcome, text, raw, pid, watch, copy_bar));
+                    Inbox::Inserted { outcome, text, raw, recent, pid, watch, copy_bar } => {
+                        with_app(|a| a.on_inserted(outcome, text, raw, recent, pid, watch, copy_bar));
                     }
                 }
             }
@@ -983,6 +1014,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     true
                 } else if msg == a.msg_settings {
                     a.settings_changed();
+                    true
+                } else if msg == a.msg_clear_recents {
+                    a.recent.clear();
                     true
                 } else if msg == a.msg_reconfigure {
                     a.settings = Settings::load(&paths::settings_file());

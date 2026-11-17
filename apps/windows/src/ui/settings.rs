@@ -805,6 +805,8 @@ fn privacy(app: &mut App, ui: &mut egui::Ui) {
                                 Some(n) => format!("Deleted {n} dictations."),
                                 None => "Couldn't clear history.".into(),
                             });
+                            // The tray's Recent dictations go with it, as on the Mac.
+                            ipc::tell_tray(ipc::CLEAR_RECENTS, 0);
                             app.tabs.confirm_clear_history = false;
                         }
                         if kit::button(ui, "Cancel").clicked() {
