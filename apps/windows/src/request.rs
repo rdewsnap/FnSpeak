@@ -38,6 +38,16 @@ pub enum Request {
     Summarize { id: i64 },
     /// The window created (`created`) or changed note `id`: tell the webhook.
     NoteSaved { id: i64, created: bool },
+    /// Sync now (Sync now, or the account's teams changed).
+    SyncNow,
+    /// Share note or meeting `id` (`kind` is `note` or `meeting`) with a
+    /// team, or make it private when `team` is None.
+    Share {
+        kind: String,
+        id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
+    },
 }
 
 impl Request {
@@ -71,6 +81,9 @@ mod tests {
             Request::FoldDock,
             Request::Summarize { id: 9 },
             Request::NoteSaved { id: 4, created: true },
+            Request::SyncNow,
+            Request::Share { kind: "note".into(), id: 3, team: Some("0190-team".into()) },
+            Request::Share { kind: "meeting".into(), id: 8, team: None },
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }

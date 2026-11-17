@@ -25,11 +25,11 @@ serde.workspace = true
 serde_json.workspace = true
 # Signs webhook bodies (and checks downloads).
 sha2 = "0.10.9"
+log = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 fnspeak-ffi = { path = "../../crates/fnspeak-ffi" }
 fnspeak-core.workspace = true
-log = "0.4"
 cpal = "0.18.2"
 hound = "3.5.1"
 eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }

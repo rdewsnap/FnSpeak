@@ -122,6 +122,24 @@ impl Store {
         self.db.delete_meeting(id).unwrap_or(false)
     }
 
+    // ---- Sync ----
+    //
+    // Notes and meetings that came from the server keep the times they're
+    // given, so a pulled item looks the same on every device.
+
+    /// Create (`id` None) or overwrite a note with a synced copy, and mirror
+    /// it to the export folder.
+    pub fn put_synced_note(&self, id: Option<i64>, draft: &NoteDraft, created_at: i64, updated_at: i64, export_folder: &str) -> Result<Note, String> {
+        let note = self.db.put_synced_note(id, draft, created_at, updated_at).map_err(|e| e.to_string())?;
+        export_note(&note, export_folder);
+        Ok(note)
+    }
+
+    /// Create (`id` None) or replace a meeting and its transcript with a synced copy.
+    pub fn put_synced_meeting(&self, id: Option<i64>, meeting: &fnspeak_core::notes::MeetingImport) -> Result<Meeting, String> {
+        self.db.put_synced_meeting(id, meeting).map_err(|e| e.to_string())
+    }
+
     /// Write every note to the export folder. How many were written.
     pub fn export_all(&self, folder: &str) -> Result<usize, String> {
         let all = self.db.notes(i64::MAX as usize).map_err(|e| e.to_string())?;

@@ -103,6 +103,31 @@ pub struct Status {
     /// Why the notes shortcut couldn't be registered, if it couldn't.
     pub notes_hotkey_problem: Option<String>,
     pub meeting: MeetingState,
+    pub sync: SyncStatus,
+    /// What happened to a sign-in the tray finished (from a fnspeak://signin
+    /// link), for the Account tab.
+    pub account_note: Option<AccountNote>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AccountNote {
+    pub text: String,
+    pub error: bool,
+    /// Goes up with each note, so the window can tell a new one.
+    pub seq: u64,
+}
+
+/// Where sync is, for the Account tab (SyncEngine's published state).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub syncing: bool,
+    /// When notes and meetings last synced, Unix seconds.
+    pub last_synced: Option<i64>,
+    pub last_error: Option<String>,
+    /// Sync isn't part of the account's plan: what the server said about it.
+    pub plan_note: Option<String>,
 }
 
 /// Where meetings are, for the dock and the Meetings page, which are

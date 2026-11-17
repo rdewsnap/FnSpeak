@@ -71,7 +71,7 @@ pub fn cloud_config(s: &Settings) -> Option<CloudConfig> {
         "anthropic" => CloudProvider::Anthropic,
         "groq" => CloudProvider::OpenAiCompatible { base_url: "https://api.groq.com/openai/v1".into() },
         "custom" => CloudProvider::OpenAiCompatible { base_url: s.custom_base_url.clone() },
-        _ => CloudProvider::FnSpeak { base_url: format!("{}/v1", s.server_url.trim_end_matches('/')) },
+        _ => CloudProvider::FnSpeak { base_url: crate::account::text::api_base(&s.server_url) },
     };
     let key = crate::secret::read(&s.cloud_provider);
     if s.cloud_provider != "custom" && key.as_deref().unwrap_or("").is_empty() {
@@ -187,6 +187,10 @@ pub enum Job {
     Summarize(i64),
     /// Sent by the finishing thread: a reload held back meanwhile can run.
     MeetingEnded,
+    /// Replace the team glossary's terms in the vocabulary, or the team
+    /// snippets, with what the server has now (sync). Answers on `reply`.
+    ReplaceTeamTerms(Vec<String>, Sender<Result<(), String>>),
+    ReplaceTeamSnippets(Vec<fnspeak_ffi::TeamSnippetInput>, Sender<Result<(), String>>),
     Shutdown,
     Loaded(Result<(Arc<FnSpeakEngine>, Option<String>), String>),
 }
@@ -443,6 +447,20 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: Report) {
                     session = false;
                     start_load(settings);
                 }
+            }
+            Job::ReplaceTeamTerms(terms, reply) => {
+                let result = match &engine {
+                    Some(e) => e.replace_terms(fnspeak_ffi::TermSource::Team, terms).map(|_| ()).map_err(|err| err.to_string()),
+                    None => Err("The speech model isn't loaded".into()),
+                };
+                let _ = reply.send(result);
+            }
+            Job::ReplaceTeamSnippets(snippets, reply) => {
+                let result = match &engine {
+                    Some(e) => e.replace_team_snippets(snippets).map(|_| ()).map_err(|err| err.to_string()),
+                    None => Err("The speech model isn't loaded".into()),
+                };
+                let _ = reply.send(result);
             }
             Job::Shutdown => {
                 if let Some(e) = engine.take() {

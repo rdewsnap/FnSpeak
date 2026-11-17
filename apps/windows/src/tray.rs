@@ -15,7 +15,9 @@ use crate::meetings::phase::MenuItem as MeetingItem;
 use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
+use crate::account::session::{self, SignedIn};
 use crate::request::Request;
+use crate::sync::runner::{self as sync, Runner};
 use crate::{audio, integrations, ipc, keyboard, paths, scheme, sounds, win};
 use fnspeak_core::notes::NoteSource;
 use fnspeak_ffi::{Context, Dictation};
@@ -59,6 +61,10 @@ const TIMER_BAR_SAVED: usize = 13;
 const TIMER_BAR_MIC: usize = 14;
 /// Look for a call to offer to record, every ten seconds as on the Mac.
 const TIMER_DETECT: usize = 15;
+/// Sync every minute while signed in, as SyncEngine does.
+const TIMER_SYNC: usize = 16;
+/// Look for changes to notes.db (from the window, a link, an AI tool) to sync.
+const TIMER_SYNC_WATCH: usize = 17;
 
 /// RegisterHotKey's id for the notes shortcut.
 const NOTES_HOTKEY: i32 = 1;
@@ -142,6 +148,13 @@ struct App {
     /// Links that arrived while the engine was loading.
     waiting_links: Vec<String>,
     meetings: Meetings,
+    sync: Runner,
+    sync_status: ipc::SyncStatus,
+    /// notes.db as last seen, and when it was seen to change.
+    notes_stamp: Option<(u64, std::time::SystemTime, u64, std::time::SystemTime)>,
+    notes_changed_at: Option<Instant>,
+    synced_once: bool,
+    account_note: Option<ipc::AccountNote>,
     icon_added: bool,
     taskbar_created: u32,
     msg_settings: u32,
@@ -175,6 +188,10 @@ enum Inbox {
     Request(Request),
     /// From a meeting's audio threads.
     Meeting(meeting::Notice),
+    /// From the sync thread.
+    Sync(sync::Report),
+    /// A sign-in the browser handed back, finished off this thread.
+    SignedIn(Result<Option<SignedIn>, String>),
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -277,6 +294,12 @@ pub fn run(link: Option<String>) -> i32 {
         notes_hotkey_problem: None,
         waiting_links: Vec::new(),
         meetings: Meetings::new(worker.clone(), Arc::new(move |notice| post_inbox(window_value, Inbox::Meeting(notice), WM_ENGINE))),
+        sync: Runner::spawn(worker.clone(), move |report| post_inbox(window_value, Inbox::Sync(report), WM_ENGINE)),
+        sync_status: ipc::SyncStatus::default(),
+        notes_stamp: None,
+        notes_changed_at: None,
+        synced_once: false,
+        account_note: None,
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -296,6 +319,8 @@ pub fn run(link: Option<String>) -> i32 {
     meeting::purge_old(app.settings.meeting_retention_days);
     unsafe {
         SetTimer(Some(window), TIMER_DETECT, 10_000, None);
+        SetTimer(Some(window), TIMER_SYNC, sync::INTERVAL.as_millis() as u32, None);
+        SetTimer(Some(window), TIMER_SYNC_WATCH, 1000, None);
     }
     app.write_status();
     // Engine start-up runs on its own threads; the tray is usable at once.
@@ -580,7 +605,123 @@ impl App {
             hook_installed: true,
             notes_hotkey_problem: self.notes_hotkey_problem.clone(),
             meeting: self.meetings.state(),
+            sync: self.sync_status.clone(),
+            account_note: self.account_note.clone(),
         });
+    }
+
+    // ---- Account and sync ----
+
+    /// What a sync run needs from here.
+    fn sync_snapshot(&self) -> sync::Snapshot {
+        let state = self.meetings.state();
+        sync::Snapshot { settings: self.settings.clone(), recording: state.id, meetings_idle: state.phase == "idle" }
+    }
+
+    /// Sync now, if signed in and the engine is up (SyncEngine.requestSync).
+    fn request_sync(&mut self) {
+        if self.settings.account_user_id.is_empty() || !matches!(self.status, Status::Ready { .. }) {
+            return;
+        }
+        self.notes_changed_at = None;
+        self.sync.request(self.sync_snapshot());
+    }
+
+    /// notes.db and its write-ahead log, as they are now.
+    fn notes_stamp() -> Option<(u64, std::time::SystemTime, u64, std::time::SystemTime)> {
+        let look = |name: &str| std::fs::metadata(paths::data_dir().join(name)).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+        let (db_len, db_time) = look("notes.db")?;
+        let (wal_len, wal_time) = look("notes.db-wal").unwrap_or((0, std::time::UNIX_EPOCH));
+        Some((db_len, db_time, wal_len, wal_time))
+    }
+
+    /// Every second: a change to notes.db from anywhere (the window, the
+    /// notes bar, a link, an AI tool) syncs a few seconds after it settles,
+    /// as the Mac's store revisions do.
+    fn watch_notes(&mut self) {
+        if self.settings.account_user_id.is_empty() || !self.settings.sync_enabled {
+            return;
+        }
+        let now = Self::notes_stamp();
+        if now != self.notes_stamp {
+            let first = self.notes_stamp.is_none();
+            self.notes_stamp = now;
+            if !first {
+                self.notes_changed_at = Some(Instant::now());
+            }
+        }
+        if self.notes_changed_at.is_some_and(|t| t.elapsed() >= sync::DEBOUNCE) {
+            self.request_sync();
+        }
+    }
+
+    fn on_sync(&mut self, report: sync::Report) {
+        self.sync_status = report.status;
+        if report.wrote {
+            // Its own writes aren't changes of yours to sync again.
+            self.notes_stamp = Self::notes_stamp();
+            self.notes_changed_at = None;
+        }
+        if report.token_rejected && !self.settings.account_user_id.is_empty() {
+            log::info!("Server rejected the account token; signing out");
+            self.settings = Settings::load(&paths::settings_file());
+            session::sign_out(&mut self.settings);
+            self.save_settings();
+            self.sync.signed_out();
+            self.worker.send(Job::Reconfigure(Box::new(self.settings.clone())));
+            self.note_account(&crate::account::text::ServerError::SignedOut.to_string(), true);
+        }
+        self.write_status();
+    }
+
+    fn note_account(&mut self, text: &str, error: bool) {
+        let seq = self.account_note.as_ref().map(|n| n.seq + 1).unwrap_or(1);
+        self.account_note = Some(ipc::AccountNote { text: text.into(), error, seq });
+        self.write_status();
+    }
+
+    /// The browser handing back a sign-in: an emailed link brings its token,
+    /// Google's nudge brings none and the sign-in is collected from the
+    /// server. Finished off this thread.
+    fn on_sign_in(&mut self, token: Option<String>) {
+        if !self.settings.account_user_id.is_empty() && session::is_signed_in() {
+            log::info!("A sign-in link arrived while signed in; ignored");
+            return;
+        }
+        let settings = self.settings.clone();
+        let window = self.window.0 as isize;
+        let _ = std::thread::Builder::new().name("sign-in".into()).spawn(move || {
+            let result = match token {
+                Some(token) => session::complete(&settings, &token).map(Some).map_err(|e| e.to_string()),
+                None => session::google_finish(&settings).map_err(|e| e.to_string()),
+            };
+            post_inbox(window, Inbox::SignedIn(result), WM_ENGINE);
+        });
+    }
+
+    fn signed_in(&mut self, result: Result<Option<SignedIn>, String>) {
+        match result {
+            Ok(Some(signed_in)) => {
+                // The window may have changed settings since they were read.
+                self.settings = Settings::load(&paths::settings_file());
+                match session::store(&mut self.settings, &signed_in) {
+                    Ok(()) => {
+                        self.save_settings();
+                        self.worker.send(Job::Reconfigure(Box::new(self.settings.clone())));
+                        self.note_account(&format!("Signed in as {}.", signed_in.me.user.email), false);
+                        self.request_sync();
+                        ipc::open_window("account");
+                    }
+                    Err(e) => self.note_account(&e, true),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::error!("Sign-in from a link failed: {e}");
+                self.note_account(&e, true);
+                ipc::open_window("account");
+            }
+        }
     }
 
     // ---- Settings from the window ----
@@ -610,6 +751,20 @@ impl App {
         if s.meeting_retention_days != old.meeting_retention_days {
             meeting::purge_old(s.meeting_retention_days);
         }
+        // Signed in or out, or onto another server, in the window. The token
+        // isn't in settings, so FnSpeak Cloud cleanup is rebuilt with the new one.
+        let account_changed = s.account_user_id != old.account_user_id || s.server_url != old.server_url;
+        if account_changed {
+            if s.account_user_id.is_empty() {
+                self.sync.signed_out();
+                self.sync_status = ipc::SyncStatus::default();
+            } else {
+                self.request_sync();
+            }
+        } else if (s.sync_enabled && !old.sync_enabled) || s.sync_glossary != old.sync_glossary || s.sync_team_snippets != old.sync_team_snippets {
+            self.request_sync();
+        }
+        let cleanup_changed = cleanup_changed || (account_changed && s.cloud_provider == "fnspeak");
         if speech_changed || matches!(self.status, Status::Failed(_)) {
             self.worker.send(Job::Load(Box::new(s.clone())));
         } else if cleanup_changed {
@@ -1112,6 +1267,13 @@ impl App {
                 self.meetings.summarize(id);
                 self.meeting_changed();
             }
+            Request::SyncNow => self.request_sync(),
+            Request::Share { kind, id, team } => {
+                if !self.settings.account_user_id.is_empty() {
+                    let kind = if kind == "meeting" { sync::Kind::Meeting } else { sync::Kind::Note };
+                    self.sync.share(kind, id, team, self.sync_snapshot());
+                }
+            }
             Request::NoteSaved { id, created } => {
                 if let Some(note) = self.notes.as_ref().and_then(|s| s.note(id)) {
                     if created {
@@ -1239,13 +1401,6 @@ impl App {
             Link::SignIn { token } => self.on_sign_in(token),
             Link::Pair(fields) => self.on_pair(fields),
         }
-    }
-
-    /// The browser handing back a sign-in (an emailed link brings a token).
-    /// Accounts aren't on Windows yet; this is where they'll pick it up.
-    fn on_sign_in(&mut self, token: Option<String>) {
-        let kind = if token.is_some() { "an emailed link's token" } else { "no token" };
-        log::info!("A sign-in link arrived with {kind}; accounts aren't on Windows yet, so it was ignored");
     }
 
     /// A phone's pairing code. The phone link isn't on Windows yet; this is
@@ -1453,6 +1608,11 @@ impl App {
                         self.on_link(url);
                     }
                 }
+                // The first time the engine is up, sync (SyncEngine.start).
+                if matches!(self.status, Status::Ready { .. }) && !self.synced_once {
+                    self.synced_once = true;
+                    self.request_sync();
+                }
             }
             Event::Dictated { id, result } => self.on_dictated(id, result),
             Event::Learned(learned) => self.on_learned(learned),
@@ -1463,6 +1623,8 @@ impl App {
             Event::MeetingFinished { id, result, kept } => {
                 self.meetings.finished(id, result, kept, &self.settings);
                 self.meeting_changed();
+                // The finished meeting goes up now.
+                self.request_sync();
             }
             Event::Summarized { id, result } => {
                 self.meetings.summarized(id, result);
@@ -1553,6 +1715,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                             a.meeting_changed();
                         });
                     }
+                    Inbox::Sync(report) => {
+                        with_app(|a| a.on_sync(report));
+                    }
+                    Inbox::SignedIn(result) => {
+                        with_app(|a| a.signed_in(result));
+                    }
                 }
             }
             LRESULT(0)
@@ -1601,6 +1769,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 }
                 TIMER_DETECT => {
                     with_app(|a| a.look_for_call());
+                }
+                TIMER_SYNC => {
+                    with_app(|a| a.request_sync());
+                }
+                TIMER_SYNC_WATCH => {
+                    with_app(|a| a.watch_notes());
                 }
                 TIMER_BAR_MIC => {
                     with_app(|a| a.notes_bar.set_listening(a.phase == Phase::Listening));

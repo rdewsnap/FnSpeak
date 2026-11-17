@@ -351,6 +351,14 @@ pub struct Settings {
     pub webhook_disabled_events: Vec<String>,
     #[serde(rename = "serverURL")]
     pub server_url: String,
+    /// The signed-in account, empty when signed out. The token itself is
+    /// kept encrypted with the API keys, as `fnspeak`.
+    pub account_email: String,
+    pub account_user_id: String,
+    pub account_token_id: String,
+    /// Cleanup was on FnSpeak Cloud when the account was signed out.
+    #[serde(rename = "resumeFnSpeakCloudOnSignIn")]
+    pub resume_fnspeak_cloud: bool,
     pub sync_enabled: bool,
     pub sync_glossary: bool,
     pub sync_team_snippets: bool,
@@ -431,6 +439,10 @@ impl Default for Settings {
             webhook_url: String::new(),
             webhook_disabled_events: Vec::new(),
             server_url: CLOUD_URL.into(),
+            account_email: String::new(),
+            account_user_id: String::new(),
+            account_token_id: String::new(),
+            resume_fnspeak_cloud: false,
             sync_enabled: false,
             sync_glossary: true,
             sync_team_snippets: true,
