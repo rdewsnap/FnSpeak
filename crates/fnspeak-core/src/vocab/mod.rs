@@ -7,10 +7,12 @@
 //! string-similarity score breaks ties.
 
 pub mod learn;
+pub mod pack_choices;
 pub mod packs;
 pub mod projects;
 
 pub use learn::{apply_corrections, corrections_from_edit, LearnedCorrection, PhraseRules};
+pub use pack_choices::{PackChoice, PackMatrix};
 pub use packs::{UserVocab, WordPack, WordPacks};
 
 use rphonetic::DoubleMetaphone;

@@ -42,6 +42,10 @@ fn storage_err(e: impl std::fmt::Display) -> FnSpeakError {
     FnSpeakError::Storage(e.to_string())
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
 #[derive(Clone, Copy, Debug, uniffi::Enum)]
 pub enum Mode {
     Local,
@@ -384,6 +388,107 @@ pub struct WordPackInfo {
     pub entries: u32,
     pub enabled: bool,
     pub default_enabled: bool,
+}
+
+/// The platform this build is: `macos`, `ios` or `windows`. Its column of
+/// the word pack matrix is the one applied here.
+#[uniffi::export]
+pub fn word_pack_platform() -> String {
+    PACK_PLATFORM.into()
+}
+
+/// What one cell of the word pack matrix shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum WordPackCell {
+    /// The pack doesn't apply to that platform: show a dash.
+    NotApplicable,
+    /// Nobody has chosen; the pack's own default.
+    Default { enabled: bool },
+    Chosen { enabled: bool },
+}
+
+impl From<vocab::pack_choices::Cell> for WordPackCell {
+    fn from(c: vocab::pack_choices::Cell) -> Self {
+        use vocab::pack_choices::Cell;
+        match c {
+            Cell::NotApplicable => WordPackCell::NotApplicable,
+            Cell::Default(enabled) => WordPackCell::Default { enabled },
+            Cell::Chosen(enabled) => WordPackCell::Chosen { enabled },
+        }
+    }
+}
+
+/// A pack's row in the matrix: one cell per platform.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct WordPackRow {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub entries: u32,
+    pub macos: WordPackCell,
+    pub ios: WordPackCell,
+    pub windows: WordPackCell,
+}
+
+/// Which word packs are on for each platform, kept in a JSON file and
+/// synced through the account. See fnspeak-core's vocab/pack_choices.rs.
+/// Every call reads the file and writes it back if it changed.
+#[derive(uniffi::Object)]
+pub struct WordPackMatrix {
+    path: PathBuf,
+}
+
+#[uniffi::export]
+impl WordPackMatrix {
+    #[uniffi::constructor]
+    pub fn new(path: String) -> Arc<Self> {
+        Arc::new(WordPackMatrix { path: PathBuf::from(path) })
+    }
+
+    /// Every pack in `dir`, whichever platforms it's for, with its cells.
+    pub fn rows(&self, dir: String) -> Result<Vec<WordPackRow>, FnSpeakError> {
+        let (packs, _) = vocab::WordPack::load_dir(Path::new(&dir)).map_err(storage_err)?;
+        let matrix = vocab::PackMatrix::load(&self.path);
+        Ok(packs
+            .iter()
+            .map(|p| {
+                let [macos, ios, windows] = matrix.row(p).map(WordPackCell::from);
+                WordPackRow { id: p.id.clone(), title: p.title.clone(), summary: p.description.clone(), entries: p.entries.len() as u32, macos, ios, windows }
+            })
+            .collect())
+    }
+
+    /// Turn a pack on or off for a platform: this one or another.
+    pub fn set(&self, pack_id: String, platform: String, enabled: bool) -> Result<(), FnSpeakError> {
+        vocab::PackMatrix::update(&self.path, |m| {
+            m.set(&pack_id, &platform, enabled, now_ms());
+        })
+        .map_err(storage_err)
+    }
+
+    /// Pack id → on for this platform's choices, for `load_word_packs`.
+    pub fn overrides(&self) -> HashMap<String, bool> {
+        vocab::PackMatrix::load(&self.path).overrides(PACK_PLATFORM)
+    }
+
+    /// Bring the choices this device made before the matrix into its own
+    /// column, the first time only. True if anything changed.
+    pub fn migrate(&self, old: HashMap<String, bool>) -> Result<bool, FnSpeakError> {
+        vocab::PackMatrix::update(&self.path, |m| m.migrate(PACK_PLATFORM, old)).map_err(storage_err)
+    }
+
+    /// Merge the server's answer to `GET` or `POST /v1/word-pack-choices`
+    /// for `account` (`server|user id`). Returns the body to `POST` when
+    /// the server is missing some of this device's choices.
+    pub fn merge_remote(&self, account: String, json: String) -> Result<Option<String>, FnSpeakError> {
+        let remote = vocab::pack_choices::parse_remote(&json).map_err(storage_err)?;
+        let push = vocab::PackMatrix::update(&self.path, |m| {
+            m.adopt_account(&account, PACK_PLATFORM);
+            m.merge(&remote)
+        })
+        .map_err(storage_err)?;
+        Ok((!push.is_empty()).then(|| vocab::pack_choices::push_body(&push)))
+    }
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -1596,5 +1701,44 @@ impl FnSpeakEngine {
         let m = store.put_synced_meeting(id, &import).map_err(storage_err)?;
         let segments = store.segments(m.id).map_err(storage_err)?;
         Ok(Meeting::new(m, segments))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_pack_matrix_round_trip() {
+        let dir = std::env::temp_dir().join(format!("fnspeak-ffi-matrix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let matrix = WordPackMatrix::new(dir.join("word-packs.json").display().to_string());
+        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wordpacks/packs").display().to_string();
+
+        assert!(matrix.migrate(HashMap::from([("phone-apps".to_string(), false)])).unwrap());
+        assert!(!matrix.migrate(HashMap::new()).unwrap());
+        assert_eq!(matrix.overrides(), HashMap::from([("phone-apps".to_string(), false)]));
+        // Signing in to an empty account: the carried-over choice goes up.
+        let first = matrix.merge_remote("http://localhost|u1".into(), r#"{"choices":[]}"#.into()).unwrap().expect("a push");
+        assert_eq!(vocab::pack_choices::parse_remote(&first).unwrap()[0].updated_at, vocab::pack_choices::CARRIED_OVER_AT);
+        matrix.set("phone-apps".into(), "ios".into(), false).unwrap();
+        let row = matrix.rows(packs.clone()).unwrap().into_iter().find(|r| r.id == "phone-apps").unwrap();
+        assert_eq!(row.ios, WordPackCell::Chosen { enabled: false });
+        let own = match PACK_PLATFORM {
+            "windows" => row.windows,
+            "ios" => row.ios,
+            _ => row.macos,
+        };
+        assert_eq!(own, WordPackCell::Chosen { enabled: false });
+
+        // The server has a newer choice for this platform and none for the
+        // iPhone: take the one, push the other.
+        let server = format!(r#"{{"choices":[{{"pack_id":"phone-apps","platform":"{PACK_PLATFORM}","enabled":true,"updated_at":5}}]}}"#);
+        let push = matrix.merge_remote("http://localhost|u1".into(), server).unwrap().expect("a push");
+        let pushed = vocab::pack_choices::parse_remote(&push).unwrap();
+        assert_eq!(pushed.iter().map(|c| c.platform.as_str()).collect::<Vec<_>>(), ["ios"]);
+        assert_eq!(matrix.overrides(), HashMap::from([("phone-apps".to_string(), true)]));
+        assert!(matrix.merge_remote("http://localhost|u1".into(), "nonsense".into()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
