@@ -13,7 +13,7 @@ use fnspeak_ffi::Context;
 use std::time::{Duration, Instant};
 
 pub fn handles(flag: &str) -> bool {
-    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--test-connection" | "--quit" | "--help" | "-h" | "--version")
+    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--system-audio-test" | "--inject-test" | "--fetch-models" | "--test-connection" | "--quit" | "--help" | "-h" | "--version")
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -34,6 +34,7 @@ pub fn run(args: &[String]) -> i32 {
             Ok(())
         }
         "--record-test" => record_test(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5.0)),
+        "--system-audio-test" => system_audio_test(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5.0)),
         "--inject-test" => {
             let text = args.get(1).cloned().unwrap_or_else(|| "Hello from FnSpeak.".into());
             let delay = flag_value(args, "--delay").unwrap_or(3.0);
@@ -78,6 +79,7 @@ const HELP: &str = "FnSpeak for Windows
   FnSpeak.exe --transcribe FILE.wav... transcribe WAV files the way the app would
               [--batch] [--repeat N]   (--batch: in one go; --repeat: each file N times)
   FnSpeak.exe --list-devices           list microphones
+  FnSpeak.exe --system-audio-test 5    record what plays for a meeting, report level and sound
   FnSpeak.exe --record-test SECONDS    record from the chosen microphone, print level and transcript
   FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
               [--foreground --delay S] or into whatever window is in front after S seconds
@@ -222,6 +224,28 @@ fn list_devices() {
         let star = if Some(&input.name) == default.as_ref() { "*" } else { " " };
         println!(" {chosen}{star} {}\n      id: {}", input.name, input.id);
     }
+}
+
+/// Record what plays, as a meeting does, and say how loud it was and how
+/// much arrived: loopback sends nothing while nothing plays.
+fn system_audio_test(seconds: f64) -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+    let heard = Arc::new(Mutex::new((0usize, 0f32)));
+    let sink = heard.clone();
+    let loopback = crate::meetings::loopback::start(
+        move |chunk| {
+            let mut h = sink.lock().unwrap_or_else(|e| e.into_inner());
+            h.0 += chunk.len();
+            h.1 = h.1.max(chunk.iter().fold(0f32, |m, s| m.max(s.abs())));
+        },
+        |e| eprintln!("system audio stopped: {e}"),
+    )?;
+    println!("recording {seconds:.1} s of system audio ({})…", if loopback.excludes_own_sounds { "FnSpeak's own sounds left out" } else { "FnSpeak's own sounds included" });
+    std::thread::sleep(Duration::from_secs_f64(seconds));
+    loopback.stop();
+    let (samples, peak) = *heard.lock().unwrap_or_else(|e| e.into_inner());
+    println!("{:.1} s of audio arrived in {seconds:.1} s, peak {peak:.3}", samples as f64 / audio::SAMPLE_RATE as f64);
+    Ok(())
 }
 
 fn record_test(seconds: f64) -> Result<(), String> {

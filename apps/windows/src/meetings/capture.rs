@@ -4,6 +4,7 @@
 //! times segments by counting samples per stream (clock.rs).
 
 use super::clock::{self, Clocks, Stream};
+use super::loopback::{self, Loopback};
 use crate::audio;
 use fnspeak_ffi::{AudioSource, FnSpeakEngine};
 use std::sync::mpsc::{channel, Sender};
@@ -56,9 +57,19 @@ impl Feed {
     }
 }
 
+/// System audio comes up on a thread of its own, and the meeting can end
+/// before it has.
+enum System {
+    Off,
+    Starting,
+    Running(Loopback),
+    Stopped,
+}
+
 pub struct Capture {
     feed: Arc<Feed>,
     mic: Option<audio::Stream>,
+    system: Arc<Mutex<System>>,
     padder: Option<(Sender<()>, JoinHandle<()>)>,
 }
 
@@ -88,7 +99,39 @@ impl Capture {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Capture { feed, mic: Some(mic), padder: Some((stop_tx, padder)) })
+        Ok(Capture { feed, mic: Some(mic), system: Arc::new(Mutex::new(System::Off)), padder: Some((stop_tx, padder)) })
+    }
+
+    /// Start recording what the PC plays, off this thread. `started` hears
+    /// whether it did, and whether FnSpeak's own sounds are left out;
+    /// `stopped` hears why, if it stops by itself later.
+    pub fn start_system(&self, started: impl FnOnce(Result<bool, String>) + Send + 'static, stopped: impl FnOnce(String) + Send + 'static) {
+        *self.system.lock().unwrap_or_else(|e| e.into_inner()) = System::Starting;
+        let (feed, slot) = (self.feed.clone(), self.system.clone());
+        let spawned = std::thread::Builder::new().name("system-audio-start".into()).spawn(move || {
+            let audio_feed = feed.clone();
+            let result = loopback::start(move |chunk| audio_feed.deliver(Stream::System, chunk), stopped);
+            let mut system = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let result = match result {
+                // The meeting ended while it was starting.
+                Ok(loopback) if matches!(*system, System::Stopped) => {
+                    loopback.stop();
+                    return;
+                }
+                Ok(loopback) => {
+                    let excludes = loopback.excludes_own_sounds;
+                    feed.clocks.lock().unwrap_or_else(|e| e.into_inner()).activate(Stream::System);
+                    *system = System::Running(loopback);
+                    Ok(excludes)
+                }
+                Err(e) => Err(e),
+            };
+            drop(system);
+            started(result);
+        });
+        if let Err(e) = spawned {
+            log::error!("Couldn't start system audio: {e}");
+        }
     }
 
     /// Close everything, then pad each stream up to now so the silence at
@@ -96,6 +139,10 @@ impl Capture {
     pub fn stop(mut self) {
         if let Some(mic) = self.mic.take() {
             mic.close();
+        }
+        let system = std::mem::replace(&mut *self.system.lock().unwrap_or_else(|e| e.into_inner()), System::Stopped);
+        if let System::Running(loopback) = system {
+            loopback.stop();
         }
         if let Some((stop, thread)) = self.padder.take() {
             let _ = stop.send(());

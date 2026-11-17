@@ -8,5 +8,7 @@ pub mod capture;
 pub mod clock;
 #[cfg(windows)]
 pub mod controller;
+#[cfg(windows)]
+pub mod loopback;
 pub mod phase;
 pub mod text;

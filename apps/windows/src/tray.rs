@@ -170,6 +170,8 @@ enum Inbox {
     Inserted { outcome: Outcome, text: String, raw: String, recent: String, pid: u32, watch: bool, copy_bar: bool },
     /// From the window or a second launch, by WM_COPYDATA.
     Request(Request),
+    /// From a meeting's audio threads.
+    Meeting(meeting::Notice),
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -271,7 +273,7 @@ pub fn run(link: Option<String>) -> i32 {
         notes_hotkey: None,
         notes_hotkey_problem: None,
         waiting_links: Vec::new(),
-        meetings: Meetings::new(worker.clone()),
+        meetings: Meetings::new(worker.clone(), Arc::new(move |notice| post_inbox(window_value, Inbox::Meeting(notice), WM_ENGINE))),
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -656,7 +658,7 @@ impl App {
                 self.heard_speech = false;
                 self.silent_since = None;
                 keyboard::shared().heard_speech.store(false, Ordering::Relaxed);
-                if self.settings.sounds_enabled {
+                if self.sounds_wanted() {
                     sounds::play(&self.settings.start_sound, self.settings.sound_volume);
                 }
                 self.phase = Phase::Listening;
@@ -673,6 +675,12 @@ impl App {
                 false
             }
         }
+    }
+
+    /// The start and stop sounds, unless a meeting's system audio would
+    /// record them into its transcript.
+    fn sounds_wanted(&self) -> bool {
+        self.settings.sounds_enabled && !self.meetings.hears_own_sounds()
     }
 
     fn stop_level_timer(&self) {
@@ -709,7 +717,7 @@ impl App {
         if !rest.is_empty() {
             self.worker.send(Job::Push(rest));
         }
-        if self.settings.sounds_enabled {
+        if self.sounds_wanted() {
             sounds::play(&self.settings.stop_sound, self.settings.sound_volume);
         }
         self.phase = Phase::Idle;
@@ -1421,6 +1429,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     }
                     Inbox::Request(request) => {
                         with_app(|a| a.on_request(request));
+                    }
+                    Inbox::Meeting(notice) => {
+                        with_app(|a| {
+                            a.meetings.notice(notice);
+                            a.write_status();
+                        });
                     }
                 }
             }

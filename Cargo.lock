@@ -1933,6 +1933,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "windows",
+ "windows-core",
  "winresource",
  "zip",
 ]

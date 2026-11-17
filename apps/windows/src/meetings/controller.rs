@@ -10,6 +10,7 @@ use super::text::sentence;
 use crate::config::Settings;
 use crate::engine::{self, Job, Started, Worker};
 use crate::ipc::MeetingState;
+use std::sync::Arc;
 
 /// The dock's tabs, by the names status.json gives them.
 pub const TAB_TRANSCRIPT: &str = "transcript";
@@ -39,7 +40,10 @@ pub struct Controller {
     dock_tab_seq: u64,
     summarizing: Vec<i64>,
     summary_problem: Option<(i64, String)>,
+    /// System audio is being recorded and hears FnSpeak's own sounds too.
+    hears_own_sounds: bool,
     worker: Worker,
+    notify: Notify,
 }
 
 /// "Meeting Nov 17, 2026 at 9:30 AM", as the Mac names an untitled one.
@@ -51,6 +55,17 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// News from the audio threads, handed back to the tray's thread.
+pub enum Notice {
+    /// System audio started (and whether FnSpeak's own sounds are left
+    /// out of it), or couldn't.
+    SystemAudio(Result<bool, String>),
+    /// System audio stopped by itself mid-meeting.
+    SystemAudioStopped,
+}
+
+pub type Notify = Arc<dyn Fn(Notice) + Send + Sync>;
+
 /// What the tray should do after a call here, beyond writing status.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -61,7 +76,7 @@ pub enum Outcome {
 }
 
 impl Controller {
-    pub fn new(worker: Worker) -> Controller {
+    pub fn new(worker: Worker, notify: Notify) -> Controller {
         Controller {
             phase: Phase::Idle,
             title: String::new(),
@@ -76,12 +91,37 @@ impl Controller {
             dock_tab_seq: 0,
             summarizing: Vec::new(),
             summary_problem: None,
+            hears_own_sounds: false,
             worker,
+            notify,
         }
     }
 
     pub fn is_recording(&self) -> bool {
         self.phase == Phase::Recording
+    }
+
+    /// The start and stop sounds would land in the meeting's transcript:
+    /// only Windows' process loopback leaves them out.
+    pub fn hears_own_sounds(&self) -> bool {
+        self.is_recording() && self.hears_own_sounds
+    }
+
+    pub fn notice(&mut self, notice: Notice) {
+        if !self.is_recording() {
+            return;
+        }
+        match notice {
+            Notice::SystemAudio(Ok(excludes_own_sounds)) => self.hears_own_sounds = !excludes_own_sounds,
+            Notice::SystemAudio(Err(e)) => {
+                log::info!("Meeting: system audio unavailable: {e}");
+                self.system_audio_note = Some(format!("System audio unavailable: {e}"));
+            }
+            Notice::SystemAudioStopped => {
+                self.hears_own_sounds = false;
+                self.system_audio_note = Some("System audio stopped; only your microphone is being recorded now.".into());
+            }
+        }
     }
 
     /// Start a meeting, or show the one under way. With a title (from a
@@ -164,12 +204,16 @@ impl Controller {
         log::info!("Meeting {} started", meeting.id);
         self.id = Some(meeting.id);
         self.title = meeting.title.clone();
+        self.hears_own_sounds = false;
+        if settings.meeting_system_audio {
+            let (started, stopped) = (self.notify.clone(), self.notify.clone());
+            capture.start_system(move |result| started(Notice::SystemAudio(result)), move |_| stopped(Notice::SystemAudioStopped));
+        } else {
+            self.system_audio_note = Some("System audio is off in Settings, so only your microphone is recorded.".into());
+        }
         self.recording = Some(Recording { id: meeting.id, started_at: now(), capture });
         self.phase = Phase::Recording;
         self.show_dock(Some(TAB_TRANSCRIPT));
-        if !settings.meeting_system_audio {
-            self.system_audio_note = Some("System audio is off in Settings, so only your microphone is recorded.".into());
-        }
     }
 
     /// Stop recording, then transcribe the rest and summarize.

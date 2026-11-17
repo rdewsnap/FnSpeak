@@ -50,7 +50,6 @@ impl Clocks {
         Clocks { fed: [0, 0], active: [true, false] }
     }
 
-    #[cfg(test)]
     pub fn activate(&mut self, stream: Stream) {
         self.active[stream.index()] = true;
     }
