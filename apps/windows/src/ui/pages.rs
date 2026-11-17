@@ -23,6 +23,8 @@ pub struct State {
     pub snippet_draft: Option<SnippetDraft>,
     /// A team snippet whose Remove is waiting to be confirmed.
     pub removing_team_snippet: Option<String>,
+    /// The word pack matrix as last read, and when.
+    pub word_packs: Option<(std::time::Instant, Vec<data::PackRow>)>,
 }
 
 pub struct SnippetDraft {
@@ -673,7 +675,11 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
             .filter(|t| query.is_empty() || t.text.to_lowercase().contains(&query))
             .collect();
         visible.sort_by_key(|t| t.text.to_lowercase());
-        let list_height = (ui.available_height() - 140.0).max(160.0);
+        // Room below the list for the word packs: a header and a note when
+        // signed in, a note when not.
+        let packs = pack_rows(app);
+        let pack_room = 30.0 * packs.len() as f32 + if super::account::is_signed_in(app) { 64.0 } else { 26.0 };
+        let list_height = (ui.available_height() - 110.0 - pack_room).max(160.0);
         egui::Frame::new().fill(pal.raised).stroke(egui::Stroke::new(1.0, alpha(pal.text, 0.08))).corner_radius(CornerRadius::same(radius::MEDIUM)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(list_height);
@@ -756,23 +762,116 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
         });
 
         // Word packs: shared lists of known names. Your own terms always win over them.
-        let packs = data::word_packs(&app.settings.word_pack_choices);
-        for pack in packs {
-            ui.horizontal(|ui| {
-                let mut on = pack.enabled;
-                if kit::switch(ui, &mut on, true) {
-                    app.settings.word_pack_choices.insert(pack.id.clone(), on);
-                }
-                ui.label(RichText::new(format!("Fix names from the {} list", pack.title)).font(fonts::body())).on_hover_text(&pack.summary);
-                ui.label(RichText::new(format!("{} names", pack.entries)).font(fonts::body()).color(pal.text_soft));
-            });
-        }
+        word_packs(app, ui, &packs);
         ui.horizontal(|ui| {
             kit::switch(ui, &mut app.settings.learn_from_corrections, true);
             ui.label(RichText::new("Learn from my corrections").font(fonts::body()))
                 .on_hover_text("When you fix a dictated word, FnSpeak reads back just that text, on this PC, and remembers the spelling.");
         });
     });
+}
+
+/// The word packs and their cells, read again every second (sync may
+/// change them) or right after a change here.
+fn pack_rows(app: &mut App) -> Vec<data::PackRow> {
+    let stale = app.pages.word_packs.as_ref().is_none_or(|(at, _)| at.elapsed() > std::time::Duration::from_secs(1));
+    if stale {
+        app.pages.word_packs = Some((std::time::Instant::now(), data::word_packs(&app.settings)));
+    }
+    app.pages.word_packs.as_ref().map(|(_, rows)| rows.clone()).unwrap_or_default()
+}
+
+/// The platforms' names in the matrix's header, in `PLATFORMS` order.
+const PLATFORM_NAMES: [&str; 3] = ["Mac", "iPhone", "Windows"];
+/// Where a pack is used, for the cells' tooltips.
+const PLATFORM_PLACES: [&str; 3] = ["your Mac", "your iPhone", "Windows"];
+const PACK_COLUMN_WIDTH: f32 = 64.0;
+
+/// The word packs, after VocabularyTab.swift's. Signed in: a checkbox per
+/// pack and platform, this PC's column marked, a dash where a pack isn't
+/// for that platform. Signed out only this PC's column counts, so it's a
+/// switch per pack, as before choices synced.
+fn word_packs(app: &mut App, ui: &mut egui::Ui, rows: &[data::PackRow]) {
+    use crate::sync::word_packs::{self as choices, PLATFORM};
+    use fnspeak_core::vocab::pack_choices::{Cell, PLATFORMS};
+    let pal = p();
+    let own = PLATFORMS.iter().position(|p| *p == PLATFORM).unwrap_or(2);
+    let mut changed: Option<(String, &str, bool)> = None;
+    let label = |ui: &mut egui::Ui, row: &data::PackRow| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Fix names from the {} list", row.title)).font(fonts::body())).on_hover_text(&row.summary);
+            ui.label(RichText::new(format!("{} names", row.entries)).font(fonts::body()).color(pal.text_soft));
+        });
+    };
+
+    if !super::account::is_signed_in(app) {
+        let mine: Vec<&data::PackRow> = rows.iter().filter(|r| r.cells[own] != Cell::NotApplicable).collect();
+        for row in &mine {
+            ui.horizontal(|ui| {
+                let mut on = row.cells[own].is_on();
+                if kit::switch(ui, &mut on, true) {
+                    changed = Some((row.id.clone(), PLATFORMS[own], on));
+                }
+                label(ui, row);
+            });
+        }
+        if !mine.is_empty() {
+            kit::note(ui, "Sign in to choose which packs your Mac, iPhone and PC each use.");
+        }
+    } else if !rows.is_empty() {
+        let column = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.allocate_ui_with_layout(Vec2::new(PACK_COLUMN_WIDTH, 20.0), Layout::top_down(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add(ui);
+            });
+        };
+        egui::Grid::new("word-pack-matrix").num_columns(4).spacing([8.0, 6.0]).min_row_height(22.0).show(ui, |ui| {
+            ui.label(RichText::new("Word packs").font(fonts::body()).color(pal.text_soft));
+            for (i, name) in PLATFORM_NAMES.iter().enumerate() {
+                column(ui, &mut |ui| {
+                    ui.label(RichText::new(*name).font(fonts::support()).color(pal.text_soft));
+                    if i == own {
+                        ui.label(RichText::new("This PC").font(fonts::caption()).color(pal.accent));
+                    }
+                });
+            }
+            ui.end_row();
+            for row in rows {
+                label(ui, row);
+                for (i, cell) in row.cells.iter().enumerate() {
+                    column(ui, &mut |ui| match *cell {
+                        Cell::NotApplicable => {
+                            ui.label(RichText::new("–").font(fonts::body()).color(pal.text_faint)).on_hover_text(format!("The {} list isn't for {}.", row.title, PLATFORM_NAMES[i]));
+                        }
+                        Cell::Default(on) | Cell::Chosen(on) => {
+                            let mut on = on;
+                            let place = if i == own { "this PC" } else { PLATFORM_PLACES[i] };
+                            let default = match cell {
+                                Cell::Default(true) => " (on unless you turn it off)",
+                                Cell::Default(false) => " (off unless you turn it on)",
+                                _ => "",
+                            };
+                            let tip = format!("Fix names from the {} list on {place}{default}", row.title);
+                            if kit::checkbox(ui, &mut on, &tip) {
+                                changed = Some((row.id.clone(), PLATFORMS[i], on));
+                            }
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+        });
+        kit::note(ui, "Each column is for every device of that kind signed in to your account.");
+    }
+
+    if let Some((id, platform, on)) = changed {
+        if let Err(e) = choices::set(&id, platform, on) {
+            log::error!("Word packs: couldn't save the choice ({e})");
+            app.pages.vocab_notice = Some(("Couldn't save the word pack choice.".into(), true));
+        }
+        app.pages.word_packs = None;
+        crate::ipc::tell_tray(crate::ipc::WORD_PACKS_CHANGED, 0);
+    }
 }
 
 /// One term per line. Blank lines and lines starting with # are skipped.

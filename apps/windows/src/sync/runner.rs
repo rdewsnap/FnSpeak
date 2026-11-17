@@ -2,7 +2,8 @@
 //! shortly after notes change, and when the account changes, only while
 //! signed in, and only syncs notes and meetings when that's switched on.
 //! Each run pulls the team glossary and team snippets into the engine,
-//! then syncs notes and meetings (items.rs). Nothing syncs while a meeting
+//! syncs the word pack choices (word_packs.rs), then notes and meetings
+//! (items.rs). Nothing syncs while a meeting
 //! is recording or being summarized; the finished meeting goes up next time.
 //!
 //! Runs on a thread of its own, one run at a time; requests that arrive
@@ -10,6 +11,7 @@
 
 use super::items::{self, Failure, Local, MeetingWrite, NoteWrite, Remote, Run};
 use super::state::{Item, LocalActionItem, LocalMeeting, LocalNote, LocalSegment, SyncState};
+use super::word_packs;
 use crate::account::client::Client;
 use crate::account::shapes::{Changes, MeetingUpload, NoteUpload, PushResult, RemoteMeeting, RemoteNote, TeamSnippet};
 use crate::account::session;
@@ -215,7 +217,7 @@ impl Thread {
         report(Report { status: self.status.clone(), token_rejected, wrote });
     }
 
-    /// One run. Ok with the team snippets' problem, if only they failed.
+    /// One run. Ok with the team snippets' or word packs' problem, if only they failed.
     fn run_once(&mut self, client: &Client, snapshot: &Snapshot, wrote: &mut bool) -> Result<Option<String>, Failure> {
         let settings = &snapshot.settings;
         if settings.sync_glossary {
@@ -238,6 +240,17 @@ impl Thread {
         } else if self.applied_snippets.as_ref().is_none_or(|s| !s.is_empty()) {
             self.engine(|tx| Job::ReplaceTeamSnippets(vec![], tx)).map_err(Failure::Store)?;
             self.applied_snippets = Some(vec![]);
+        }
+        match word_packs::sync(client, settings) {
+            // Another device changed this PC's column: load the packs again.
+            Ok(true) => self.worker.send(Job::Refresh(Box::new(settings.clone()))),
+            Ok(false) => {}
+            Err(Failure::Server(ServerError::SignedOut)) => return Err(Failure::Server(ServerError::SignedOut)),
+            Err(e) => {
+                // Like the team snippets: everything else still syncs.
+                log::error!("Sync: word packs: {e}");
+                snippet_error.get_or_insert_with(|| e.to_string());
+            }
         }
         if settings.sync_enabled {
             if snapshot.meetings_idle {

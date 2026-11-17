@@ -5,9 +5,16 @@
 
 use super::shapes::*;
 use super::text::{normalize, Network, ServerError};
+use fnspeak_core::vocab::PackChoice;
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
+
+/// The answer to `GET` and `POST /v1/word-pack-choices`.
+#[derive(Deserialize)]
+struct PackChoices {
+    choices: Vec<PackChoice>,
+}
 
 pub struct Client {
     /// The server's address as normalized, without `/v1`.
@@ -160,6 +167,18 @@ impl Client {
 
     pub fn remove_team_snippet(&self, id: &str, team_id: &str) -> Result<(), ServerError> {
         self.send_empty("DELETE", &format!("teams/{team_id}/snippets/{id}"))
+    }
+
+    // ---- Word packs ----
+
+    /// Which word packs are on or off for each platform, as chosen on any device.
+    pub fn word_pack_choices(&self) -> Result<Vec<PackChoice>, ServerError> {
+        Ok(self.send::<PackChoices>("GET", "word-pack-choices", &[], None::<&()>, true)?.choices)
+    }
+
+    /// Send choices the server doesn't have yet. Answers with all of them as they now are.
+    pub fn push_word_pack_choices(&self, choices: &[PackChoice]) -> Result<Vec<PackChoice>, ServerError> {
+        Ok(self.send::<PackChoices>("POST", "word-pack-choices", &[], Some(&serde_json::json!({ "choices": choices })), true)?.choices)
     }
 
     // ---- Sync ----

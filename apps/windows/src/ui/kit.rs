@@ -113,6 +113,21 @@ pub fn switch(ui: &mut Ui, on: &mut bool, enabled: bool) -> bool {
     changed
 }
 
+/// A checkbox for a cell of a grid: takes effect at once. Returns true
+/// when it changed. `tip` says what it does, for the mouse and screen readers.
+pub fn checkbox(ui: &mut Ui, on: &mut bool, tip: &str) -> bool {
+    let pal = p();
+    let glyph = if *on { theme::icon::CHECKBOX_ON } else { theme::icon::CHECKBOX };
+    let tint = if *on { pal.accent } else { pal.text_soft };
+    let response = ui.add(egui::Label::new(egui::RichText::new(glyph).font(fonts::icon(16.0)).color(tint)).sense(Sense::click()));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, tip));
+    if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
 /// One choice among many. Returns true when it changed.
 pub fn picker(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut String, options: &[(String, String)], width: f32) -> bool {
     let selected = options.iter().find(|(k, _)| k == value).map(|(_, l)| l.clone()).unwrap_or_else(|| value.clone());

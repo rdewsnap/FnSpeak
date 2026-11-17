@@ -312,7 +312,8 @@ pub struct Settings {
     /// An input device name; empty is the Windows default.
     pub microphone_id: String,
     pub allow_send_command: bool,
-    /// Word pack id → on, for packs switched away from their default.
+    /// Word pack id → on, as chosen before choices were kept per platform
+    /// in word-packs.json. Read once, to bring them over; no longer written.
     pub word_pack_choices: BTreeMap<String, bool>,
     /// File name of the cleanup model in the models folder; empty picks one.
     pub cleanup_model: String,

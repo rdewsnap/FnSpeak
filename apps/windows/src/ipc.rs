@@ -29,6 +29,9 @@ pub fn mutex_name(what: &str) -> HSTRING {
 pub const SETTINGS_CHANGED: &str = "FnSpeak.SettingsChanged";
 /// Load the speech model and cleanup again (a model arrived, Reload models).
 pub const RELOAD_ENGINE: &str = "FnSpeak.ReloadEngine";
+/// A word pack was turned on or off in the window (word-packs.json):
+/// apply this PC's choices and sync them.
+pub const WORD_PACKS_CHANGED: &str = "FnSpeak.WordPacksChanged";
 /// History was cleared in the window: empty the menu's recent dictations.
 pub const CLEAR_RECENTS: &str = "FnSpeak.ClearRecents";
 /// Build the cleaner again (an API key was saved; it isn't in settings.json).

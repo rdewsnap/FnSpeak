@@ -7,7 +7,6 @@
 use crate::config::Settings;
 use crate::paths;
 use fnspeak_ffi::{CloudConfig, CloudProvider, Context, Dictation, EngineConfig, FnSpeakEngine, LocalModel, Mode, NoteInput, SpeechEngine, WritingStyle};
-use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -144,7 +143,8 @@ fn load_word_packs(engine: &FnSpeakEngine, s: &Settings) {
         log::error!("No word packs found next to FnSpeak.exe");
         return;
     };
-    let choices: HashMap<String, bool> = s.word_pack_choices.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    // This PC's column of the word pack matrix (sync/word_packs.rs).
+    let choices = crate::sync::word_packs::overrides(s);
     match engine.load_word_packs(dir.display().to_string(), choices) {
         Ok(packs) => log::info!("Loaded {} word pack(s)", packs.len()),
         Err(e) => log::error!("Failed loading word packs: {e}"),

@@ -3,11 +3,14 @@
 //! tray's engine uses; SQLite lets both have them open), file dialogs, and
 //! the odd question for Windows.
 
+use crate::config::Settings;
 use crate::notes::store::Store;
 use crate::paths;
+use crate::sync::word_packs;
 use fnspeak_core::history::{Entry, History, Stats};
 use fnspeak_core::snippets::{Snippet, SnippetStore};
-use fnspeak_core::vocab::{Source, Term, VocabIndex, WordPacks};
+use fnspeak_core::vocab::pack_choices::Cell;
+use fnspeak_core::vocab::{Source, Term, VocabIndex, WordPack};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -110,26 +113,24 @@ impl Data {
     }
 }
 
-/// The word packs and whether each is on, given the user's choices.
-pub struct PackInfo {
+/// A word pack's row in the matrix: what its cell for each platform shows,
+/// in `pack_choices::PLATFORMS` order (Mac, iPhone, Windows).
+#[derive(Clone)]
+pub struct PackRow {
     pub id: String,
     pub title: String,
     pub summary: String,
     pub entries: usize,
-    pub enabled: bool,
+    pub cells: [Cell; 3],
 }
 
-pub fn word_packs(choices: &BTreeMap<String, bool>) -> Vec<PackInfo> {
+/// Every pack that ships with the app, whichever platforms it's for.
+pub fn word_packs(settings: &Settings) -> Vec<PackRow> {
     let Some(dir) = paths::word_packs_dir() else { return vec![] };
-    let Ok(mut packs) = WordPacks::load_dir(&dir, "windows") else { return vec![] };
-    for (id, on) in choices {
-        packs.set_enabled(id, *on);
-    }
-    packs
-        .packs()
-        .iter()
-        .map(|p| PackInfo { id: p.id.clone(), title: p.title.clone(), summary: p.description.clone(), entries: p.entries.len(), enabled: packs.is_enabled(&p.id) })
-        .collect()
+    let Ok((mut packs, _)) = WordPack::load_dir(&dir) else { return vec![] };
+    packs.dedup_by(|a, b| a.id == b.id);
+    let matrix = word_packs::matrix(settings);
+    packs.iter().map(|p| PackRow { id: p.id.clone(), title: p.title.clone(), summary: p.description.clone(), entries: p.entries.len(), cells: matrix.row(p) }).collect()
 }
 
 /// Whether Windows lets desktop apps use the microphone (Settings →

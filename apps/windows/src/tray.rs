@@ -181,6 +181,7 @@ struct App {
     taskbar_created: u32,
     msg_settings: u32,
     msg_reload: u32,
+    msg_word_packs: u32,
     msg_reconfigure: u32,
     msg_clear_recents: u32,
     msg_suspend: u32,
@@ -339,6 +340,7 @@ pub fn run(link: Option<String>) -> i32 {
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
         msg_reload: ipc::message(ipc::RELOAD_ENGINE),
+        msg_word_packs: ipc::message(ipc::WORD_PACKS_CHANGED),
         msg_reconfigure: ipc::message(ipc::RECONFIGURE_CLEANUP),
         msg_clear_recents: ipc::message(ipc::CLEAR_RECENTS),
         msg_suspend: ipc::message(ipc::SUSPEND_HOTKEY),
@@ -873,7 +875,8 @@ impl App {
             || s.llama_server_path != old.llama_server_path;
         // These don't touch the cleaner: rebuilding it for each click of
         // the history stepper would restart llama-server every time.
-        let refresh = s.word_pack_choices != old.word_pack_choices || s.history_days != old.history_days;
+        // (Word packs say so themselves: WORD_PACKS_CHANGED.)
+        let refresh = s.history_days != old.history_days;
         if s.meeting_retention_days != old.meeting_retention_days {
             meeting::purge_old(s.meeting_retention_days);
         }
@@ -2153,6 +2156,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 } else if msg == a.msg_reload {
                     a.settings = Settings::load(&paths::settings_file());
                     a.worker.send(Job::Load(Box::new(a.settings.clone())));
+                    true
+                } else if msg == a.msg_word_packs {
+                    // A pack turned on or off in the window: apply this PC's
+                    // column, and send the change to the other devices now.
+                    a.worker.send(Job::Refresh(Box::new(a.settings.clone())));
+                    a.request_sync();
                     true
                 } else if msg == a.msg_suspend {
                     keyboard::shared().suspended.store(wparam.0 != 0, Ordering::Relaxed);
