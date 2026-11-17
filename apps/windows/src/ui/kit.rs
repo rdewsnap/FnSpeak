@@ -357,11 +357,16 @@ impl Rows<'_> {
 
     /// A row for something Windows can't do yet: the label, dimmed, with why.
     pub fn unavailable(&mut self, label: &str) {
+        self.unavailable_because(label, NOT_ON_WINDOWS);
+    }
+
+    /// A row for something that can't work here, dimmed, with the reason.
+    pub fn unavailable_because(&mut self, label: &str, why: &str) {
         self.row(|ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(label).font(fonts::body()).color(p().text_faint));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(egui::RichText::new(NOT_ON_WINDOWS).font(fonts::support()).color(p().text_faint));
+                    ui.label(egui::RichText::new(why).font(fonts::support()).color(p().text_faint));
                 });
             });
         });

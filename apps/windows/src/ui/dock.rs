@@ -406,6 +406,20 @@ impl Dock {
             self.focused_setup = true;
         }
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        // "From your calendar" and who's on it, as far as there's room.
+        if self.state.from_calendar || !self.state.participants.is_empty() {
+            let people = &self.state.participants;
+            let shown = people.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            let who = match people.len() {
+                0 => "From your calendar".to_string(),
+                1..=3 => format!("With {shown}"),
+                n => format!("With {shown} and {} more", n - 3),
+            };
+            ui.horizontal(|ui| {
+                kit::glyph(ui, icon::CALENDAR, 12.0, pal.text_soft);
+                kit::note(ui, &who);
+            });
+        }
         kit::note(ui, if self.state.system_audio { "Records your microphone and the call's audio. Only the transcript is kept." } else { "Records your microphone only." });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;

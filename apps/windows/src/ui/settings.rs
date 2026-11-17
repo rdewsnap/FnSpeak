@@ -37,6 +37,11 @@ pub struct State {
     pub phone_pairing: Option<(std::time::Instant, Option<u16>, Option<String>)>,
     pub phone_copied: Option<std::time::Instant>,
     pub confirm_phone_reset: bool,
+    /// The calendar card whose Connect was pressed, the address being
+    /// pasted into it, and what was wrong with the last one.
+    pub calendar_adding: Option<&'static str>,
+    pub calendar_url: String,
+    pub calendar_error: Option<String>,
 }
 
 pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
@@ -508,7 +513,7 @@ fn context(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft));
             });
             rows.unavailable("Contacts");
-            rows.unavailable("Calendar");
+            rows.toggle("Calendar", &mut app.settings.index_calendar);
             rows.row(|ui| {
                 ui.horizontal(|ui| {
                     if kit::button(ui, "Re-index now").clicked() {
@@ -709,12 +714,39 @@ fn export_section(app: &mut App, rows: &mut kit::Rows) {
 
 // ---- Meetings ----
 
-/// After MeetingsTab.swift. Calendars aren't on Windows yet.
+/// After MeetingsTab.swift.
 fn meetings(app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
         kit::section(ui, Some("Calendar"), |rows| {
-            rows.unavailable("Connect Calendar");
-            rows.note("Once calendars are connected, FnSpeak names a meeting and lists who's in it from the event happening now.");
+            let count = app.settings.calendars_in_use().count();
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if count > 0 {
+                        kit::glyph(ui, icon::CHECK_CIRCLE, 13.0, p().good);
+                        let label = if count == 1 { "Connected to 1 calendar".to_string() } else { format!("Connected to {count} calendars") };
+                        ui.label(RichText::new(label).font(fonts::body()).color(p().good));
+                    } else {
+                        kit::glyph(ui, icon::CALENDAR, 13.0, p().warning);
+                        ui.label(RichText::new("Not connected").font(fonts::body()).color(p().warning));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if kit::button(ui, "Connect Calendar").clicked() {
+                                app.go(Tab::Integrations);
+                            }
+                        });
+                    }
+                });
+            });
+            rows.note("FnSpeak reads your calendars from their private addresses, on this PC only. It uses them to name a meeting, list who's in it, offer to record when a call starts, and show the next meeting with its join link in the tray menu.");
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    kit::note(ui, "Google, Outlook and iCloud calendars are set up under Connectors.");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit::button(ui, "Open Connectors").clicked() {
+                            app.go(Tab::Integrations);
+                        }
+                    });
+                });
+            });
         });
         kit::section(ui, Some("Starting"), |rows| {
             rows.toggle("Suggest recording when a call starts", &mut app.settings.meeting_auto_detect);
@@ -777,9 +809,10 @@ const LINKS: [(&str, &str); 5] = [
 fn connectors(app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
         kit::section(ui, Some("Calendars"), |rows| {
-            rows.unavailable("Google");
-            rows.unavailable("Outlook");
-            rows.unavailable("iCloud");
+            for (service, name, detail) in CALENDAR_CARDS {
+                calendar_card(app, rows, service, name, detail);
+            }
+            rows.note("Calendars are read from their private addresses, on this PC, read-only. FnSpeak never signs in to Google or Microsoft, and your events aren't sent anywhere. Each address works like a password to its calendar, so it's kept encrypted for your Windows account.");
         });
         kit::section(ui, Some("AI assistants"), |rows| {
             let connected = McpClient::ALL.into_iter().any(mcp_connected);
@@ -819,7 +852,10 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
             });
             rows.note("Meetings are written as date title-meeting-id.md with front matter (title, date, participants, tags) followed by the summary, action items and transcript.");
         });
-        kit::section(ui, Some("Calendar events"), |rows| rows.unavailable("Add a summary to the calendar event when a meeting ends"));
+        kit::section(ui, Some("Calendar events"), |rows| {
+            rows.unavailable_because("Add a summary to the calendar event when a meeting ends", "Not possible");
+            rows.note("A calendar's private address is read-only, so FnSpeak can't write to its events. On the Mac a few lines of the summary go into the event's notes; on Windows meetings keep their summaries in FnSpeak.");
+        });
         kit::section(ui, Some("Webhook"), |rows| webhook_section(app, rows));
         kit::section(ui, Some("Shortcuts and links"), |rows| {
             rows.toggle("Let other apps control FnSpeak with fnspeak:// links", &mut app.settings.url_commands_enabled);
@@ -834,6 +870,191 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+}
+
+/// The calendar cards, as ConnectorsTab.swift lists them, with iCloud
+/// always there: on Windows it's a calendar to add, not one already on the Mac.
+const CALENDAR_CARDS: [(&str, &str, &str); 3] = [
+    ("google", "Google Calendar", "Reminders and join links for the meetings on your Google calendar."),
+    ("outlook", "Outlook Calendar", "Reminders and join links for Outlook and Microsoft 365 meetings."),
+    ("icloud", "iCloud Calendar", "Reminders and join links for meetings on your iCloud calendars."),
+];
+
+/// Where each service gives out a calendar's private address.
+fn calendar_steps(service: &str) -> &'static str {
+    match service {
+        "google" => "In Google Calendar on the web, open Settings, choose the calendar under Settings for my calendars, and copy Secret address in iCal format from Integrate calendar. Google can take a few hours to show changes there.",
+        "outlook" => "In Outlook on the web, open Settings → Calendar → Shared calendars. Under Publish a calendar, choose the calendar and Can view all details, select Publish, then copy the ICS link.",
+        _ => "On an iPhone or Mac, or at icloud.com, share the calendar and turn on Public Calendar, then copy its link (it starts with webcal://). Anyone with the link can see the calendar.",
+    }
+}
+
+/// One service's card: its calendars, Connect, or the way to switch each off.
+fn calendar_card(app: &mut App, rows: &mut kit::Rows, service: &'static str, name: &str, detail: &str) {
+    let feeds: Vec<config::CalendarFeed> = app.settings.calendar_feeds.iter().filter(|f| f.service == service || (service == "icloud" && f.service == "other")).cloned().collect();
+    let statuses = app.status.as_ref().map(|s| s.calendar.feeds.clone()).unwrap_or_default();
+    // Keep each calendar's own name once its feed has said it, so it's
+    // still shown while the calendar is switched off.
+    for feed in app.settings.calendar_feeds.iter_mut() {
+        if let Some(name) = statuses.iter().find(|s| s.id == feed.id).map(|s| s.name.clone()).filter(|n| !n.is_empty() && *n != feed.label) {
+            feed.label = name;
+        }
+    }
+    let label = |f: &config::CalendarFeed| statuses.iter().find(|s| s.id == f.id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.label.clone());
+    let used = feeds.iter().filter(|f| !app.settings.calendar_ignored_accounts.contains(&f.id)).count();
+    let adding = app.tabs.calendar_adding == Some(service);
+    let mut action: Option<CalendarAction> = None;
+    rows.row(|ui| {
+        ui.horizontal(|ui| {
+            kit::glyph(ui, icon::CALENDAR, 18.0, p().text_soft);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(name).font(fonts::medium()).color(p().text));
+                    for f in &feeds {
+                        egui::Frame::new().fill(p().sunk).corner_radius(CornerRadius::same(super::theme::radius::SMALL)).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
+                            ui.label(RichText::new(label(f)).font(fonts::caption()).color(p().text_soft));
+                        });
+                    }
+                });
+                ui.set_max_width(ui.available_width() - 120.0);
+                kit::note(ui, detail);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if feeds.is_empty() {
+                    if !adding && kit::button(ui, "Connect").clicked() {
+                        action = Some(CalendarAction::Start);
+                    }
+                    return;
+                }
+                ui.menu_button(RichText::new(icon::MORE).font(fonts::icon(13.0)), |ui| {
+                    for f in &feeds {
+                        let off = app.settings.calendar_ignored_accounts.contains(&f.id);
+                        if ui.button(if off { format!("Use {}", label(f)) } else { format!("Stop using {}", label(f)) }).clicked() {
+                            action = Some(CalendarAction::Toggle(f.id.clone()));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Add another calendar…").clicked() {
+                        action = Some(CalendarAction::Start);
+                        ui.close();
+                    }
+                    if ui.button("Refresh now").clicked() {
+                        action = Some(CalendarAction::Refresh);
+                        ui.close();
+                    }
+                    for f in &feeds {
+                        if ui.button(format!("Remove {}", label(f))).clicked() {
+                            action = Some(CalendarAction::Remove(f.id.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+                let working = |f: &&config::CalendarFeed| statuses.iter().find(|s| s.id == f.id).is_none_or(|s| s.error.is_none());
+                let in_use: Vec<&config::CalendarFeed> = feeds.iter().filter(|f| !app.settings.calendar_ignored_accounts.contains(&f.id)).collect();
+                if used == 0 {
+                    kit::tag(ui, "Off", TagKind::Neutral);
+                } else if !in_use.iter().any(working) {
+                    kit::tag(ui, "Not working", TagKind::Warning);
+                } else {
+                    kit::tag(ui, "Connected", TagKind::Good);
+                }
+            });
+        });
+        // How each calendar's last fetch went, when it didn't.
+        for f in &feeds {
+            if let Some(error) = statuses.iter().find(|s| s.id == f.id).and_then(|s| s.error.clone()) {
+                kit::colored_note(ui, &format!("{}: {error}", label(f)), p().warning);
+            }
+        }
+    });
+    if adding {
+        rows.row(|ui| {
+            ui.spacing_mut().item_spacing.y = space::S;
+            kit::note(ui, calendar_steps(service));
+            ui.horizontal(|ui| {
+                let response = kit::secret_field(ui, &mut app.tabs.calendar_url, "Paste the address here", (ui.available_width() - 170.0).max(200.0));
+                let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if kit::primary(ui, "Add").clicked() || enter {
+                    action = Some(CalendarAction::Add(service));
+                }
+                if kit::button(ui, "Cancel").clicked() {
+                    action = Some(CalendarAction::Cancel);
+                }
+            });
+            if let Some(error) = &app.tabs.calendar_error {
+                kit::colored_note(ui, error, p().warning);
+            }
+        });
+    }
+    match action {
+        Some(CalendarAction::Start) => {
+            app.tabs.calendar_adding = Some(service);
+            app.tabs.calendar_url.clear();
+            app.tabs.calendar_error = None;
+        }
+        Some(CalendarAction::Cancel) => {
+            app.tabs.calendar_adding = None;
+            app.tabs.calendar_url.clear();
+            app.tabs.calendar_error = None;
+        }
+        Some(CalendarAction::Add(service)) => add_calendar(app, service, name),
+        Some(CalendarAction::Toggle(id)) => {
+            if app.settings.calendar_ignored_accounts.contains(&id) {
+                app.settings.calendar_ignored_accounts.retain(|i| *i != id);
+            } else {
+                app.settings.calendar_ignored_accounts.push(id);
+            }
+        }
+        Some(CalendarAction::Refresh) => {
+            ipc::send_request(&crate::request::Request::RefreshCalendars);
+        }
+        Some(CalendarAction::Remove(id)) => {
+            crate::calendar::feeds::forget_url(&id);
+            app.settings.calendar_feeds.retain(|f| f.id != id);
+            app.settings.calendar_ignored_accounts.retain(|i| *i != id);
+        }
+        None => {}
+    }
+}
+
+enum CalendarAction {
+    Start,
+    Cancel,
+    Add(&'static str),
+    Toggle(String),
+    Refresh,
+    Remove(String),
+}
+
+/// Keep the pasted address (encrypted) and add the calendar. The tray
+/// fetches it as soon as the settings change.
+fn add_calendar(app: &mut App, service: &'static str, name: &str) {
+    use crate::calendar::feeds;
+    let url = match feeds::normalize(&app.tabs.calendar_url) {
+        Ok(url) => url,
+        Err(e) => {
+            app.tabs.calendar_error = Some(e.into());
+            return;
+        }
+    };
+    if app.settings.calendar_feeds.iter().any(|f| feeds::read_url(&f.id).as_deref() == Some(url.as_str())) {
+        app.tabs.calendar_error = Some("That calendar is already added.".into());
+        return;
+    }
+    let id = feeds::new_id();
+    if let Err(e) = feeds::save_url(&id, &url) {
+        app.tabs.calendar_error = Some(format!("Couldn't keep the address: {e}"));
+        return;
+    }
+    // The card it was pasted into, unless the address plainly says otherwise.
+    let guessed = feeds::service(&url);
+    let service = if guessed == "other" { service } else { guessed };
+    app.settings.calendar_feeds.push(config::CalendarFeed { id, service: service.into(), label: name.into() });
+    app.tabs.calendar_adding = None;
+    app.tabs.calendar_url.clear();
+    app.tabs.calendar_error = None;
 }
 
 /// After ConnectorsTab.swift's webhook section.

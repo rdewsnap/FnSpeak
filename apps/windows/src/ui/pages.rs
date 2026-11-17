@@ -102,10 +102,11 @@ pub fn missing_models(app: &App) -> Vec<(Item, &'static str)> {
 /// until they're done or hidden.
 pub fn setup_checklist(app: &mut App, ui: &mut egui::Ui) {
     let pal = p();
-    let steps: [(&str, bool, Tab); 3] = [
+    let steps: [(&str, bool, Tab); 4] = [
         ("Allow the microphone", data::microphone_allowed(), Tab::Dictation),
         ("Download the speech model", Item::Parakeet.is_present() || Item::Whisper.is_present(), Tab::Home),
         ("Choose how cleanup works", app.settings.onboarded, Tab::Cleanup),
+        ("Connect your calendar", app.settings.calendars_in_use().next().is_some(), Tab::Integrations),
     ];
     let done = steps.iter().filter(|s| s.1).count();
     if app.settings.setup_checklist_hidden || done == steps.len() {
@@ -155,6 +156,70 @@ fn scroll_page(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// Home's "Up next", after HomeView.upNext: the meeting that's on or starts
+/// within the hour, with its join link; or, with no calendar, where to add one.
+fn up_next(app: &mut App, ui: &mut egui::Ui) {
+    let pal = p();
+    let now = chrono::Utc::now().timestamp();
+    let upcoming = app.status.as_ref().map(|s| s.calendar.upcoming.clone()).unwrap_or_default();
+    if let Some(meeting) = crate::calendar::next(&upcoming, now).cloned() {
+        kit::card(ui, 12.0, |ui| {
+            ui.horizontal(|ui| {
+                kit::glyph(ui, icon::CALENDAR, 14.0, pal.text_soft);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_max_width(ui.available_width() - 260.0);
+                    ui.add(egui::Label::new(RichText::new(&meeting.title).font(fonts::medium()).color(pal.text)).truncate());
+                    kit::note(ui, &if meeting.is_now(now) { "On now".to_string() } else { format!("Starts {}", meeting.when(now)) });
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match &meeting.join_url {
+                        Some(url) => {
+                            if kit::primary(ui, "Join and Record").clicked() {
+                                data::open_url(url);
+                                // As on the Mac: the event on now names it.
+                                crate::ipc::send_request(&crate::request::Request::StartMeeting { title: None });
+                            }
+                            let join = match meeting.service() {
+                                Some(service) => format!("Join on {service}"),
+                                None => "Join".into(),
+                            };
+                            if kit::button(ui, &join).clicked() {
+                                data::open_url(url);
+                            }
+                        }
+                        None => {
+                            if kit::button(ui, "Record").clicked() {
+                                crate::ipc::send_request(&crate::request::Request::StartMeeting { title: None });
+                            }
+                        }
+                    }
+                });
+            });
+        });
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(20));
+    } else if app.settings.calendars_in_use().next().is_none() && !app.settings.calendar_prompt_hidden {
+        kit::card(ui, 12.0, |ui| {
+            ui.horizontal(|ui| {
+                kit::glyph(ui, icon::CALENDAR, 14.0, pal.text_soft);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    kit::medium(ui, "See your next meeting here");
+                    kit::note(ui, "Connect Google, Outlook or iCloud to get reminders and join links.");
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if kit::icon_button(ui, icon::CLOSE, "Hide this. Calendars are under Connectors.").clicked() {
+                        app.settings.calendar_prompt_hidden = true;
+                    }
+                    if kit::button(ui, "Connect a Calendar").clicked() {
+                        app.go(Tab::Integrations);
+                    }
+                });
+            });
+        });
+    }
+}
+
 pub fn home(app: &mut App, ui: &mut egui::Ui) {
     let pal = p();
     let key = app.settings.hotkey().display_name();
@@ -193,24 +258,7 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
         }
         problems(app, ui, missing.is_empty());
 
-        // Up next: calendars aren't on Windows yet; say where they'd be, once.
-        if !app.settings.calendar_prompt_hidden {
-            kit::card(ui, 12.0, |ui| {
-                ui.horizontal(|ui| {
-                    kit::glyph(ui, icon::CALENDAR, 14.0, pal.text_soft);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        kit::medium(ui, "See your next meeting here");
-                        kit::note(ui, "Calendars aren't connected on Windows yet.");
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if kit::icon_button(ui, icon::CLOSE, "Hide this. Calendars are under Connectors.").clicked() {
-                            app.settings.calendar_prompt_hidden = true;
-                        }
-                    });
-                });
-            });
-        }
+        up_next(app, ui);
 
         // Stats
         let stats = app.data.stats(7);

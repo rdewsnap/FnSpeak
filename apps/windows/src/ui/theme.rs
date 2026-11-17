@@ -317,4 +317,5 @@ pub mod icon {
     pub const CHECKBOX_ON: &str = "\u{E73A}";
     pub const QUOTE: &str = "\u{E8BD}";
     pub const UNDO: &str = "\u{E7A7}";
+    pub const MORE: &str = "\u{E712}";
 }
