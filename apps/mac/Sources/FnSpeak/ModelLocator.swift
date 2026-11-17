@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import Foundation
 
 /// Finds model files and the llama-server binary. Models live in

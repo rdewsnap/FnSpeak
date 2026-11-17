@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Shared team glossary: names and jargon every member's app should spell
 //! the team's way. Any member can add terms; admins, or whoever added a
 //! term, can remove it.

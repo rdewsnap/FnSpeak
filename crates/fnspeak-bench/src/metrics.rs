@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Scoring. Every metric works on plain text so transcripts from other
 //! tools (other dictation apps, macOS dictation) can be scored the same way.
 

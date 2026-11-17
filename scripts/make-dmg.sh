@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Package FnSpeak.app into a drag-to-Applications disk image with hdiutil.
 #
 #   scripts/make-dmg.sh build/FnSpeak.app build/FnSpeak-0.1.0.dmg

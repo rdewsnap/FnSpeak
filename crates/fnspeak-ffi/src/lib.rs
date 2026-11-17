@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The surface the native shells talk to. Swift bindings are generated with
 //! `uniffi-bindgen` (see `scripts/build-mac.sh`). The Windows app is Rust and
 //! uses this crate directly as a library.

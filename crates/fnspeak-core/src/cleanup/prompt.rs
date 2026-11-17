@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 use super::CleanupRequest;
 use crate::vocab::HINT_SCORE;
 use std::fmt::Write;

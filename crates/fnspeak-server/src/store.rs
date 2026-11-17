@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Notes and meetings: storage, visibility, last-writer-wins sync and search.
 //!
 //! An item belongs to the user who pushed it. Its owner can share it with

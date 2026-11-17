@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! A TLS 1.2 server for exactly one cipher suite,
 //! TLS_PSK_WITH_AES_128_GCM_SHA256 (RFC 4279, RFC 5487 over RFC 5246),
 //! which is what the Mac's Network.framework listener is set to and so what

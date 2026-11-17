@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Downloads the models FnSpeak needs into the models folder, the Windows
 //! counterpart of ModelDownloader.swift. Nothing is fetched until the user
 //! asks. A download goes to `<name>.part` first and picks up where it left

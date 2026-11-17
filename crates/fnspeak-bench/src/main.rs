@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! fnspeak-bench: score dictation systems on the things FnSpeak claims
 //! to do better — your own vocabulary, filler removal, and self-correction
 //! repair — using clips you recorded yourself.

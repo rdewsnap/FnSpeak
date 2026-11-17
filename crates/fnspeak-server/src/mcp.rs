@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Model Context Protocol endpoint at `/mcp` (Streamable HTTP, stateless),
 //! so AI assistants can search and read a user's notes, meetings and
 //! summaries. Authenticated with the same API tokens as the REST API, and

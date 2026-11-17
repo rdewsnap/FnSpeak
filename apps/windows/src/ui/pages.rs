@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The main window's pages: Home, History, Vocabulary, Snippets and Style,
 //! after HomeView.swift, HistoryView.swift, VocabularyTab.swift,
 //! SnippetsTab.swift and StyleTab.swift, plus the setup checklist and the

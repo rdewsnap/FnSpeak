@@ -1,4 +1,7 @@
 // swift-tools-version:6.0
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import PackageDescription
 
 // Build with scripts/build-mac.sh: it compiles the Rust core, generates the

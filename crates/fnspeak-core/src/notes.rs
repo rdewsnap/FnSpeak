@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Quick notes and meeting transcripts, in SQLite next to the dictation
 //! history. Notes, meeting titles and summaries, and transcript segments are
 //! all indexed with FTS5 so one search box finds any of them.

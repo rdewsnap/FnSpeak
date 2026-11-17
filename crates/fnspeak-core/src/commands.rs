@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Spoken commands at the end of a dictation: "scratch that" drops the
 //! last sentence, "new line" and "new paragraph" add line breaks after the
 //! text, and "send it" / "send that" ask the app to press Return once the

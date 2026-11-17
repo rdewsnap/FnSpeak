@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Where notes and meetings leave FnSpeak, after Integrations.swift: the
 //! webhook for now (the Markdown export is in notes/store.rs and
 //! meetings/controller.rs). The rest of the app reports what happened here

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import AppKit
 
 /// The app has no Dock icon by default, but its main menu still supplies ⌘, and

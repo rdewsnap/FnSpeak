@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Reading an iCalendar feed (RFC 5545), the "secret address in iCal
 //! format" Google, Outlook and iCloud give out, into the events that happen
 //! in a window of time: repeats expanded, exceptions applied, times in UTC.

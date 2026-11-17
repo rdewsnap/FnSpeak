@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The meeting, docked to the side of the screen, after MeetingDock.swift:
 //! it slides out of the edge the pill lives on (the right, when the pill is
 //! at the top or bottom), runs the full height, and folds back into the edge

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Where things live, the Windows counterpart of ModelLocator.swift.
 //!
 //!   %APPDATA%\FnSpeak                settings and the databases (roams with the profile)

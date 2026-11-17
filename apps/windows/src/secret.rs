@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! API keys, encrypted with DPAPI for the signed-in Windows user, one file
 //! per account under the data folder's `Keys`. The Mac keeps them in the
 //! Keychain under the same account names (`anthropic`, `groq`, …).

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import SwiftUI
 
 /// "Private" or "Shared with <team>" for a note or meeting. Shows nothing

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The design kit's tokens, from DesignKit.swift and docs/design-kit.md:
 //! the Ink skin's colours in light and dark, the type roles, the spacing
 //! scale and the corner radii. Views ask for roles (`p().raised`), never

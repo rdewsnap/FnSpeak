@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Configuration, read from `FNSPEAK_*` environment variables.
 
 use anyhow::{bail, Context};

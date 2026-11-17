@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Personal vocabulary: the names and terms that generic dictation gets wrong.
 //!
 //! Terms come from sources (project folders, contacts, calendar, the user's

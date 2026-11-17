@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! fnspeak-diarize: score how well a meeting's far-side voices are told
 //! apart, from recordings where who spoke when is already known.
 //!

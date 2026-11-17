@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The calendar addresses themselves: kept encrypted with the API keys
 //! (each works like a password to its calendar), fetched off the tray's
 //! thread, and never written to the log.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The tray's side of the phone link, after PhoneLink.swift: the setting,
 //! the pairing key, and the listener and its announcement. Requests are
 //! handed to the tray on its own thread, which answers them with the engine.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! FnSpeak's optional backend: accounts and teams, note and meeting sync,
 //! a shared team glossary and team snippets, word pack choices that follow
 //! you between devices, hosted cleanup and dictation, and an MCP endpoint so AI

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! `fnspeak://` links open FnSpeak: the scheme is registered for the current
 //! user (HKCU\Software\Classes\fnspeak, no administrator needed) each time
 //! the tray starts, so it follows the exe if FnSpeak was moved or updated.

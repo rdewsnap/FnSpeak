@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Time zones for calendar times. Google and iCloud name zones the IANA way
 //! (`America/New_York`); Outlook and Exchange use Windows' names (`Eastern
 //! Standard Time`) and put a VTIMEZONE in the file. A TZID is resolved as an

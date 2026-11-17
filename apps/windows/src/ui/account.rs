@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The Account tab, after AccountTab.swift, SyncSettingsSection.swift and
 //! TeamsSection.swift, and the window's side of AccountController: signing
 //! in, the plan, sync, and teams with their members, invites and glossary.

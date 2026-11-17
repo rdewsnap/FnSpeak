@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Team snippets: trigger phrases that expand to saved text in every
 //! member's dictations. Any member can add one; admins, or whoever added
 //! it, can change or remove it. Snippet text is never logged.

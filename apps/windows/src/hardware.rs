@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What the graphics card can do, for the cleanup recommendation and for
 //! picking which llama.cpp build to download. The core sees memory on its
 //! own; the GPU comes from DXGI here, as HardwareInfo expects of the shell.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 use crate::store::Store;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The settings window's tabs, in the Mac's order with its labels, copy and
 //! defaults (apps/mac/Sources/FnSpeak/Settings). Rows for features Windows
 //! doesn't have yet stay in their place, dimmed, saying so.

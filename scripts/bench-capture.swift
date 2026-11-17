@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // bench-capture: run a dictation app over the bench clips and record what it typed.
 //
 // For each audio clip in a manifest it opens a small text window, holds the

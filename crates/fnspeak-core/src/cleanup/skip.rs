@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Most dictations come out of the speech model and the rule-based filter
 //! already clean: one or two well punctuated sentences with nothing to
 //! repair. The cleanup model hands those back unchanged, and takes as long

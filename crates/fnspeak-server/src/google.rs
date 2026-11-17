@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Sign in with Google, for servers that have a Google OAuth client.
 //!
 //! The app never sees a Google credential and the browser never sees an

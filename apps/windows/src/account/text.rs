@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The account's plain rules, after ServerClient.swift and
 //! AccountController.swift: server addresses as typed, tokens in pasted
 //! links, sign-in secrets, and what an error says. Tested on every platform.

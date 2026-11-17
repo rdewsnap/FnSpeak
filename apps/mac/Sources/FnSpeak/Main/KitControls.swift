@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import SwiftUI
 
 // FnSpeak's own controls, drawn from the design kit's roles. Nothing here

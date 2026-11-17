@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Test hooks that run without the tray or the window, so a build can be
 //! checked from a terminal. They use the same settings, models and code as
 //! the app.

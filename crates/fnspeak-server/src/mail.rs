@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Outgoing email: SMTP when configured, otherwise the message is logged so
 //! a local server works without a mail provider.
 

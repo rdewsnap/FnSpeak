@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The start and stop sounds, from Windows' own Media folder, played at
 //! the volume chosen in settings. The volume is applied to the samples, so
 //! nothing about Windows' own volume or FnSpeak's mixer level is touched.

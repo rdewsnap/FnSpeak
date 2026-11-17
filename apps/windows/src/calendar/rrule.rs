@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Repeating events (RFC 5545 3.3.10 and 3.8.5.3). Occurrences are worked
 //! out in the event's own wall-clock time, then each is placed in its zone,
 //! so a 9:00 standup stays at 9:00 across daylight saving.

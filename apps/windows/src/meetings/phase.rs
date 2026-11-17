@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Where a meeting is, as MeetingController.Phase has it, and the moves
 //! between phases. Kept apart from the tray so the rules are tested on
 //! every platform.

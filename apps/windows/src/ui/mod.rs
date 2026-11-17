@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The main window, the settings window and onboarding, after
 //! MainWindowController.swift, SettingsView.swift and Onboarding.swift.
 //!

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Puts text into whatever app has focus, the Windows counterpart of
 //! TextInserter.swift.
 //!

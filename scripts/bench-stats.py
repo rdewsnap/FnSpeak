@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 """How far to trust a fnspeak-bench table: error bars, and which gaps are real.
 
     scripts/bench-stats.py <details.jsonl> [--manifest <manifest.jsonl>] [--against <text>]

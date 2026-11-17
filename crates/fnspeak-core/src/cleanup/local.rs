@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Local cleanup through llama.cpp's `llama-server`, run as a child process
 //! bound to localhost (Metal on Mac, CUDA/Vulkan builds on Windows).
 //!

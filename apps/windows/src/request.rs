@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Requests that carry data to the running tray app: from the main window,
 //! and from a second launch of FnSpeak.exe (a `fnspeak://` link). The
 //! registered window messages in ipc.rs can only carry a number; these go as

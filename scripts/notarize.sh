@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Sign with a Developer ID and notarize a FnSpeak.app or a .dmg.
 #
 #   scripts/notarize.sh build/FnSpeak.app    # re-sign (hardened runtime), notarize, staple

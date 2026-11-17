@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Hosted cleanup. Only text is sent: the filtered transcript, relevant
 //! vocabulary and a little on-screen context. Audio never leaves the machine.
 

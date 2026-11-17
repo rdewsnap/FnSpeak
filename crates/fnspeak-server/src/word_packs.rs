@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Word pack choices: which word packs a user has turned on or off on each
 //! platform (`macos`, `ios`, `windows`), so every device shows and applies
 //! the same choices. A choice is one cell, (pack id, platform) → on or off,

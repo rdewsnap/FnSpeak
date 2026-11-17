@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 use super::{raise_quiet, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use sherpa_rs::sherpa_rs_sys as sys;
 use sherpa_rs::transducer::TransducerConfig;

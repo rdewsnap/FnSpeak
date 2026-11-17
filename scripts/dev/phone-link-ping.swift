@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 // Talks to FnSpeak's iPhone link the way the iPhone app does, so the Mac
 // side can be checked without a phone.
 //

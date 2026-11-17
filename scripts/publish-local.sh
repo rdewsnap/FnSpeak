@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Build, sign, notarize and package the version in Info.plist on this Mac,
 # the way the release workflow would if it had the signing secrets.
 #
@@ -25,7 +28,7 @@ for arg in "$@"; do
         --upload) UPLOAD=1 ;;
         --upload-only) UPLOAD=1; BUILD=0 ;;
         --no-notarize) NOTARIZE=0 ;;
-        -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done

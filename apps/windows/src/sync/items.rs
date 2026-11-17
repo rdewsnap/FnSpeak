@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Notes and meetings in step with the server, as SyncEngine.syncItems
 //! does on the Mac: pull what changed since the last cursor, then push what
 //! changed here. The newest `updated_at` wins; deletions travel as

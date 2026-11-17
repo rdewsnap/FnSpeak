@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The webhook, as Webhook.swift sends it: JSON posted to a URL of the
 //! user's choosing when notes and meetings change.
 //!

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The phone link's messages, read and written as the Mac's
 //! PhoneLinkListener.swift does. Plain Rust, so it's tested everywhere.
 

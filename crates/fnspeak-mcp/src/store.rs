@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Read-only access to FnSpeak's `notes.db` and `history.db`.
 //!
 //! Every call opens the databases fresh with `SQLITE_OPEN_READ_ONLY`, so the

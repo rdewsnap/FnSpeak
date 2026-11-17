@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Calendars on Windows. The Mac reads them through EventKit; Windows has
 //! nothing like it, so FnSpeak reads each calendar's private iCalendar
 //! address (Google's "secret address in iCal format", Outlook's published

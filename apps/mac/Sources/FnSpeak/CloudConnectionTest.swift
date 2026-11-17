@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import Foundation
 
 /// Sends one tiny request to the configured cloud endpoint to check the key,

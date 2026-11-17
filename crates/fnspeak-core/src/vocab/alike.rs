@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Words that sound the same and are both real: "wood" and "would", "mic"
 //! and "Mike". A recogniser picks between them by guesswork, so swapping
 //! one for the other is a fix to what was heard, not a change of words.

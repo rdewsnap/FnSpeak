@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The Notes page, after NotesWindow.swift, NotesListView.swift and
 //! NoteEditorView.swift: every note (pinned first, then recent) or search
 //! results down the left, the chosen note in an editor on the right with a

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Snippets: say a trigger phrase, get a saved block of text.
 //!
 //! Personal snippets are the user's own. Team snippets are pulled from a

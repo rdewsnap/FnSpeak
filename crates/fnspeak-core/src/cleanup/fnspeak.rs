@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! A FnSpeak server (FnSpeak Cloud or self-hosted) as the cleanup
 //! backend. Dictation cleanup goes through its OpenAI-style endpoint, but
 //! that endpoint only ever cleans up, whatever the system prompt says, so

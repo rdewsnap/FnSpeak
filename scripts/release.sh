@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Bump the version everywhere, commit "Release vX.Y.Z" and tag it. Nothing is pushed.
 #
 #   scripts/release.sh 0.2.0

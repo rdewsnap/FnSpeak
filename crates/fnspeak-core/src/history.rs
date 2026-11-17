@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Local dictation history. Raw and cleaned text stay on the machine, in
 //! SQLite, for the "swap to raw" shortcut and for reviewing past dictations.
 //! Audio is never stored.

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 """Write the licence notices for everything compiled into FnSpeak.app.
 
 MIT, Apache 2.0 and the BSD licences all ask that their text and copyright

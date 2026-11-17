@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The low-level keyboard hook that watches the dictation hotkey, the
 //! Windows counterpart of the event tap in HotkeyMonitor.swift.
 //!

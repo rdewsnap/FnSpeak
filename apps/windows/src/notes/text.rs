@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Turns what was typed or dictated into a note, as NoteText.swift does:
 //! `#tags` become tags, task lines are tidied into Markdown tasks, and the
 //! title is taken from the first line (or left to the cleanup model).

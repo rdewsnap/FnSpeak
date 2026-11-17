@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What a FnSpeak server sends and takes, as ServerClient.swift decodes
 //! them (crates/fnspeak-server is the source of truth). Field names are the
 //! server's snake_case. Plain Rust, tested on every platform.

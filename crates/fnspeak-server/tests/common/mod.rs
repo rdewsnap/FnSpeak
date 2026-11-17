@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

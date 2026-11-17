@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Owns the engine, the Windows counterpart of EngineController.swift.
 //! Loading models and dictating both block, so they run on a worker thread
 //! of their own; results come back through a callback that posts them to

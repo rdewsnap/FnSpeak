@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The tray's side of sync, after SyncEngine.swift: runs every minute,
 //! shortly after notes change, and when the account changes, only while
 //! signed in, and only syncs notes and meetings when that's switched on.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Mirrors notes into a folder as Markdown files with YAML front matter, so
 //! Obsidian and other Markdown tools can read them, as NoteExporter.swift
 //! does. Files are named `<title>-<id>.md`: the id keeps the name unique and

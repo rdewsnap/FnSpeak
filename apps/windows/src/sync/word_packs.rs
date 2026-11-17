@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Which word packs are on for each platform, after WordPackChoices.swift.
 //! The matrix (fnspeak-core's vocab/pack_choices.rs) is kept in
 //! `word-packs.json` in the data folder, shared by the window, which shows

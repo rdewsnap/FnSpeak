@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! REST endpoints for notes, meetings, sync and search.
 
 use axum::extract::{Path, Query, State};

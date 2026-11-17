@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Noticing a call, after MeetingDetector.swift. During a calendar event, a
 //! call app in use is enough, and the event is offered by name. With
 //! nothing on the calendar there's less to go on: a call app that is plainly

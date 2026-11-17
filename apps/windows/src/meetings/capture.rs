@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Both sides of a call for a meeting, as MeetingAudio.swift captures
 //! them: the microphone, and what the PC plays. Both go to the engine as
 //! 16 kHz mono and are kept flowing, silence included, because the core

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Writing notes and meetings that came from a sync server. Unlike the
 //! regular edit paths these keep the timestamps they're given, so a pulled
 //! item looks the same on every device, and a meeting arrives whole: its

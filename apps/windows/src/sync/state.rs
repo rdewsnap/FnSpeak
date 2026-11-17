@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What sync remembers between runs, after SyncState.swift: the server's
 //! cursor, and for every synced note and meeting its server id, the version
 //! last exchanged and who it's shared with. Only ids and hashes, never

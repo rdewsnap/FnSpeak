@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Per-stream clocks, after StreamClock in MeetingAudio.swift. The core
 //! times a meeting's segments by counting samples on each stream, so both
 //! have to be fed continuously from the start, silence included. Loopback

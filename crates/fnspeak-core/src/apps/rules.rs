@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The rule stage for app knowledge: spoken commands and symbols become
 //! what the app expects, by fixed rules, so it works with the cleanup model
 //! off and nothing can be made up.

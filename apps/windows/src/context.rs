@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What's on screen when a dictation starts, the Windows counterpart of
 //! ContextReader.swift and EditWatcher.swift.
 //!

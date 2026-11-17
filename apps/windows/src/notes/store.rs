@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! notes.db, opened straight from the core's notes store by whichever
 //! process needs it: the window to list and edit, the tray to save from the
 //! notes bar, the copy bar and links. SQLite lets both have it open. Every

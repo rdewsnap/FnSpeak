@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Talks to a FnSpeak server, as ServerClient.swift does: FnSpeak Cloud,
 //! or anyone's own copy of crates/fnspeak-server. The same endpoints, JSON
 //! and `Authorization: Bearer` header. Calls block; callers run them off

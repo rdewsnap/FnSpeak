@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The whole dictation path: audio → speech-to-text → spoken commands at
 //! the end → rule-based filter → the app's own commands and symbols →
 //! vocabulary fixes → cleanup model → guardrail → text to insert.

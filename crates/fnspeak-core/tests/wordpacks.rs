@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The shipped word packs in `wordpacks/packs`, checked for mistakes and run
 //! against the shared cases in `wordpacks/tests/cases.json` (the iPhone
 //! app's tests run the same cases).

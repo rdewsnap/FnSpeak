@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! MCP server that lets AI tools read the user's FnSpeak notes, meetings and
 //! dictation history. Local stdio only; the databases are opened read-only.
 

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Microphone capture through WASAPI (cpal), converted to the 16 kHz mono
 //! f32 the engine takes. The microphone is only open while recording, so
 //! Windows' microphone indicator means what it says.

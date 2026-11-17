@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! `fnspeak://` links, for scripts, launchers and other apps, read the way
 //! URLCommands.swift reads them on the Mac:
 //!

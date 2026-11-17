@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What detect.rs decides from: the windows on screen, and whether an app
 //! other than FnSpeak is capturing from a microphone. The Mac asks Core
 //! Audio whether the default input is running somewhere; here each active

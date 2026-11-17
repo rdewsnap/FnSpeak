@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The second cleanup layer: a language model that removes judgment-call
 //! fillers and repairs self-corrections across the whole dictation.
 //!

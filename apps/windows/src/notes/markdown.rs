@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! A light Markdown reader for the note preview, as MarkdownPreview in
 //! NoteEditorView.swift reads it: headings, tasks, lists, quotes and code
 //! blocks line by line, and bold, italic, code and links inside a line.

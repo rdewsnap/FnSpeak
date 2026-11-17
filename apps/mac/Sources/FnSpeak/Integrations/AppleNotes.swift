@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import AppKit
 
 /// Copies a note or meeting summary into Apple Notes with AppleScript. The

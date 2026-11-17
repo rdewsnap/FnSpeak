@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Words and numbers meetings are shown with, after the helpers at the end
 //! of MeetingController.swift and MeetingComponents.swift.
 

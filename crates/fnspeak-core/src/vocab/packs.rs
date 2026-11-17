@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Word packs: shared datasets of known terms, such as the apps people have
 //! on their phones. One JSON file per pack in `wordpacks/packs/`, read by
 //! this module on the desktop and by the iPhone app's own loader, so both

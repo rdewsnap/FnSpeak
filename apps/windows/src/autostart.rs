@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! "Open FnSpeak at login": a value under the user's own Run key. Nothing
 //! is written until the user turns it on, and turning it off deletes it.
 

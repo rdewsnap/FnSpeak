@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Lets the FnSpeak iPhone keyboard dictate through this PC: the phone
 //! records, sends the audio here, and gets back text from the same pipeline
 //! a dictation on the PC goes through. Off until the user turns it on. A

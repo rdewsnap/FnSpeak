@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The settings file, `settings.json` in the data folder. It holds the same
 //! preferences as the Mac app's UserDefaults, under the same names, so the
 //! two apps behave alike and the docs fit both.

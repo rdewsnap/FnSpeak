@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The notes bar, the Windows counterpart of NotesBar.swift: a small bar,
 //! always on top, for catching a thought without switching apps. Type or
 //! dictate into it; Enter saves, Shift+Enter adds a line, Esc closes, and

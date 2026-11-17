@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! How the tray app and the main window talk. They're two processes: the
 //! window writes settings.json and posts a registered message to the tray's
 //! hidden window; the tray writes status.json for the window to show.

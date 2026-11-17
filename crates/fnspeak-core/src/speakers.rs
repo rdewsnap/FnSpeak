@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Telling the voices on the far side of a call apart.
 //!
 //! Each utterance from the system-audio stream is turned into a voice

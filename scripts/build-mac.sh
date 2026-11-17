@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Build FnSpeak.app: Rust core → UniFFI Swift bindings → Swift app → bundle.
 #
 #   scripts/build-mac.sh                  # release build into build/FnSpeak.app
@@ -22,7 +25,7 @@ FEATURES="${FEATURES-mac}"
 SKIP_BUNDLE=0
 export PATH="$HOME/.cargo/bin:$PATH"
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

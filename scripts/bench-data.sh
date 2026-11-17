@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # More clips for fnspeak-bench than the 11 that ship in bench/, with no hand work.
 #
 #   scripts/bench-data.sh librispeech [N]   real voices: N clips (default 500) from LibriSpeech test-clean
@@ -204,5 +207,5 @@ case "${1:-}" in
   stats) shift; stats "$@" ;;
   capture) shift; capture "$@" ;;
   all) shift; librispeech "$@"; tts; run tts; run librispeech ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

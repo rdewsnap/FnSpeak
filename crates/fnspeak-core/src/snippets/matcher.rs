@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Finding snippet triggers in dictated text and swapping in their text.
 
 use super::Snippet;

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The Meetings page, after MeetingsListView.swift and
 //! MeetingDetailView.swift: past meetings by day (or search results) down
 //! the left, the chosen one on the right with its summary, action items,

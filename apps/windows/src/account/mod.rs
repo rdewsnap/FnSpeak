@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The optional FnSpeak account, after apps/mac/Sources/FnSpeak/Sync:
 //! signing in by emailed link or Google, teams, the team glossary and
 //! snippets. Signed out, none of this does anything and nothing is sent

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Hosted dictation: speech-to-text through an OpenAI-compatible
 //! transcription API, then the same cleanup as `/v1/cleanup`.
 //!

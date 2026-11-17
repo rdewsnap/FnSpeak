@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 """A stand-in for the FnSpeak iPhone app's side of the phone link, for testing
 a Mac or PC that has "Let my iPhone dictate" on. It speaks the protocol as
 apps/mac/Sources/FnSpeak/PhoneLink describes it: TLS 1.2 with a pre-shared

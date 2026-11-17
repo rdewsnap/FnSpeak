@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The tray app: the notification-area icon and its menu, and the dictation
 //! flow from AppDelegate.swift. Everything here runs on the main thread's
 //! Win32 message loop. The hook, the microphone, the engine, UI Automation

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Sending webhook events: fire and forget, each on a thread of its own so
 //! a slow endpoint and its retries never hold anything up.
 

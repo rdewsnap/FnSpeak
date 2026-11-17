@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The kit's controls, after KitControls.swift and Theme.swift: buttons in
 //! four kinds and two sizes, switches, segmented controls, pickers, text
 //! fields, tags, progress, keycaps, cards, and the form layout of headed

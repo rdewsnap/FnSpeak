@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 use fnspeak_server::{mail::Mailer, AppState, Config};
 use tracing_subscriber::EnvFilter;
 

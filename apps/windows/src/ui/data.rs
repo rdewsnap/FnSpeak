@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What the window reads and writes besides settings: history, vocabulary,
 //! snippets and notes straight from their databases (the same files the
 //! tray's engine uses; SQLite lets both have them open), file dialogs, and

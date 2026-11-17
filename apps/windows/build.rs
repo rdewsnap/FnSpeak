@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Embeds the icon, version info and an application manifest in FnSpeak.exe.
 //! Only when building for Windows; elsewhere the crate is a stub.
 

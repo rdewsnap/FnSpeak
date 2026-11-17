@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Signing in and out, after AccountController.swift. The session token is
 //! kept with the API keys, encrypted for the Windows user with DPAPI
 //! (secret.rs), under the same name as the Mac's Keychain item: `fnspeak`,

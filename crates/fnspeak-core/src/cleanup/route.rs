@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Route by difficulty. Most dictations have no self-corrections at all, only
 //! fillers and punctuation, so they can go to a cheaper, faster model. Only
 //! dictations with correction cues or repeated sentences need the heavy one.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Turns whatever the microphone gives (44.1 or 48 kHz, stereo, often more)
 //! into the 16 kHz mono the speech engines take. Streaming, so it works on
 //! the audio callback's small buffers.

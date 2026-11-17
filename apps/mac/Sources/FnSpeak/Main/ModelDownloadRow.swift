@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import SwiftUI
 
 /// One model that can be downloaded: what it is, how big, and a button that

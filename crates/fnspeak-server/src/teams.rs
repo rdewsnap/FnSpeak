@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Teams, roles and email invites.
 //!
 //! Owners manage everything, admins invite and remove members, members

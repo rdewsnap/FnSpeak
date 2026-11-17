@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import Foundation
 
 /// Asks GitHub what the newest release is. Only ever runs when the user

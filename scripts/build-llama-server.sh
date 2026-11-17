@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Build a self-contained llama-server (static, Metal shaders embedded) for
 # local cleanup, and put it at build/llama-server.
 #

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The app-knowledge table: what was said, where, and what should be typed.
 //!
 //! The rows live in `cases/app_rules.json`, not here. The iPhone app's tests

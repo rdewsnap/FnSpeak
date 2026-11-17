@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The log file, %LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log. The app's lines
 //! and the core's go to the same place. It records what FnSpeak did and how
 //! long it took, never what was said: dictated text is only ever logged at

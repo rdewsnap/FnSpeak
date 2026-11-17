@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Download the default models into ~/Library/Application Support/FnSpeak/Models.
 #
 #   scripts/fetch-models.sh            # Whisper + Parakeet + speaker + cleanup model

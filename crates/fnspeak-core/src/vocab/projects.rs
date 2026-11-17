@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Pull vocabulary out of a projects folder: project names, package names,
 //! and README titles. Contacts and calendar are platform APIs, so the app
 //! shells index those and hand the names to the core.

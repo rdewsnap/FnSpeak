@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Fixed-window rate limiting for the unauthenticated auth endpoints.
 //! In memory, so limits are per instance.
 

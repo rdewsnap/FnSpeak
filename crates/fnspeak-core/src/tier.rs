@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! First-run hardware check: decides whether cleanup defaults to a local
 //! model or to the cloud. Weak machines get cloud by default (shown, never
 //! silent, during onboarding) and can always switch to local or filter-only.

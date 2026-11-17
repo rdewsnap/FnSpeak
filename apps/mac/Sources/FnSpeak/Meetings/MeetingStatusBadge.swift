@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import AppKit
 
 /// The menu bar icon with a red dot, while a meeting is recording.

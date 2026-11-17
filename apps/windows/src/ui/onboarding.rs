@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! First run, after Onboarding.swift: the microphone, the cleanup mode
 //! picked from the hardware check, the model downloads, a try-it box, then
 //! the hotkey.

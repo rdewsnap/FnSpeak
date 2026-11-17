@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 import SwiftUI
 
 /// How the cleanup model should write in each kind of app, and the apps

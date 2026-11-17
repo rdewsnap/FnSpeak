@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Feeds as Google Calendar and Outlook.com publish them (trimmed, with the
 //! shapes kept: Google's VTIMEZONE and Meet block, Outlook's Windows zone
 //! names, Teams link in angle brackets and CDO busy status).

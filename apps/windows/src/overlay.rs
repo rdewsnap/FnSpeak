@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The pill and the copy bar, the Windows counterparts of Overlay.swift and
 //! CopyBar.swift: black, rounded, always on top, and never taking focus.
 //!

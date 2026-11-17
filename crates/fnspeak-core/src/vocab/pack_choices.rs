@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Which word packs are on for each platform, shared between a user's
 //! devices through their FnSpeak account.
 //!

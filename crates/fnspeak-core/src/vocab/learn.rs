@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Learning from the user's own fixes. After a dictation is inserted, the
 //! shell reads the field back and hands over both versions; words the user
 //! respelled ("Kenju" → "Corvane") become corrections.

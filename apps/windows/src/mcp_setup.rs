@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! How to point an MCP client at the bundled fnspeak-mcp, after MCPSetup in
 //! MCPTab.swift: the same apps, with where each keeps its servers on
 //! Windows. The server is the same for all of them; only where its command

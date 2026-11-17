@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 use super::{Cell, DbError, DbResult, Row, Value};
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;

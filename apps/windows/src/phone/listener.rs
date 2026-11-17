@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The network half of the phone link, after PhoneLinkListener.swift: a TCP
 //! listener whose connections each carry one TLS-PSK request. It knows
 //! nothing about the engine; `handle` answers each request.

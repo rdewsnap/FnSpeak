@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What the PC plays, for the other side of a call: the Windows counterpart
 //! of MeetingAudio's ScreenCaptureKit stream. WASAPI's process loopback
 //! (Windows 10 2004 and later) records everything playing except FnSpeak

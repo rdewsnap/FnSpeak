@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Advertising the link over DNS-SD, so a phone on the same network finds
 //! this PC by name, as NWListener.Service does on the Mac. Windows 10 and
 //! later have an mDNS responder of their own; this asks it to announce the

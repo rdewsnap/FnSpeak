@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Turn bench/tts.jsonl into 16 kHz WAV clips with macOS `say`, and write
 # bench/manifest.tts.jsonl pointing at them. Nothing is played aloud.
 #

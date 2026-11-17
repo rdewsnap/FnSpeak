@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Sign-in by magic link, and the API tokens the app and MCP clients use.
 //!
 //! Signing in creates the account on first use, along with a personal team.

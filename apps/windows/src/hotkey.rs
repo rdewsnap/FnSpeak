@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! The dictation hotkey, as a state machine fed one key event at a time.
 //! It runs inside the low-level keyboard hook, so it decides there and then
 //! whether Windows should pass each key on, and says what the app should do.

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! Runs meetings from the tray, the Windows counterpart of
 //! MeetingController.swift: starts and stops recording, owns the meeting's
 //! audio, and reports where things are in status.json for the dock and the

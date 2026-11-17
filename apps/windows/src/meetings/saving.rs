@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 //! What's kept and where: old transcripts removed after the retention
 //! setting, as MeetingController.purgeOld does, and finished meetings saved
 //! as Markdown with front matter, as NoteExporter does on the Mac.

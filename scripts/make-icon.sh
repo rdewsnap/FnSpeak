@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Ryan Dewsnap
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
 # Render apps/mac/Support/Icon/fnspeak-icon.svg into AppIcon.icns, keeping
 # the background transparent. The 16 and 32 px slots come from
 # fnspeak-icon-small.svg, which drops the quotes for a plain, larger fn.
