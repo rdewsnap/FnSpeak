@@ -9,7 +9,7 @@ use fnspeak_core::history::History;
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
 use fnspeak_core::notes::{self, NotesStore};
 use fnspeak_core::snippets::{self, SnippetError, SnippetSource, SnippetStore};
-use fnspeak_core::stt::SttEngine;
+use fnspeak_core::stt::{FixedTranscript, SttEngine};
 use fnspeak_core::summary;
 use fnspeak_core::tier::HardwareInfo;
 use fnspeak_core::vocab::{self, VocabIndex, WordPacks};
@@ -476,6 +476,58 @@ impl FnSpeakEngine {
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(mode, config.local.as_ref())),
         }))
+    }
+
+    /// An engine for a shell that brings its own speech-to-text, like the
+    /// iPhone app: everything after the transcript (rules, vocabulary, app
+    /// knowledge, cleanup, snippets, fitting to the cursor) with no speech
+    /// model loaded. Starts with the cleanup model off; `configure_cleanup`
+    /// turns one on. Audio calls on it return an empty transcript.
+    #[uniffi::constructor]
+    pub fn text_only(data_dir: String) -> Result<Arc<Self>, FnSpeakError> {
+        let dir = PathBuf::from(&data_dir);
+        std::fs::create_dir_all(&dir).map_err(storage_err)?;
+        let vocab = VocabIndex::open(dir.join("vocabulary.db")).map_err(storage_err)?;
+        let notes = NotesStore::open(dir.join("notes.db")).map_err(storage_err)?;
+        let mut pipeline = Pipeline::new(Box::new(FixedTranscript(String::new())), vocab, CleanupMode::FilterOnly);
+        pipeline.snippets = match SnippetStore::open(dir.join("snippets.db")) {
+            Ok(store) => Some(store),
+            Err(e) => {
+                eprintln!("fnspeak: snippets are off, the store wouldn't open: {e}");
+                None
+            }
+        };
+        pipeline.apps = load_app_knowledge(&dir);
+        Ok(Arc::new(FnSpeakEngine {
+            pipeline: Arc::new(Mutex::new(pipeline)),
+            notes: Arc::new(Mutex::new(notes)),
+            meeting: Mutex::new(None),
+            speaker_model: None,
+            data_dir: dir,
+            dictation: Mutex::new(None),
+            listener: Arc::new(RwLock::new(None)),
+            summary_model: Mutex::new(summary_model(CleanupMode::FilterOnly, None)),
+        }))
+    }
+
+    /// Everything after speech-to-text, for a transcript that came from
+    /// somewhere else. Uses the cleanup model if one is configured. Nothing
+    /// is written to history; the caller keeps its own.
+    pub fn clean_text(&self, raw: String, context: Context) -> Result<Dictation, FnSpeakError> {
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        p.clean(&raw, &context.into()).map(Dictation::from).map_err(dictation_err)
+    }
+
+    /// `clean_text` with the cleanup model left out, whatever is configured:
+    /// the rule stages only. For text shown while the speaker is still
+    /// talking, where a model call per update would be too slow.
+    pub fn rule_text(&self, raw: String, context: Context) -> Result<Dictation, FnSpeakError> {
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mode = p.mode;
+        p.mode = CleanupMode::FilterOnly;
+        let result = p.clean(&raw, &context.into());
+        p.mode = mode;
+        result.map(Dictation::from).map_err(dictation_err)
     }
 
     /// Transcribe and clean a clip of 16 kHz mono f32 samples.
