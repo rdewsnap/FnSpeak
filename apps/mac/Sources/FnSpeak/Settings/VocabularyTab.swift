@@ -68,12 +68,7 @@ struct VocabularyTab: View {
 
             // MARK: Word packs
             // Shared lists of known names. Your own terms always win over them.
-            ForEach(engine.wordPacks, id: \.id) { pack in
-                Toggle(isOn: Binding(get: { pack.enabled }, set: { engine.setWordPack(pack.id, enabled: $0) })) {
-                    Text("Fix names from the \(pack.title) list") + Text("  \(pack.entries) names").foregroundColor(.secondary)
-                }
-                .help(pack.summary)
-            }
+            WordPackChoices(engine: engine)
 
             // MARK: Learned vocabulary
             // Learned terms list above with their own badge.
@@ -145,6 +140,139 @@ struct VocabularyTab: View {
     private func show(_ message: String, error: Bool) {
         notice = message
         noticeIsError = error
+    }
+}
+
+// MARK: - Word packs
+
+/// The word packs, laid out and worded as in the Windows app. Signed in: a
+/// checkbox per pack and platform, this Mac's column marked, a dash where a
+/// pack isn't for that platform. Signed out only this Mac's column counts,
+/// so it's a switch per pack.
+private struct WordPackChoices: View {
+    @ObservedObject var engine: EngineController
+    @ObservedObject private var account = AccountController.shared
+
+    private struct Platform {
+        let key: String
+        /// The column's heading.
+        let name: String
+        /// Where a pack is used, for the tooltips.
+        let place: String
+    }
+
+    /// In the core's `PLATFORMS` order.
+    private static let platforms = [
+        Platform(key: "macos", name: "Mac", place: "your Mac"),
+        Platform(key: "ios", name: "iPhone", place: "your iPhone"),
+        Platform(key: "windows", name: "Windows", place: "Windows"),
+    ]
+    private static let columnWidth: CGFloat = 64
+
+    var body: some View {
+        if account.isSignedIn {
+            matrix
+        } else {
+            ownColumn
+        }
+    }
+
+    private var ownColumn: some View {
+        let own = engine.ownPlatform
+        let mine = engine.wordPackRows.filter { !Self.cell($0, own).notApplicable }
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(mine, id: \.id) { row in
+                Toggle(isOn: Binding(get: { Self.cell(row, own).isOn }, set: { engine.setWordPack(row.id, platform: own, enabled: $0) })) {
+                    label(row)
+                }
+                .help(row.summary)
+            }
+            if !mine.isEmpty {
+                Text("Sign in to choose which packs your Mac, iPhone and PC each use.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var matrix: some View {
+        if !engine.wordPackRows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Word packs").foregroundStyle(.secondary)
+                        ForEach(Self.platforms, id: \.key) { platform in
+                            VStack(spacing: 0) {
+                                Text(platform.name).font(.callout).foregroundStyle(.secondary)
+                                if platform.key == engine.ownPlatform {
+                                    Text("This Mac").font(.caption.weight(.medium)).foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .frame(width: Self.columnWidth)
+                        }
+                    }
+                    ForEach(engine.wordPackRows, id: \.id) { row in
+                        GridRow {
+                            label(row).help(row.summary)
+                            ForEach(Self.platforms, id: \.key) { platform in
+                                cell(row, platform).frame(width: Self.columnWidth)
+                            }
+                        }
+                    }
+                }
+                Text("Each column is for every device of that kind signed in to your account.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func label(_ row: WordPackRow) -> Text {
+        Text("Fix names from the \(row.title) list") + Text("  \(row.entries) names").foregroundColor(.secondary)
+    }
+
+    @ViewBuilder
+    private func cell(_ row: WordPackRow, _ platform: Platform) -> some View {
+        let cell = Self.cell(row, platform.key)
+        if cell.notApplicable {
+            Text("–").foregroundStyle(.tertiary)
+                .help("The \(row.title) list isn't for \(platform.name).")
+        } else {
+            Toggle("", isOn: Binding(get: { cell.isOn }, set: { engine.setWordPack(row.id, platform: platform.key, enabled: $0) }))
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help(tip(row, platform, cell))
+        }
+    }
+
+    private func tip(_ row: WordPackRow, _ platform: Platform, _ cell: WordPackCell) -> String {
+        let place = platform.key == engine.ownPlatform ? "this Mac" : platform.place
+        var text = "Fix names from the \(row.title) list on \(place)"
+        if case .`default`(let enabled) = cell {
+            text += enabled ? " (on unless you turn it off)" : " (off unless you turn it on)"
+        }
+        return text
+    }
+
+    private static func cell(_ row: WordPackRow, _ platform: String) -> WordPackCell {
+        switch platform {
+        case "macos": return row.macos
+        case "ios": return row.ios
+        default: return row.windows
+        }
+    }
+}
+
+private extension WordPackCell {
+    var notApplicable: Bool {
+        if case .notApplicable = self { return true }
+        return false
+    }
+
+    var isOn: Bool {
+        switch self {
+        case .notApplicable: return false
+        case .`default`(let enabled), .chosen(let enabled): return enabled
+        }
     }
 }
 

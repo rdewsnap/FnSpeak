@@ -73,6 +73,11 @@ final class SyncEngine: ObservableObject {
                 AccountController.shared.refresh()
             }
             .store(in: &subscriptions)
+        // A word pack turned on or off here goes to the other devices now.
+        NotificationCenter.default.publisher(for: .wordPacksChanged)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.requestSync() }
+            .store(in: &subscriptions)
         NotificationCenter.default.publisher(for: .accountChanged)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -188,6 +193,15 @@ final class SyncEngine: ObservableObject {
                 appliedSnippets = []
                 snippetsRevision += 1
             }
+            do {
+                try await syncWordPacks(client, engine)
+            } catch ServerError.signedOut {
+                throw ServerError.signedOut
+            } catch {
+                // Like the team snippets: everything else still syncs.
+                snippetError = snippetError ?? error.localizedDescription
+                Log.error("Sync: word packs: \(error.localizedDescription)")
+            }
             if prefs.syncEnabled {
                 if (meetings?.phase ?? .idle) == .idle {
                     try await syncItems(client, core)
@@ -240,6 +254,34 @@ final class SyncEngine: ObservableObject {
         appliedSnippets = remote
         snippetsRevision += 1
         Log.info("Sync: \(remote.count) team snippets")
+    }
+
+    /// Which word packs are on for each platform: take the server's newer
+    /// choices, give it ours, and load the packs again if this Mac's column
+    /// changed. A server from before word pack choices has no such page;
+    /// that's not an error, there's just nothing to sync.
+    private func syncWordPacks(_ client: ServerClient, _ engine: EngineController) async throws {
+        let matrix = engine.wordPackMatrix
+        let account = "\(prefs.serverURL)|\(prefs.accountUserId ?? "")"
+        let before = matrix.overrides()
+        let remote: String
+        do {
+            remote = try await client.wordPackChoices()
+        } catch ServerError.rejected(let status, _) where status == 404 {
+            Log.debug("Sync: this server doesn't keep word pack choices")
+            return
+        }
+        if let push = try await onWorker({ try matrix.mergeRemote(account: account, json: remote) }) {
+            let now = try await client.pushWordPackChoices(json: push)
+            _ = try await onWorker { try matrix.mergeRemote(account: account, json: now) }
+            Log.info("Sync: sent word pack choices")
+        }
+        if matrix.overrides() != before {
+            Log.info("Sync: this Mac's word packs changed")
+            engine.reloadWordPacks()
+        } else {
+            engine.refreshWordPackRows()
+        }
     }
 
     private struct Local {

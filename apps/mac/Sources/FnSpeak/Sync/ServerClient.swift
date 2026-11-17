@@ -165,6 +165,22 @@ struct ServerClient {
         try await sendEmpty("DELETE", "teams/\(teamId)/snippets/\(id)")
     }
 
+    // MARK: - Word packs
+
+    /// Which word packs are on or off for each platform, as chosen on any
+    /// device. The server's JSON as it is: the core's `WordPackMatrix` reads it.
+    func wordPackChoices() async throws -> String {
+        let data = try await perform("GET", "word-pack-choices", query: [:], body: nil, authorized: true)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Send choices the server doesn't have yet (a JSON body from the core).
+    /// Answers with all of them as they now are, as JSON.
+    func pushWordPackChoices(json: String) async throws -> String {
+        let data = try await perform("POST", "word-pack-choices", query: [:], body: nil, rawBody: Data(json.utf8), authorized: true)
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: - Sync
 
     func pull(since cursor: Int64, limit: Int = 200) async throws -> Changes {
@@ -236,10 +252,14 @@ struct ServerClient {
         _ = try await perform(method, path, query: [:], body: nil, authorized: true)
     }
 
+    /// `rawBody` is JSON that's already written, sent instead of `body`.
     private func perform(_ method: String, _ path: String, query: [String: String],
-                         body: (any Encodable)?, authorized: Bool) async throws -> Data {
+                         body: (any Encodable)?, rawBody: Data? = nil, authorized: Bool) async throws -> Data {
         var request = try request(method, path, query: query, authorized: authorized)
-        if let body {
+        if let rawBody {
+            request.httpBody = rawBody
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        } else if let body {
             request.httpBody = try Self.encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }

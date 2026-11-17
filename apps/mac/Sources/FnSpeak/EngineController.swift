@@ -14,8 +14,10 @@ final class EngineController: ObservableObject {
     @Published private(set) var cleanupWarning: String?
     /// Goes up whenever the dictation history changes, so lists can reload.
     @Published private(set) var historyRevision = 0
-    /// The bundled word packs and whether each is on.
+    /// The bundled word packs for this Mac and whether each is on.
     @Published private(set) var wordPacks: [WordPackInfo] = []
+    /// Every bundled pack with its cell for each platform, for the Vocabulary tab.
+    @Published private(set) var wordPackRows: [WordPackRow] = []
 
     private var engine: FnSpeakEngine?
     private let queue = DispatchQueue(label: "com.fnspeak.engine", qos: .userInitiated)
@@ -38,10 +40,12 @@ final class EngineController: ObservableObject {
                 let engine = try FnSpeakEngine(config: config)
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
                 Log.info("Engine ready (\(self.prefs.speechEngine), \(self.prefs.mode))")
-                let packs = Self.loadWordPacks(into: engine)
+                let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
+                let rows = Self.wordPackRows(self.wordPackMatrix)
                 DispatchQueue.main.async {
                     self.engine = engine
                     self.wordPacks = packs
+                    self.wordPackRows = rows
                     self.status = .ready
                 }
             } catch {
@@ -49,10 +53,12 @@ final class EngineController: ObservableObject {
                 // start, keep dictating with the rule-based filter.
                 if config.mode != .filterOnly && config.mode != .raw,
                    let engine = try? FnSpeakEngine(config: Self.withMode(config, .filterOnly)) {
-                    let packs = Self.loadWordPacks(into: engine)
+                    let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
+                    let rows = Self.wordPackRows(self.wordPackMatrix)
                     DispatchQueue.main.async {
                         self.engine = engine
                         self.wordPacks = packs
+                        self.wordPackRows = rows
                         self.status = .ready
                         self.cleanupWarning = Self.cleanupWarning(for: error)
                     }
@@ -203,28 +209,67 @@ final class EngineController: ObservableObject {
 
     // MARK: - Word packs
 
-    /// Pack id → on, for packs the user switched away from the pack's default.
+    /// Pack id → on, as chosen on this Mac before choices were kept per
+    /// platform. Read once, to bring them into the matrix; no longer written.
     private static let wordPackChoicesKey = "wordPackChoices"
 
-    /// Runs on `queue` while the engine loads.
-    private static func loadWordPacks(into engine: FnSpeakEngine) -> [WordPackInfo] {
+    /// Which packs are on for each platform: a pack and platform per cell,
+    /// synced through the account (SyncEngine). This Mac applies its own
+    /// column. The same file and rules as the Windows app's.
+    let wordPackMatrix = WordPackMatrix(path: ModelLocator.supportDirectory.appendingPathComponent("word-packs.json").path)
+    /// This Mac's column in the matrix: `macos`.
+    let ownPlatform = wordPackPlatform()
+
+    /// Runs on `queue` while the engine loads, and when this Mac's column changes.
+    private static func loadWordPacks(into engine: FnSpeakEngine, matrix: WordPackMatrix) -> [WordPackInfo] {
         guard let dir = ModelLocator.wordPacksDirectory else {
             Log.error("No word packs found in the app bundle")
             return []
         }
-        let choices = UserDefaults.standard.dictionary(forKey: wordPackChoicesKey) as? [String: Bool] ?? [:]
-        return logged("loading word packs") { try engine.loadWordPacks(dir: dir.path, overrides: choices) } ?? []
+        let old = UserDefaults.standard.dictionary(forKey: wordPackChoicesKey) as? [String: Bool] ?? [:]
+        _ = logged("bringing over word pack choices") { try matrix.migrate(old: old) }
+        return logged("loading word packs") { try engine.loadWordPacks(dir: dir.path, overrides: matrix.overrides()) } ?? []
     }
 
-    func setWordPack(_ id: String, enabled: Bool) {
-        guard let engine else { return }
-        var choices = UserDefaults.standard.dictionary(forKey: Self.wordPackChoicesKey) as? [String: Bool] ?? [:]
-        choices[id] = enabled
-        UserDefaults.standard.set(choices, forKey: Self.wordPackChoicesKey)
+    /// Every bundled pack, whichever platforms it's for, with its cells.
+    private static func wordPackRows(_ matrix: WordPackMatrix) -> [WordPackRow] {
+        guard let dir = ModelLocator.wordPacksDirectory else { return [] }
+        return logged("reading word pack choices") { try matrix.rows(dir: dir.path) } ?? []
+    }
+
+    /// Turn a pack on or off for a platform: this Mac's or another's.
+    func setWordPack(_ id: String, platform: String, enabled: Bool) {
+        let matrix = wordPackMatrix
+        _ = Self.logged("saving a word pack choice") { try matrix.set(packId: id, platform: platform, enabled: enabled) }
+        if platform == ownPlatform {
+            reloadWordPacks()
+        } else {
+            refreshWordPackRows()
+        }
+        NotificationCenter.default.post(name: .wordPacksChanged, object: nil)
+    }
+
+    /// Apply this Mac's column again, after a change here or from another device.
+    func reloadWordPacks() {
+        guard let engine else { return refreshWordPackRows() }
+        let matrix = wordPackMatrix
         queue.async {
-            _ = engine.setWordPackEnabled(id: id, enabled: enabled)
-            let packs = engine.wordPacks()
-            DispatchQueue.main.async { self.wordPacks = packs }
+            let packs = Self.loadWordPacks(into: engine, matrix: matrix)
+            let rows = Self.wordPackRows(matrix)
+            DispatchQueue.main.async {
+                self.wordPacks = packs
+                self.wordPackRows = rows
+            }
+        }
+    }
+
+    /// Read the matrix again for the Vocabulary tab, after sync changed
+    /// another platform's column.
+    func refreshWordPackRows() {
+        let matrix = wordPackMatrix
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rows = Self.wordPackRows(matrix)
+            DispatchQueue.main.async { self.wordPackRows = rows }
         }
     }
 
@@ -443,4 +488,9 @@ extension Dictation {
         if let cleaner { return cleaner }
         return skippedCleanup ? "nothing to clean up" : "no model"
     }
+}
+
+extension Notification.Name {
+    /// Posted when a word pack is turned on or off here, so sync sends it to the other devices.
+    static let wordPacksChanged = Notification.Name("com.fnspeak.wordPacksChanged")
 }
