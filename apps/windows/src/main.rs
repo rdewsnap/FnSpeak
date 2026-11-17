@@ -28,6 +28,9 @@ mod hotkey;
 mod links;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod meetings;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod notes;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

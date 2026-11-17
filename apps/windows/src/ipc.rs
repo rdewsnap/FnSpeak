@@ -94,6 +94,39 @@ pub struct Status {
     pub hook_installed: bool,
     /// Why the notes shortcut couldn't be registered, if it couldn't.
     pub notes_hotkey_problem: Option<String>,
+    pub meeting: MeetingState,
+}
+
+/// Where meetings are, for the dock and the Meetings page, which are
+/// processes of their own. The tray records; they show and edit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MeetingState {
+    /// `idle`, `setup`, `starting`, `recording` or `processing`.
+    pub phase: String,
+    /// The meeting being recorded or finished.
+    pub id: Option<i64>,
+    /// Its title, or the one the dock suggests while asking.
+    pub title: String,
+    /// When recording started, Unix seconds.
+    pub started_at: Option<i64>,
+    /// The meeting the dock shows once recording is over.
+    pub finished_id: Option<i64>,
+    pub error: Option<String>,
+    /// Why the other side of the call isn't being recorded, when it isn't.
+    pub system_audio_note: Option<String>,
+    /// System audio will be recorded (the setup screen says so).
+    pub system_audio: bool,
+    /// The dock should be out of the edge rather than folded into it.
+    pub dock_out: bool,
+    /// The tab the tray last picked for the dock, and a count that goes up
+    /// each time it picks one, so the dock can tell a new pick from an old.
+    pub dock_tab: String,
+    pub dock_tab_seq: u64,
+    /// Meetings whose summary is being written again.
+    pub summarizing: Vec<i64>,
+    /// The last summary that couldn't be written: the meeting and why.
+    pub summary_problem: Option<(i64, String)>,
 }
 
 fn status_file() -> std::path::PathBuf {

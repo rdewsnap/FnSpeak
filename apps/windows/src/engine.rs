@@ -174,6 +174,19 @@ pub enum Job {
     /// Have the cleanup model title note `id`, unless it's no longer
     /// titled `current` (someone renamed it meanwhile). Waits for a load.
     Retitle { id: i64, current: String, export_folder: String },
+    /// Start recording a meeting. The engine comes back with it, so the
+    /// capture threads can feed it audio directly.
+    StartMeeting { title: String },
+    /// Stop meeting `id`: transcribe what's left and write the summary, on
+    /// a thread of its own. Dictation carries on meanwhile.
+    FinishMeeting { id: i64 },
+    /// Meeting `id` never got going (the microphone wouldn't open): stop
+    /// it and delete it.
+    AbandonMeeting { id: i64 },
+    /// Write a finished meeting's summary again.
+    Summarize(i64),
+    /// Sent by the finishing thread: a reload held back meanwhile can run.
+    MeetingEnded,
     Shutdown,
     Loaded(Result<(Arc<FnSpeakEngine>, Option<String>), String>),
 }
@@ -183,8 +196,23 @@ pub enum Event {
     Status(Status),
     Dictated { id: u64, result: Result<Dictation, String> },
     Learned(Vec<(String, String)>),
+    MeetingStarted(Result<Started, String>),
+    /// Meeting `id`'s summary is written, or it failed (the transcript is
+    /// still saved when the meeting is still there: `kept`).
+    MeetingFinished { id: i64, result: Result<(), String>, kept: bool },
+    Summarized { id: i64, result: Result<(), String> },
     ShutDown,
 }
+
+/// A meeting the engine started, and the engine, so the capture threads can
+/// feed it audio directly.
+pub struct Started {
+    pub id: i64,
+    pub title: String,
+    pub engine: Arc<FnSpeakEngine>,
+}
+
+type Report = Arc<dyn Fn(Event) + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Worker {
@@ -192,9 +220,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(report: impl Fn(Event) + Send + 'static) -> Worker {
+    pub fn spawn(report: impl Fn(Event) + Send + Sync + 'static) -> Worker {
         let (tx, rx) = channel();
         let loader_tx = tx.clone();
+        let report: Report = Arc::new(report);
         std::thread::Builder::new().name("engine".into()).spawn(move || run(rx, loader_tx, report)).expect("engine thread");
         Worker { tx }
     }
@@ -204,11 +233,14 @@ impl Worker {
     }
 }
 
-fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
+fn run(rx: Receiver<Job>, me: Sender<Job>, report: Report) {
     let mut engine: Option<Arc<FnSpeakEngine>> = None;
     let mut session = false;
     let mut started_context: Option<Context> = None;
     let mut loading = false;
+    // A meeting is being recorded or finished on this engine. Reloading
+    // would drop it mid-sentence, so a reload waits for it.
+    let mut meeting = false;
     // A reload asked for while one is running starts when it ends.
     let mut queued_load: Option<Box<Settings>> = None;
     // Likewise a cleanup change made while loading: the load is running
@@ -237,7 +269,7 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
             Job::Load(settings) => {
                 // A load reads every setting, so it covers any queued change.
                 queued_reconfigure = None;
-                if loading {
+                if loading || meeting {
                     queued_load = Some(settings);
                 } else {
                     loading = true;
@@ -361,6 +393,57 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 None if loading => queued_retitles.push((id, current, export_folder)),
                 None => log::info!("Kept note {id}'s first-line title: the engine isn't loaded"),
             },
+            Job::StartMeeting { title } => {
+                let result = match &engine {
+                    None if loading => Err("Still loading the speech model".to_string()),
+                    None => Err("The speech model isn't loaded".to_string()),
+                    Some(e) => e.start_meeting(title, None, Vec::new()).map(|m| Started { id: m.id, title: m.title, engine: e.clone() }).map_err(|err| err.to_string()),
+                };
+                meeting = result.is_ok();
+                report(Event::MeetingStarted(result));
+            }
+            Job::FinishMeeting { id } => match &engine {
+                Some(e) => finish_meeting(e.clone(), id, report.clone(), me.clone()),
+                None => {
+                    meeting = false;
+                    report(Event::MeetingFinished { id, result: Err("The speech model isn't loaded".into()), kept: false });
+                }
+            },
+            Job::AbandonMeeting { id } => {
+                if let Some(e) = engine.clone() {
+                    let me = me.clone();
+                    let _ = std::thread::Builder::new().name("meeting-abandon".into()).spawn(move || {
+                        let _ = e.finish_meeting();
+                        let _ = e.delete_meeting(id);
+                        let _ = me.send(Job::MeetingEnded);
+                    });
+                } else {
+                    meeting = false;
+                }
+            }
+            Job::Summarize(id) => match engine.clone() {
+                Some(e) => {
+                    let report = report.clone();
+                    let _ = std::thread::Builder::new().name("meeting-summary".into()).spawn(move || {
+                        let started = std::time::Instant::now();
+                        let result = e.summarize_meeting(id).map(|_| ()).map_err(|err| err.to_string());
+                        log::info!("Summarized meeting {id} again in {} ms", started.elapsed().as_millis());
+                        report(Event::Summarized { id, result });
+                    });
+                }
+                None => report(Event::Summarized { id, result: Err(if loading { "Still loading the speech model".into() } else { "The speech model isn't loaded".into() }) }),
+            },
+            Job::MeetingEnded => {
+                meeting = false;
+                if let (Some(settings), false) = (queued_load.take(), loading) {
+                    loading = true;
+                    if let Some(old) = engine.take() {
+                        old.shutdown();
+                    }
+                    session = false;
+                    start_load(settings);
+                }
+            }
             Job::Shutdown => {
                 if let Some(e) = engine.take() {
                     e.shutdown();
@@ -369,6 +452,27 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 return;
             }
         }
+    }
+}
+
+/// Finish a meeting, as MeetingController.stop does on its queue: the rest
+/// of the transcript, then the summary, which can take a minute with a
+/// local model. On a thread of its own so dictation goes on meanwhile.
+fn finish_meeting(engine: Arc<FnSpeakEngine>, id: i64, report: Report, me: Sender<Job>) {
+    let spawned = std::thread::Builder::new().name("meeting-finish".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        let result = engine.finish_meeting().map(|_| ()).map_err(|e| e.to_string());
+        match &result {
+            Ok(_) => log::info!("Meeting {id} summarized in {} ms", started.elapsed().as_millis()),
+            Err(e) => log::error!("Meeting {id} didn't finish cleanly: {e}"),
+        }
+        // On failure the transcript is still saved; show what there is.
+        let kept = result.is_ok() || engine.meeting(id).ok().flatten().is_some();
+        report(Event::MeetingFinished { id, result, kept });
+        let _ = me.send(Job::MeetingEnded);
+    });
+    if let Err(e) = spawned {
+        log::error!("Couldn't start finishing meeting {id}: {e}");
     }
 }
 

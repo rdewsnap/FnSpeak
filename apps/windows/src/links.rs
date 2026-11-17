@@ -4,7 +4,7 @@
 //!     fnspeak://note?text=Buy%20milk     save a note
 //!     fnspeak://dictate                  start or finish a dictation
 //!     fnspeak://open?page=notes          open a page of the main window (also fnspeak://open/notes)
-//!     fnspeak://meeting/start?title=…    meetings: understood, but not on Windows yet
+//!     fnspeak://meeting/start?title=…    start a meeting (and meeting/stop, meeting/open?id=…)
 //!
 //! Two more aren't commands at all but replies to FnSpeak itself, so they're
 //! read whether or not links are allowed in Settings: `fnspeak://signin?token=…`

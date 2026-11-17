@@ -1,0 +1,267 @@
+//! Runs meetings from the tray, the Windows counterpart of
+//! MeetingController.swift: starts and stops recording, owns the meeting's
+//! audio, and reports where things are in status.json for the dock and the
+//! Meetings page, which are processes of their own. The engine calls that
+//! block (finishing, summarizing) run on threads of their own in engine.rs.
+
+use super::capture::Capture;
+use super::phase::{Phase, Start};
+use super::text::sentence;
+use crate::config::Settings;
+use crate::engine::{self, Job, Started, Worker};
+use crate::ipc::MeetingState;
+
+/// The dock's tabs, by the names status.json gives them.
+pub const TAB_TRANSCRIPT: &str = "transcript";
+pub const TAB_SUMMARY: &str = "summary";
+
+/// The meeting being recorded.
+struct Recording {
+    id: i64,
+    started_at: i64,
+    capture: Capture,
+}
+
+pub struct Controller {
+    pub phase: Phase,
+    /// The title being asked for, or the meeting's.
+    title: String,
+    /// While starting, recording or finishing: the meeting's id.
+    id: Option<i64>,
+    recording: Option<Recording>,
+    /// The meeting the dock shows once recording is over.
+    finished: Option<i64>,
+    error: Option<String>,
+    system_audio_note: Option<String>,
+    system_audio: bool,
+    dock_out: bool,
+    dock_tab: &'static str,
+    dock_tab_seq: u64,
+    summarizing: Vec<i64>,
+    summary_problem: Option<(i64, String)>,
+    worker: Worker,
+}
+
+/// "Meeting Nov 17, 2026 at 9:30 AM", as the Mac names an untitled one.
+pub fn default_title() -> String {
+    format!("Meeting {}", chrono::Local::now().format("%b %-d, %Y at %-I:%M %p"))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// What the tray should do after a call here, beyond writing status.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Nothing,
+    /// Say this on the pill.
+    Message(String),
+    Error(String),
+}
+
+impl Controller {
+    pub fn new(worker: Worker) -> Controller {
+        Controller {
+            phase: Phase::Idle,
+            title: String::new(),
+            id: None,
+            recording: None,
+            finished: None,
+            error: None,
+            system_audio_note: None,
+            system_audio: false,
+            dock_out: false,
+            dock_tab: TAB_TRANSCRIPT,
+            dock_tab_seq: 0,
+            summarizing: Vec::new(),
+            summary_problem: None,
+            worker,
+        }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.phase == Phase::Recording
+    }
+
+    /// Start a meeting, or show the one under way. With a title (from a
+    /// link) recording starts straight away, without asking.
+    pub fn request_start(&mut self, title: Option<String>, settings: &Settings, engine: &engine::Status) -> Outcome {
+        let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let start = self.phase.start(settings.meeting_ask_title, title.is_some());
+        if start == Start::ShowDock {
+            self.show_dock(None);
+            return Outcome::Nothing;
+        }
+        // The dock's Start recording, after it asked: checked already.
+        if self.phase != Phase::Setup {
+            match engine {
+                engine::Status::Failed(m) => return Outcome::Error(engine::reason(m)),
+                engine::Status::Loading => return Outcome::Message("Still loading the speech model".into()),
+                engine::Status::Ready { .. } => {}
+            }
+            if !crate::ui::data::microphone_allowed() {
+                return Outcome::Error("Microphone access is off".into());
+            }
+        }
+        if start == Start::AskTitle {
+            self.finished = None;
+            self.error = None;
+            self.title = default_title();
+            self.system_audio = settings.meeting_system_audio;
+            self.phase = Phase::Setup;
+            self.show_dock(None);
+        } else {
+            self.begin(title.unwrap_or_else(default_title), settings);
+        }
+        Outcome::Nothing
+    }
+
+    /// The dock's Cancel, or folding it away before recording started.
+    pub fn cancel_setup(&mut self) {
+        if self.phase == Phase::Setup {
+            self.phase = Phase::Idle;
+            self.dock_out = false;
+        }
+    }
+
+    fn begin(&mut self, title: String, settings: &Settings) {
+        if !self.phase.can_begin() {
+            return;
+        }
+        self.phase = Phase::Starting;
+        self.error = None;
+        self.system_audio_note = None;
+        self.finished = None;
+        self.system_audio = settings.meeting_system_audio;
+        self.title = title.clone();
+        self.worker.send(Job::StartMeeting { title });
+    }
+
+    /// The engine started the meeting, or couldn't. Opens the audio.
+    pub fn started(&mut self, result: Result<Started, String>, settings: &Settings) {
+        let meeting = match result {
+            Ok(started) => started,
+            Err(e) => {
+                log::error!("Meeting failed to start: {e}");
+                self.phase = Phase::Idle;
+                self.error = Some(sentence(&e));
+                self.show_dock(None);
+                return;
+            }
+        };
+        let capture = match Capture::start(meeting.engine.clone(), &settings.microphone_id) {
+            Ok(capture) => capture,
+            Err(e) => {
+                log::error!("Meeting: microphone failed to start ({e})");
+                self.error = Some(format!("Couldn't start the microphone: {e}"));
+                self.phase = Phase::Idle;
+                self.worker.send(Job::AbandonMeeting { id: meeting.id });
+                self.show_dock(None);
+                return;
+            }
+        };
+        log::info!("Meeting {} started", meeting.id);
+        self.id = Some(meeting.id);
+        self.title = meeting.title.clone();
+        self.recording = Some(Recording { id: meeting.id, started_at: now(), capture });
+        self.phase = Phase::Recording;
+        self.show_dock(Some(TAB_TRANSCRIPT));
+        if !settings.meeting_system_audio {
+            self.system_audio_note = Some("System audio is off in Settings, so only your microphone is recorded.".into());
+        }
+    }
+
+    /// Stop recording, then transcribe the rest and summarize.
+    pub fn stop(&mut self) {
+        if self.phase != Phase::Recording {
+            return;
+        }
+        let Some(recording) = self.recording.take() else { return };
+        recording.capture.stop();
+        self.phase = Phase::Processing;
+        // Stopped from anywhere, the summary turns up in the dock.
+        self.show_dock(Some(TAB_SUMMARY));
+        self.worker.send(Job::FinishMeeting { id: recording.id });
+    }
+
+    /// The summary is written, or the meeting was finished without one.
+    pub fn finished(&mut self, id: i64, result: Result<(), String>, kept: bool) {
+        if let Err(e) = result {
+            self.error = Some(sentence(&e));
+        }
+        self.finished = kept.then_some(id);
+        if self.id == Some(id) {
+            self.id = None;
+        }
+        self.phase = Phase::Idle;
+    }
+
+    /// Write a finished meeting's summary again.
+    pub fn summarize(&mut self, id: i64) {
+        if self.summarizing.contains(&id) {
+            return;
+        }
+        self.summarizing.push(id);
+        if self.summary_problem.as_ref().is_some_and(|(m, _)| *m == id) {
+            self.summary_problem = None;
+        }
+        self.worker.send(Job::Summarize(id));
+    }
+
+    pub fn summarized(&mut self, id: i64, result: Result<(), String>) {
+        self.summarizing.retain(|m| *m != id);
+        if let Err(e) = result {
+            log::warn!("Meeting {id}: summary failed again: {e}");
+            self.summary_problem = Some((id, sentence(&e)));
+        }
+    }
+
+    // ---- The dock ----
+
+    /// Whether the dock has anything to show (MeetingDock.hasContent).
+    fn has_content(&self) -> bool {
+        self.phase != Phase::Idle || self.finished.is_some() || self.error.is_some()
+    }
+
+    /// Slide the dock out, on `tab` if given. Nothing to show, nothing happens.
+    pub fn show_dock(&mut self, tab: Option<&'static str>) {
+        if !self.has_content() {
+            return;
+        }
+        if let Some(tab) = tab {
+            self.dock_tab = tab;
+            self.dock_tab_seq += 1;
+        }
+        self.dock_out = true;
+    }
+
+    /// Fold the dock into the edge. Put away before recording started, the
+    /// meeting isn't happening; put away after, it's done with.
+    pub fn fold_dock(&mut self) {
+        self.dock_out = false;
+        self.cancel_setup();
+        if self.phase == Phase::Idle {
+            self.finished = None;
+            self.error = None;
+        }
+    }
+
+    pub fn state(&self) -> MeetingState {
+        MeetingState {
+            phase: self.phase.as_str().into(),
+            id: self.id,
+            title: self.title.clone(),
+            started_at: self.recording.as_ref().map(|r| r.started_at),
+            finished_id: self.finished,
+            error: self.error.clone(),
+            system_audio_note: self.system_audio_note.clone(),
+            system_audio: self.system_audio,
+            dock_out: self.dock_out,
+            dock_tab: self.dock_tab.into(),
+            dock_tab_seq: self.dock_tab_seq,
+            summarizing: self.summarizing.clone(),
+            summary_problem: self.summary_problem.clone(),
+        }
+    }
+}

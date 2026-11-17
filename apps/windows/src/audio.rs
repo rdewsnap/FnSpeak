@@ -9,7 +9,7 @@ use crate::resample::{self, Resampler};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Data, SampleFormat};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -81,34 +81,40 @@ impl Meter {
     }
 }
 
-pub struct Recording {
+/// An open microphone (or the file standing in for one), handing 16 kHz
+/// mono to its callback on the audio thread until it's closed. Nothing is
+/// kept here, so a meeting can run for hours on one.
+pub struct Stream {
     stop: Sender<()>,
-    done: std::sync::mpsc::Receiver<(Vec<f32>, Vec<f32>)>,
-    pub meter: Arc<Meter>,
+    closed: Receiver<()>,
 }
 
-/// Open the microphone and start recording. `on_chunk` gets 16 kHz audio
-/// as it arrives, on the audio thread; `on_error` hears about the device
-/// going away mid-recording.
-pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Recording, String> {
+impl Stream {
+    /// Close the microphone, and wait for the last callback to be done.
+    pub fn close(self) {
+        let _ = self.stop.send(());
+        let _ = self.closed.recv_timeout(Duration::from_secs(3));
+    }
+}
+
+/// Open the microphone. `on_audio` gets 16 kHz mono as it arrives, on the
+/// audio thread; `on_error` hears about the device going away.
+pub fn open(device_id: &str, on_audio: impl FnMut(&[f32]) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Stream, String> {
     // For end-to-end tests without a speaker in front of a microphone: a WAV
     // file stands in for the microphone, played in real time.
     if let Some(path) = std::env::var_os("FNSPEAK_TEST_AUDIO").filter(|p| !p.is_empty()) {
-        return start_file(std::path::PathBuf::from(path), on_chunk);
+        return open_file(std::path::PathBuf::from(path), on_audio);
     }
     let id = device_id.to_string();
-    let meter = Arc::new(Meter::default());
-    let meter_cb = meter.clone();
     let (ready_tx, ready_rx) = channel::<Result<(), String>>();
     let (stop_tx, stop_rx) = channel::<()>();
-    let (done_tx, done_rx) = channel::<(Vec<f32>, Vec<f32>)>();
+    let (closed_tx, closed_rx) = channel::<()>();
     let on_error = Arc::new(on_error);
 
     std::thread::Builder::new()
         .name("microphone".into())
         .spawn(move || {
-            let all = Arc::new(Mutex::new(Vec::<f32>::with_capacity(SAMPLE_RATE as usize * 30)));
-            let pending = Arc::new(Mutex::new(Vec::<f32>::new()));
+            let mut on_audio = on_audio;
             let opened = (|| -> Result<cpal::Stream, String> {
                 let device = device(&id)?;
                 let config = device.default_input_config().map_err(|e| format!("The microphone wouldn't open: {e}"))?;
@@ -117,7 +123,6 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
                 let rate = config.sample_rate();
                 log::info!("Microphone: {} at {} Hz, {} channel(s), {:?}", device, rate, channels, format);
                 let mut resampler = Resampler::new(rate, SAMPLE_RATE);
-                let (all_cb, pending_cb) = (all.clone(), pending.clone());
                 let errors = on_error.clone();
                 let stream = device
                     .build_input_stream_raw(
@@ -127,15 +132,8 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
                             let floats = to_f32(data);
                             let mono = resample::to_mono(&floats, channels);
                             let out = resampler.process(&mono);
-                            if out.is_empty() {
-                                return;
-                            }
-                            meter_cb.set(resample::level(&out));
-                            all_cb.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&out);
-                            let mut p = pending_cb.lock().unwrap_or_else(|e| e.into_inner());
-                            p.extend_from_slice(&out);
-                            if p.len() >= CHUNK_SAMPLES {
-                                on_chunk(std::mem::take(&mut *p));
+                            if !out.is_empty() {
+                                on_audio(&out);
                             }
                         },
                         move |err: cpal::Error| {
@@ -170,16 +168,12 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
             };
             let _ = stop_rx.recv();
             drop(stream);
-            // The callback that held `on_chunk` is gone with the stream;
-            // what's left over goes back with the whole recording.
-            let rest = std::mem::take(&mut *pending.lock().unwrap_or_else(|e| e.into_inner()));
-            let audio = std::mem::take(&mut *all.lock().unwrap_or_else(|e| e.into_inner()));
-            let _ = done_tx.send((audio, rest));
+            let _ = closed_tx.send(());
         })
         .map_err(|e| e.to_string())?;
 
     match ready_rx.recv_timeout(Duration::from_secs(6)) {
-        Ok(Ok(())) => Ok(Recording { stop: stop_tx, done: done_rx, meter }),
+        Ok(Ok(())) => Ok(Stream { stop: stop_tx, closed: closed_rx }),
         Ok(Err(e)) => Err(e),
         Err(_) => {
             let _ = stop_tx.send(());
@@ -188,7 +182,9 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
     }
 }
 
-fn start_file(path: std::path::PathBuf, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static) -> Result<Recording, String> {
+/// A WAV file played in real time as if it were the microphone, then
+/// nothing until it's closed, for end-to-end tests.
+pub fn open_file(path: std::path::PathBuf, mut on_audio: impl FnMut(&[f32]) + Send + 'static) -> Result<Stream, String> {
     let mut reader = hound::WavReader::open(&path).map_err(|e| e.to_string())?;
     let spec = reader.spec();
     let samples: Vec<f32> = match spec.sample_format {
@@ -199,32 +195,24 @@ fn start_file(path: std::path::PathBuf, mut on_chunk: impl FnMut(Vec<f32>) + Sen
         }
     };
     let audio = Resampler::new(spec.sample_rate, SAMPLE_RATE).process(&resample::to_mono(&samples, spec.channels as usize));
-    log::info!("Microphone: test audio from a file ({:.1} s)", audio.len() as f32 / SAMPLE_RATE as f32);
-    let meter = Arc::new(Meter::default());
-    let meter_thread = meter.clone();
+    log::info!("Microphone: test audio from {} ({:.1} s)", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), audio.len() as f32 / SAMPLE_RATE as f32);
     let (stop_tx, stop_rx) = channel::<()>();
-    let (done_tx, done_rx) = channel();
+    let (closed_tx, closed_rx) = channel::<()>();
     std::thread::spawn(move || {
-        let mut sent = Vec::new();
-        let mut pending = Vec::new();
+        let mut sent = 0;
         let mut stopped = false;
         // Paced by the clock, not by sleeps: Windows rounds a 20 ms wait up
         // to its 15.6 ms tick, which played files a third slow and made the
         // stand-in lose the end of every clip.
         let started = std::time::Instant::now();
-        while sent.len() < audio.len() {
+        while sent < audio.len() {
             if stop_rx.recv_timeout(Duration::from_millis(10)).is_ok() {
                 stopped = true;
             }
             let due = ((started.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as usize).min(audio.len());
-            if due > sent.len() {
-                let chunk = &audio[sent.len()..due];
-                meter_thread.set(resample::level(chunk));
-                pending.extend_from_slice(chunk);
-                sent.extend_from_slice(chunk);
-                if pending.len() >= CHUNK_SAMPLES {
-                    on_chunk(std::mem::take(&mut pending));
-                }
+            if due > sent {
+                on_audio(&audio[sent..due]);
+                sent = due;
             }
             if stopped {
                 break;
@@ -234,17 +222,55 @@ fn start_file(path: std::path::PathBuf, mut on_chunk: impl FnMut(Vec<f32>) + Sen
         if !stopped {
             let _ = stop_rx.recv();
         }
-        let _ = done_tx.send((sent, pending));
+        let _ = closed_tx.send(());
     });
-    Ok(Recording { stop: stop_tx, done: done_rx, meter })
+    Ok(Stream { stop: stop_tx, closed: closed_rx })
+}
+
+/// A dictation's recording: the microphone, the level for the pill, and
+/// every sample, since a dictation that couldn't be transcribed live is
+/// transcribed whole when it ends.
+pub struct Recording {
+    stream: Stream,
+    all: Arc<Mutex<Vec<f32>>>,
+    pending: Arc<Mutex<Vec<f32>>>,
+    pub meter: Arc<Meter>,
+}
+
+/// Open the microphone and start recording. `on_chunk` gets 16 kHz audio
+/// a quarter second at a time, on the audio thread; `on_error` hears about
+/// the device going away mid-recording.
+pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Recording, String> {
+    let meter = Arc::new(Meter::default());
+    let all = Arc::new(Mutex::new(Vec::<f32>::with_capacity(SAMPLE_RATE as usize * 30)));
+    let pending = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let (meter_cb, all_cb, pending_cb) = (meter.clone(), all.clone(), pending.clone());
+    let stream = open(
+        device_id,
+        move |out| {
+            meter_cb.set(resample::level(out));
+            all_cb.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(out);
+            let mut p = pending_cb.lock().unwrap_or_else(|e| e.into_inner());
+            p.extend_from_slice(out);
+            if p.len() >= CHUNK_SAMPLES {
+                on_chunk(std::mem::take(&mut *p));
+            }
+        },
+        on_error,
+    )?;
+    Ok(Recording { stream, all, pending, meter })
 }
 
 impl Recording {
     /// Close the microphone. Returns the whole recording and the samples
     /// that arrived after the last chunk was handed on.
     pub fn stop(self) -> (Vec<f32>, Vec<f32>) {
-        let _ = self.stop.send(());
-        self.done.recv_timeout(Duration::from_secs(3)).unwrap_or_default()
+        // The callback is gone once the stream is closed; what's left over
+        // goes back with the whole recording.
+        self.stream.close();
+        let rest = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()));
+        let audio = std::mem::take(&mut *self.all.lock().unwrap_or_else(|e| e.into_inner()));
+        (audio, rest)
     }
 }
 

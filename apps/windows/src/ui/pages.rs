@@ -302,7 +302,13 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
                 } else if new_note.clicked() {
                     crate::ipc::send_request(&crate::request::Request::NewNote);
                 }
-                kit::button_kind(ui, "Start a meeting", Kind::Secondary, Size::Regular, false).on_hover_text(kit::NOT_ON_WINDOWS);
+                // Meetings are recorded by the tray app too.
+                let start = kit::button_kind(ui, "Start a meeting", Kind::Secondary, Size::Regular, running);
+                if !running {
+                    start.on_hover_text("FnSpeak isn't running.");
+                } else if start.clicked() {
+                    crate::ipc::send_request(&crate::request::Request::StartMeeting { title: None });
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if kit::text_link(ui, "Change the hotkey…").clicked() {
                         app.go(Tab::Dictation);

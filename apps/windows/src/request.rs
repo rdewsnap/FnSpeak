@@ -23,6 +23,19 @@ pub enum Request {
     /// Have the cleanup model title note `id`, if it's still titled
     /// `current` by then (nobody renamed it meanwhile).
     Retitle { id: i64, current: String },
+    /// Start a meeting, or show the one under way. With a title it starts
+    /// without asking for one (the dock's Start recording sends what was typed).
+    StartMeeting {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    StopMeeting,
+    /// The dock's Cancel while it asks for a title.
+    CancelMeetingSetup,
+    /// Fold the dock back into the edge (its fold button, Done, or Open in FnSpeak).
+    FoldDock,
+    /// Write meeting `id`'s summary again (Re-summarize, Update summary).
+    Summarize { id: i64 },
 }
 
 impl Request {
@@ -45,9 +58,27 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        for request in [Request::Link { url: "fnspeak://note?text=caf%C3%A9 “quoted” & more".into() }, Request::NewNote, Request::Retitle { id: 42, current: "Groceries \"milk\"".into() }] {
+        for request in [
+            Request::Link { url: "fnspeak://note?text=caf%C3%A9 “quoted” & more".into() },
+            Request::NewNote,
+            Request::Retitle { id: 42, current: "Groceries \"milk\"".into() },
+            Request::StartMeeting { title: None },
+            Request::StartMeeting { title: Some("Sprint “review” & demo".into()) },
+            Request::StopMeeting,
+            Request::CancelMeetingSetup,
+            Request::FoldDock,
+            Request::Summarize { id: 9 },
+        ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
+    }
+
+    #[test]
+    fn writes_meeting_requests_plainly() {
+        assert_eq!(String::from_utf8(Request::StartMeeting { title: None }.encode()).unwrap(), r#"{"cmd":"startMeeting"}"#);
+        assert_eq!(String::from_utf8(Request::StartMeeting { title: Some("Standup".into()) }.encode()).unwrap(), r#"{"cmd":"startMeeting","title":"Standup"}"#);
+        assert_eq!(String::from_utf8(Request::Summarize { id: 3 }.encode()).unwrap(), r#"{"cmd":"summarize","id":3}"#);
+        assert_eq!(Request::decode(br#"{"cmd":"stopMeeting"}"#), Some(Request::StopMeeting));
     }
 
     #[test]

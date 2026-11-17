@@ -10,6 +10,8 @@ use crate::engine::{self, Event, Job, Status, Worker};
 use crate::hotkey::{self, Action, Config};
 use crate::insert::{self, Method, Outcome};
 use crate::links::{self, Link};
+use crate::meetings::controller::{self as meeting, Controller as Meetings};
+use crate::meetings::phase::MenuItem as MeetingItem;
 use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
@@ -69,7 +71,9 @@ const CMD_CLEAR_RECENTS: usize = 106;
 const CMD_NEW_NOTE: usize = 107;
 const CMD_NOTES: usize = 108;
 const CMD_SAVE_LAST: usize = 109;
-const CMD_MODE: usize = 110; // + index
+const CMD_MEETING: usize = 111;
+const CMD_MEETINGS: usize = 112;
+const CMD_MODE: usize = 120; // + index
 const CMD_RECENT: usize = 200; // + index
 
 /// Under ~0.3 s there's nothing to transcribe.
@@ -134,6 +138,7 @@ struct App {
     notes_hotkey_problem: Option<String>,
     /// Links that arrived while the engine was loading.
     waiting_links: Vec<String>,
+    meetings: Meetings,
     icon_added: bool,
     taskbar_created: u32,
     msg_settings: u32,
@@ -266,6 +271,7 @@ pub fn run(link: Option<String>) -> i32 {
         notes_hotkey: None,
         notes_hotkey_problem: None,
         waiting_links: Vec::new(),
+        meetings: Meetings::new(worker.clone()),
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -432,6 +438,14 @@ impl App {
             let can_save = self.recent.front().is_some_and(|r| !self.saved_dictations.contains(&r.id));
             add(MF_STRING | if can_save { MF_ENABLED } else { MF_GRAYED }, CMD_SAVE_LAST, "Save last dictation as note");
             add(MF_SEPARATOR, 0, "");
+            // The meetings items, as MeetingController.addMenuItems has them.
+            match self.meetings.phase.menu_item() {
+                MeetingItem::Start | MeetingItem::ShowDock => add(MF_STRING, CMD_MEETING, "Start meeting…"),
+                MeetingItem::Stop => add(MF_STRING, CMD_MEETING, "Stop meeting"),
+                MeetingItem::Summarizing => add(MF_STRING | MF_GRAYED, 0, "Summarizing meeting…"),
+            }
+            add(MF_STRING, CMD_MEETINGS, "Meetings…");
+            add(MF_SEPARATOR, 0, "");
             let recents = CreatePopupMenu().unwrap_or_default();
             if self.recent.is_empty() {
                 let _ = AppendMenuW(recents, MF_STRING | MF_GRAYED, 0, w!("Nothing yet"));
@@ -471,6 +485,8 @@ impl App {
             CMD_PAUSE => self.toggle_pause(),
             CMD_NEW_NOTE => self.new_note(),
             CMD_NOTES => ipc::open_window("notesPage"),
+            CMD_MEETING => self.toggle_meeting(),
+            CMD_MEETINGS => ipc::open_window("meetingsPage"),
             CMD_SAVE_LAST => {
                 if let Some(id) = self.recent.front().map(|r| r.id) {
                     self.keep_dictation(id);
@@ -540,6 +556,7 @@ impl App {
             last_dictation: self.last_dictation.clone(),
             hook_installed: true,
             notes_hotkey_problem: self.notes_hotkey_problem.clone(),
+            meeting: self.meetings.state(),
         });
     }
 
@@ -995,7 +1012,7 @@ impl App {
             }
             overlay::CLICK_NOTE => self.new_note(),
             overlay::CLICK_ADD_NOTE => self.add_copy_bar_to_notes(),
-            overlay::CLICK_MEETING => self.pill.show(State::Message("Meetings aren't on Windows yet".into())),
+            overlay::CLICK_MEETING => self.start_meeting(None),
             overlay::CLICK_COPY => {
                 let text = self.bar.text.clone();
                 if insert::copy_text(&text) == Outcome::Copied {
@@ -1036,6 +1053,46 @@ impl App {
             Request::Link { url } => self.on_link(url),
             Request::NewNote => self.new_note(),
             Request::Retitle { id, current } => self.worker.send(Job::Retitle { id, current, export_folder: self.settings.notes_export_folder.clone() }),
+            Request::StartMeeting { title } => self.start_meeting(title),
+            Request::StopMeeting => self.stop_meeting(),
+            Request::CancelMeetingSetup => {
+                self.meetings.cancel_setup();
+                self.write_status();
+            }
+            Request::FoldDock => {
+                self.meetings.fold_dock();
+                self.write_status();
+            }
+            Request::Summarize { id } => {
+                self.meetings.summarize(id);
+                self.write_status();
+            }
+        }
+    }
+
+    // ---- Meetings ----
+
+    /// Start a meeting, or show the one under way.
+    fn start_meeting(&mut self, title: Option<String>) {
+        match self.meetings.request_start(title, &self.settings, &self.status) {
+            meeting::Outcome::Message(m) => self.pill.show(State::Message(m)),
+            meeting::Outcome::Error(m) => self.pill.show(State::Error(m)),
+            meeting::Outcome::Nothing => {}
+        }
+        self.write_status();
+    }
+
+    fn stop_meeting(&mut self) {
+        self.meetings.stop();
+        self.write_status();
+    }
+
+    /// The menu's meeting item.
+    fn toggle_meeting(&mut self) {
+        if self.meetings.is_recording() {
+            self.stop_meeting();
+        } else {
+            self.start_meeting(None);
         }
     }
 
@@ -1063,7 +1120,9 @@ impl App {
             }
             Link::Dictate => self.toggle_dictation(),
             Link::Open(page) => ipc::open_window(&page),
-            Link::StartMeeting(_) | Link::StopMeeting | Link::OpenMeeting(_) => self.pill.show(State::Message("Meetings aren't on Windows yet".into())),
+            Link::StartMeeting(title) => self.start_meeting(title),
+            Link::StopMeeting => self.stop_meeting(),
+            Link::OpenMeeting(id) => ipc::open_window(&format!("meeting:{id}")),
             Link::SignIn { token } => self.on_sign_in(token),
             Link::Pair(fields) => self.on_pair(fields),
         }
@@ -1278,6 +1337,18 @@ impl App {
             }
             Event::Dictated { id, result } => self.on_dictated(id, result),
             Event::Learned(learned) => self.on_learned(learned),
+            Event::MeetingStarted(result) => {
+                self.meetings.started(result, &self.settings);
+                self.write_status();
+            }
+            Event::MeetingFinished { id, result, kept } => {
+                self.meetings.finished(id, result, kept);
+                self.write_status();
+            }
+            Event::Summarized { id, result } => {
+                self.meetings.summarized(id, result);
+                self.write_status();
+            }
             Event::ShutDown => unsafe {
                 PostQuitMessage(0);
             },

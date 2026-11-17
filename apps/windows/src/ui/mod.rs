@@ -5,7 +5,7 @@
 //! and steady. Changes are saved to settings.json at once and the tray is
 //! told to read them again.
 
-mod data;
+pub(crate) mod data;
 mod kit;
 mod notes;
 mod onboarding;
