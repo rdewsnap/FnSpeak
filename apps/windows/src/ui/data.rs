@@ -183,7 +183,8 @@ pub fn running_apps() -> Vec<(String, String)> {
         }
         let Some(path) = crate::win::process_path(pid) else { continue };
         let exe = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if exe.is_empty() || exe.eq_ignore_ascii_case("explorer.exe") || exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") || exe.eq_ignore_ascii_case("TextInputHost.exe") {
+        // FnSpeak's own tray (the pill) is a separate process from this window.
+        if exe.is_empty() || exe.eq_ignore_ascii_case("FnSpeak.exe") || exe.eq_ignore_ascii_case("explorer.exe") || exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") || exe.eq_ignore_ascii_case("TextInputHost.exe") {
             continue;
         }
         let name = crate::context::friendly_name(&path, &exe);
