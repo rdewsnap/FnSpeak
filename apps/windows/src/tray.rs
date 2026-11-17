@@ -292,6 +292,8 @@ pub fn run(link: Option<String>) -> i32 {
     };
     app.update_icon();
     app.register_notes_hotkey();
+    // Old meetings are removed at launch, as on the Mac.
+    meeting::purge_old(app.settings.meeting_retention_days);
     unsafe {
         SetTimer(Some(window), TIMER_DETECT, 10_000, None);
     }
@@ -598,6 +600,9 @@ impl App {
         // These don't touch the cleaner: rebuilding it for each click of
         // the history stepper would restart llama-server every time.
         let refresh = s.word_pack_choices != old.word_pack_choices || s.history_days != old.history_days;
+        if s.meeting_retention_days != old.meeting_retention_days {
+            meeting::purge_old(s.meeting_retention_days);
+        }
         if speech_changed || matches!(self.status, Status::Failed(_)) {
             self.worker.send(Job::Load(Box::new(s.clone())));
         } else if cleanup_changed {
@@ -1439,7 +1444,7 @@ impl App {
                 self.meeting_changed();
             }
             Event::MeetingFinished { id, result, kept } => {
-                self.meetings.finished(id, result, kept);
+                self.meetings.finished(id, result, kept, &self.settings);
                 self.meeting_changed();
             }
             Event::Summarized { id, result } => {

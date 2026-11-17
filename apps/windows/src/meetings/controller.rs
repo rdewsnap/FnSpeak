@@ -7,7 +7,11 @@
 use super::capture::Capture;
 use super::detect::{Change, Detector};
 use super::phase::{Phase, Start};
+use super::saving;
 use super::text::sentence;
+use crate::notes::store::{local_time, Store};
+use chrono::TimeZone;
+use fnspeak_core::notes::MeetingStatus;
 use crate::config::Settings;
 use crate::engine::{self, Job, Started, Worker};
 use crate::ipc::MeetingState;
@@ -60,6 +64,37 @@ pub fn default_title() -> String {
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Delete transcripts older than the retention setting, off the tray's
+/// thread, as MeetingController.purgeOld does at launch.
+pub fn purge_old(days: u32) {
+    if days == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("meeting-purge".into()).spawn(move || {
+        let Some(store) = Store::open() else { return };
+        let meetings: Vec<(i64, i64, bool)> = store.meetings(usize::MAX).iter().map(|m| (m.id, m.started_at, m.status == MeetingStatus::Recording)).collect();
+        let removed = saving::expired(&meetings, now(), days).into_iter().filter(|id| store.delete_meeting(*id)).count();
+        if removed > 0 {
+            log::info!("Deleted {removed} meeting transcripts older than {days} days");
+        }
+    });
+}
+
+/// Save a finished meeting as Markdown in the meetings folder, as
+/// Integrations.meetingFinished does when that's on.
+fn export(id: i64, folder: String) {
+    let _ = std::thread::Builder::new().name("meeting-export".into()).spawn(move || {
+        let Some(store) = Store::open() else { return };
+        let (Some((meeting, _)), Some(markdown)) = (store.meeting(id), store.meeting_markdown(id)) else { return };
+        let day = chrono::Local.timestamp_opt(meeting.started_at, 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        let file = saving::Export { id, title: &meeting.title, started_at: meeting.started_at, ended_at: meeting.ended_at, participants: &meeting.participants, markdown: &markdown };
+        match saving::write(&file, &day, std::path::Path::new(&folder), local_time) {
+            Ok(path) => log::info!("Saved meeting {id} to {}", path.display()),
+            Err(e) => log::error!("Couldn't save meeting {id} as Markdown: {e}"),
+        }
+    });
 }
 
 /// News from the audio threads, handed back to the tray's thread.
@@ -268,11 +303,14 @@ impl Controller {
     }
 
     /// The summary is written, or the meeting was finished without one.
-    pub fn finished(&mut self, id: i64, result: Result<(), String>, kept: bool) {
+    pub fn finished(&mut self, id: i64, result: Result<(), String>, kept: bool, settings: &Settings) {
         if let Err(e) = result {
             self.error = Some(sentence(&e));
         }
         self.finished = kept.then_some(id);
+        if kept && settings.meeting_auto_export && !settings.meeting_export_folder.is_empty() {
+            export(id, settings.meeting_export_folder.clone());
+        }
         if self.id == Some(id) {
             self.id = None;
         }

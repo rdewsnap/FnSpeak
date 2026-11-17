@@ -77,7 +77,7 @@ fn files_for(id: i64, folder: &Path) -> Vec<PathBuf> {
 }
 
 /// A title that's safe as a file name everywhere Obsidian syncs to.
-fn safe_title(title: &str) -> String {
+pub fn safe_title(title: &str) -> String {
     let cleaned: String = title.chars().map(|c| if "/\\:*?\"<>|#^[]".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let mut name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     name = name.trim_start_matches('.').to_string();
@@ -91,7 +91,8 @@ fn safe_title(title: &str) -> String {
     }
 }
 
-fn quoted(text: &str) -> String {
+/// A YAML string in double quotes, on one line.
+pub fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " "))
 }
 

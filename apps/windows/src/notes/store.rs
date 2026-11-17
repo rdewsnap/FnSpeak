@@ -164,7 +164,8 @@ pub fn write_export(note: &Note, folder: &str) -> std::io::Result<std::path::Pat
     export::write(&file, Path::new(folder), local_time)
 }
 
-fn local_time(seconds: i64) -> String {
+/// A time as the exported front matter writes it, in local time.
+pub fn local_time(seconds: i64) -> String {
     use chrono::{Local, Offset, TimeZone};
     let offset = Local.timestamp_opt(seconds, 0).single().map(|t| t.offset().fix().local_minus_utc()).unwrap_or(0);
     export::iso8601(seconds, offset)
