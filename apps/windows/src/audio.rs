@@ -208,16 +208,26 @@ fn start_file(path: std::path::PathBuf, mut on_chunk: impl FnMut(Vec<f32>) + Sen
         let mut sent = Vec::new();
         let mut pending = Vec::new();
         let mut stopped = false;
-        for chunk in audio.chunks(SAMPLE_RATE as usize / 50) {
-            if stop_rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+        // Paced by the clock, not by sleeps: Windows rounds a 20 ms wait up
+        // to its 15.6 ms tick, which played files a third slow and made the
+        // stand-in lose the end of every clip.
+        let started = std::time::Instant::now();
+        while sent.len() < audio.len() {
+            if stop_rx.recv_timeout(Duration::from_millis(10)).is_ok() {
                 stopped = true;
-                break;
             }
-            meter_thread.set(resample::level(chunk));
-            sent.extend_from_slice(chunk);
-            pending.extend_from_slice(chunk);
-            if pending.len() >= CHUNK_SAMPLES {
-                on_chunk(std::mem::take(&mut pending));
+            let due = ((started.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as usize).min(audio.len());
+            if due > sent.len() {
+                let chunk = &audio[sent.len()..due];
+                meter_thread.set(resample::level(chunk));
+                pending.extend_from_slice(chunk);
+                sent.extend_from_slice(chunk);
+                if pending.len() >= CHUNK_SAMPLES {
+                    on_chunk(std::mem::take(&mut pending));
+                }
+            }
+            if stopped {
+                break;
             }
         }
         // Silence after the file ends, until the recording is stopped.
