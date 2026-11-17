@@ -65,7 +65,9 @@ impl LlamaServer {
         }
         reap_orphans(config);
         let port = free_port()?;
-        let mut child = Command::new(&config.server_binary)
+        let mut command = Command::new(&config.server_binary);
+        hide_console(&mut command);
+        let mut child = command
             .arg("--model")
             .arg(&config.model_path)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -112,8 +114,21 @@ impl Drop for LlamaServer {
     }
 }
 
+/// llama-server is a console program. Started from a windowed app on
+/// Windows it would open a console window of its own for as long as it runs.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
+
 /// Stop servers left running by a copy of the app that crashed or was force
 /// quit. Each holds a few GB of memory, and nothing else will ever stop them.
+#[cfg(unix)]
 fn reap_orphans(config: &LocalConfig) {
     let Ok(out) = Command::new("/bin/ps").args(["-axo", "pid=,ppid=,command="]).output() else { return };
     let listing = String::from_utf8_lossy(&out.stdout);
@@ -123,9 +138,16 @@ fn reap_orphans(config: &LocalConfig) {
     }
 }
 
+/// Windows doesn't hand orphans to a parent we could look for. The Windows
+/// app puts itself in a job object that ends every child with it instead,
+/// so a server can't outlive the app there in the first place.
+#[cfg(not(unix))]
+fn reap_orphans(_config: &LocalConfig) {}
+
 /// From `ps -axo pid=,ppid=,command=`: llama-servers whose parent is gone
 /// (adopted by launchd) and that are ours, going by the binary they run or
 /// the folder their model is in.
+#[cfg(any(unix, test))]
 fn orphans(ps: &str, server_binary: &std::path::Path, models_dir: Option<&std::path::Path>) -> Vec<u32> {
     // ps pads its columns, so compare with runs of spaces collapsed.
     let squash = |p: &std::path::Path| p.to_string_lossy().split_whitespace().collect::<Vec<_>>().join(" ");
@@ -245,7 +267,9 @@ mod tests {
 
     #[test]
     fn keep_warm_stops_promptly_on_drop() {
-        let client = OpenAiCompatCleaner::new("http://127.0.0.1:9/v1", None, "test").unwrap();
+        // Port 0 fails at once everywhere. A closed port like 9 doesn't on
+        // Windows, which retries a refused connection for about two seconds.
+        let client = OpenAiCompatCleaner::new("http://127.0.0.1:0/v1", None, "test").unwrap();
         let started = Instant::now();
         drop(KeepWarm::spawn(client, Arc::new(Mutex::new(Instant::now()))));
         assert!(started.elapsed() < Duration::from_secs(2));
