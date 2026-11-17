@@ -1,0 +1,69 @@
+[package]
+name = "fnspeak-windows"
+description = "FnSpeak for Windows: the tray app, overlay and settings window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "FnSpeak"
+path = "src/main.rs"
+
+[features]
+default = []
+# What a release ships with: Parakeet on the CPU. Without it the app builds
+# and runs but can't transcribe, which is what CI's quick job checks.
+windows = ["fnspeak-ffi/windows"]
+# Whisper as a second engine. Needs CMake and a C++ toolchain.
+whisper = ["windows", "fnspeak-ffi/windows-whisper"]
+
+# The settings file and the hotkey and resampler logic are plain Rust, so
+# their tests run on every platform.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fnspeak-ffi = { path = "../../crates/fnspeak-ffi" }
+fnspeak-core.workspace = true
+log = "0.4"
+cpal = "0.18.2"
+hound = "3.5.1"
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+bzip2 = "0.6.1"
+tar = "0.4.46"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dwm",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1.34"
