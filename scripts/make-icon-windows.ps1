@@ -19,6 +19,21 @@ $resvg = (Get-Command resvg -ErrorAction SilentlyContinue).Source
 if (-not $resvg) { $resvg = Join-Path $env:USERPROFILE ".cargo/bin/resvg.exe" }
 if (-not (Test-Path $resvg)) { throw "resvg not found; run: cargo install resvg" }
 
+# The artwork sits inside Apple's icon grid, with a margin all round that
+# macOS expects and Windows doesn't: left in, the icon looks small beside
+# others in the taskbar, the tray and Start. Crop to the keycap (824 px of
+# the 1024, from 100,100) with a sliver of air so its edge isn't clipped.
+function Crop-Svg($path, $name) {
+    $text = [System.IO.File]::ReadAllText($path)
+    $from = 'viewBox="0 0 1024 1024"'
+    if (-not $text.Contains($from)) { throw "$path doesn't have the expected viewBox" }
+    $out = Join-Path $work $name
+    [System.IO.File]::WriteAllText($out, $text.Replace($from, 'viewBox="92 92 840 840"'))
+    $out
+}
+$svg = Crop-Svg $svg "icon.svg"
+$small = Crop-Svg $small "icon-small.svg"
+
 $sizes = 16, 24, 32, 48, 64, 128, 256
 $pngs = @()
 foreach ($size in $sizes) {
