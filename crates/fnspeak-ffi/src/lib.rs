@@ -1,6 +1,6 @@
 //! The surface the native shells talk to. Swift bindings are generated with
-//! `uniffi-bindgen` (see `scripts/build-mac.sh`); a C# binding can come from
-//! the same definitions when the Windows shell lands.
+//! `uniffi-bindgen` (see `scripts/build-mac.sh`). The Windows app is Rust and
+//! uses this crate directly as a library.
 
 use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
 use fnspeak_core::apps::AppKnowledge;
@@ -100,7 +100,7 @@ pub struct CloudConfig {
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct LocalModel {
-    /// The `llama-server` binary, usually bundled in the app.
+    /// The `llama-server` binary, bundled in the Mac app; chosen by the user on Windows.
     pub server_binary: String,
     /// GGUF cleanup model.
     pub model_path: String,
@@ -364,7 +364,13 @@ pub struct Term {
 }
 
 /// Which packs `load_word_packs` keeps: a pack can name its platforms.
-const PACK_PLATFORM: &str = if cfg!(target_os = "ios") { "ios" } else { "macos" };
+const PACK_PLATFORM: &str = if cfg!(target_os = "ios") {
+    "ios"
+} else if cfg!(windows) {
+    "windows"
+} else {
+    "macos"
+};
 
 /// A word pack: a shared list of known names (apps, brands) that misheard
 /// spellings are corrected against. See `wordpacks/README.md`.

@@ -1,6 +1,6 @@
 [package]
 name = "fnspeak-ffi"
-description = "UniFFI bindings for the FnSpeak core (Swift today, C# later)"
+description = "The shell-facing FnSpeak engine: UniFFI bindings for the Mac app, a Rust library for the Windows app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,3 +25,7 @@ whisper = ["fnspeak-core/whisper"]
 parakeet = ["fnspeak-core/parakeet"]
 # Everything the Mac app ships with.
 mac = ["whisper", "parakeet", "fnspeak-core/whisper-metal"]
+# What the Windows app ships with: Parakeet on the CPU. Whisper is optional
+# there (`windows-whisper`) since it needs CMake and a C++ build.
+windows = ["parakeet"]
+windows-whisper = ["windows", "whisper"]
