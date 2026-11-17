@@ -154,7 +154,12 @@ fn load_word_packs(engine: &FnSpeakEngine, s: &Settings) {
 /// Work for the engine thread.
 pub enum Job {
     Load(Box<Settings>),
+    /// The cleanup mode, provider or model changed: build a new cleaner.
+    /// Asked for while a load is running, it's applied when that finishes.
     Reconfigure(Box<Settings>),
+    /// History length or word packs changed. Cheap, and leaves the cleaner
+    /// (and its llama-server) alone.
+    Refresh(Box<Settings>),
     /// Start a live dictation once the context arrives. UI Automation can
     /// be slow, so it's gathered elsewhere; this waits for it briefly, then
     /// goes on with `fallback`. Audio pushed meanwhile queues behind.
@@ -202,6 +207,9 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
     let mut loading = false;
     // A reload asked for while one is running starts when it ends.
     let mut queued_load: Option<Box<Settings>> = None;
+    // Likewise a cleanup change made while loading: the load is running
+    // with the old settings, so the change has to be applied after it.
+    let mut queued_reconfigure: Option<Box<Settings>> = None;
     let start_load = |settings: Box<Settings>| {
         report(Event::Status(Status::Loading));
         let me = me.clone();
@@ -221,6 +229,8 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
     while let Ok(job) = rx.recv() {
         match job {
             Job::Load(settings) => {
+                // A load reads every setting, so it covers any queued change.
+                queued_reconfigure = None;
                 if loading {
                     queued_load = Some(settings);
                 } else {
@@ -239,7 +249,9 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 match result {
                     Ok((e, warning)) => {
                         engine = Some(e);
-                        report(Event::Status(Status::Ready { cleanup_warning: warning }));
+                        if queued_load.is_none() && queued_reconfigure.is_none() {
+                            report(Event::Status(Status::Ready { cleanup_warning: warning }));
+                        }
                     }
                     Err(e) => report(Event::Status(Status::Failed(e))),
                 }
@@ -249,9 +261,15 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                         old.shutdown();
                     }
                     start_load(settings);
+                } else if let Some(settings) = queued_reconfigure.take() {
+                    let _ = me.send(Job::Reconfigure(settings));
                 }
             }
             Job::Reconfigure(settings) => {
+                if loading {
+                    queued_reconfigure = Some(settings);
+                    continue;
+                }
                 let Some(e) = &engine else { continue };
                 let result = e.configure_cleanup(mode(&settings.mode), local_model(&settings), cloud_config(&settings));
                 let warning = match result {
@@ -264,6 +282,12 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 let _ = e.purge_history(settings.history_days.max(1));
                 load_word_packs(e, &settings);
                 report(Event::Status(Status::Ready { cleanup_warning: warning }));
+            }
+            Job::Refresh(settings) => {
+                if let Some(e) = &engine {
+                    let _ = e.purge_history(settings.history_days.max(1));
+                    load_word_packs(e, &settings);
+                }
             }
             Job::BeginWith(arrives, fallback) => {
                 session = false;

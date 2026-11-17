@@ -313,8 +313,12 @@ impl App {
             return;
         }
         let task = download::start(item, |item, ok| {
-            if ok && matches!(item, Item::Parakeet | Item::Whisper | Item::Cleanup | Item::General | Item::LlamaServer) {
+            if ok && matches!(item, Item::Parakeet | Item::Whisper) {
                 ipc::tell_tray(ipc::RELOAD_ENGINE, 0);
+            }
+            // Cleanup pieces only need the cleaner rebuilt, not the speech model.
+            if ok && matches!(item, Item::Cleanup | Item::General | Item::LlamaServer) {
+                ipc::tell_tray(ipc::RECONFIGURE_CLEANUP, 0);
             }
         });
         self.downloads.insert(item, task);

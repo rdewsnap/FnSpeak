@@ -102,6 +102,7 @@ struct App {
     taskbar_created: u32,
     msg_settings: u32,
     msg_reload: u32,
+    msg_reconfigure: u32,
     msg_suspend: u32,
     msg_show: u32,
     msg_pause: u32,
@@ -194,6 +195,7 @@ pub fn run() -> i32 {
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
         msg_reload: ipc::message(ipc::RELOAD_ENGINE),
+        msg_reconfigure: ipc::message(ipc::RECONFIGURE_CLEANUP),
         msg_suspend: ipc::message(ipc::SUSPEND_HOTKEY),
         msg_show: ipc::message(ipc::SHOW),
         msg_pause: ipc::message(ipc::TOGGLE_PAUSE),
@@ -461,13 +463,16 @@ impl App {
             || s.custom_base_url != old.custom_base_url
             || s.cleanup_model != old.cleanup_model
             || s.fast_cleanup_model != old.fast_cleanup_model
-            || s.llama_server_path != old.llama_server_path
-            || s.word_pack_choices != old.word_pack_choices
-            || s.history_days != old.history_days;
+            || s.llama_server_path != old.llama_server_path;
+        // These don't touch the cleaner: rebuilding it for each click of
+        // the history stepper would restart llama-server every time.
+        let refresh = s.word_pack_choices != old.word_pack_choices || s.history_days != old.history_days;
         if speech_changed || matches!(self.status, Status::Failed(_)) {
             self.worker.send(Job::Load(Box::new(s.clone())));
         } else if cleanup_changed {
             self.worker.send(Job::Reconfigure(Box::new(s.clone())));
+        } else if refresh {
+            self.worker.send(Job::Refresh(Box::new(s.clone())));
         }
         self.update_icon();
     }
@@ -978,6 +983,10 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     true
                 } else if msg == a.msg_settings {
                     a.settings_changed();
+                    true
+                } else if msg == a.msg_reconfigure {
+                    a.settings = Settings::load(&paths::settings_file());
+                    a.worker.send(Job::Reconfigure(Box::new(a.settings.clone())));
                     true
                 } else if msg == a.msg_reload {
                     a.settings = Settings::load(&paths::settings_file());

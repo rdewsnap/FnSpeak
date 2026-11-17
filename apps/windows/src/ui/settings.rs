@@ -393,9 +393,10 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
                 if kit::button(ui, "Save").clicked() {
                     match secret::write(&app.settings.cloud_provider, key.trim()) {
                         Ok(()) => {
-                            // The key isn't in settings.json, so say something changed.
+                            // The key isn't in settings.json, so ask for the
+                            // cleaner to be rebuilt; the speech model stays loaded.
                             ipc::tell_tray(ipc::SETTINGS_CHANGED, 0);
-                            ipc::tell_tray(ipc::RELOAD_ENGINE, 0);
+                            ipc::tell_tray(ipc::RECONFIGURE_CLEANUP, 0);
                             app.tabs.cloud_notice = Some(("Saved.".into(), true));
                         }
                         Err(e) => app.tabs.cloud_notice = Some((e.to_string(), false)),
