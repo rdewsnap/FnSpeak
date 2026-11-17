@@ -114,6 +114,7 @@ mod tests {
         assert!(needs("So I think we should ship on Friday."));
         // Self-corrections.
         assert!(needs("Let's meet at 3, no wait, 4, in the big conference room."));
+        assert!(needs("Let's meet on Thursday. No, wait, Friday, at the usual place."));
         assert!(needs("Send it to Sam. Actually, send it to Priya instead."));
         // Formatting.
         assert!(needs("Three things. First the demo deck. Second follow up with legal."));

@@ -7,10 +7,12 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static REPAIR_CUES: LazyLock<Regex> = LazyLock::new(|| {
+    // The speech model punctuates as it hears: "no wait" usually arrives as
+    // "No, wait" or "No. Wait", so those cues allow punctuation in between.
     Regex::new(
         r"(?ix)\b(
-            actually | no\s+wait | wait\s+no | scratch\s+that | i\s+mean | instead |
-            sorry | or\s+rather | make\s+that | let\s+me\s+rephrase | correction |
+            actually | no[,.!]?\s+wait | wait[,.!]?\s+no | scratch\s+that | i\s+mean | instead |
+            sorry | or[,]?\s+rather | make\s+that | let\s+me\s+rephrase | correction |
             not\s+\w+[,]?\s+but | never\s*mind | delete\s+that | change\s+that\s+to
         )\b",
     )
@@ -72,6 +74,8 @@ mod tests {
     fn detects_correction_cues() {
         assert!(needs_repair("Send it to Sam. Actually, send it to Priya instead."));
         assert!(needs_repair("meet at 3, no wait, 4"));
+        assert!(needs_repair("Let's meet on Thursday. No, wait, Friday, at the usual place."));
+        assert!(needs_repair("Call it at nine. Wait, no, ten."));
         assert!(needs_repair("Buy milk. Scratch that."));
         assert!(needs_repair("it's not Tuesday, but Wednesday"));
     }
