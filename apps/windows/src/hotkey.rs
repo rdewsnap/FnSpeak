@@ -172,10 +172,12 @@ impl Machine {
         }
     }
 
+    #[cfg(test)]
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    #[cfg(test)]
     pub fn is_hands_free(&self) -> bool {
         self.hands_free
     }
@@ -796,8 +798,8 @@ mod tests {
     #[test]
     fn swallowed_keys_are_not_checked_against_the_keyboard() {
         let mut m = machine(Hotkey::RIGHT_CTRL, Style::Hold, true);
-        key(&mut m, vk::RCONTROL, true, 0);
-        key(&mut m, vk::LSHIFT, true, 10);
+        key(&mut m, vk::LSHIFT, true, 0);
+        key(&mut m, vk::RCONTROL, true, 10);
         // Windows never saw Right Ctrl go down, so it can't be asked about it.
         assert_eq!(m.keys_to_verify(), vec![vk::LSHIFT]);
     }
