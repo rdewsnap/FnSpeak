@@ -88,7 +88,11 @@ Meetings work as on the Mac, without the calendar. Start one from Home, the tray
 
 `fnspeak://` links work for scripts and launchers: `fnspeak://note?text=…` saves a note, `fnspeak://dictate` starts or finishes a dictation, `fnspeak://meeting/start?title=…` and `fnspeak://meeting/stop` start and stop a meeting, and `fnspeak://open?page=notes` opens a page. They can be switched off in Connectors.
 
-Not on Windows yet: calendars and most other connectors, echo cancellation for meetings, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your notes, meetings and dictation history.
+Connectors has the Mac's webhook: notes and finished meetings are posted as JSON (`note.created`, `note.updated` once you stop typing, `meeting.finished`), signed with HMAC-SHA256 when you set a secret, and retried twice. Notes and meetings can be saved as Markdown for Obsidian. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your notes, meetings and dictation history; Settings → MCP has the setup for Claude Desktop, Claude Code, ChatGPT and Codex, Cursor, VS Code and Windsurf, and adds it to Claude Desktop or Cursor for you.
+
+Not on Windows yet: calendars, Apple Notes and the other Apple-only connectors, echo cancellation for meetings, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available.
+
+For testing, `FNSPEAK_DATA_DIR` runs FnSpeak on another data folder: its settings, notes and logs go there, and it keeps apart from the installed FnSpeak (and leaves `fnspeak://` links registered to it), so a test copy can run alongside.
 
 ## How it works
 
