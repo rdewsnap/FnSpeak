@@ -294,7 +294,14 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                kit::button_kind(ui, "New note", Kind::Secondary, Size::Regular, false).on_hover_text(kit::NOT_ON_WINDOWS);
+                // The notes bar lives in the tray app, which opens it.
+                let running = app.status.is_some();
+                let new_note = kit::button_kind(ui, "New note", Kind::Secondary, Size::Regular, running);
+                if !running {
+                    new_note.on_hover_text("FnSpeak isn't running.");
+                } else if new_note.clicked() {
+                    crate::ipc::send_request(&crate::request::Request::NewNote);
+                }
                 kit::button_kind(ui, "Start a meeting", Kind::Secondary, Size::Regular, false).on_hover_text(kit::NOT_ON_WINDOWS);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if kit::text_link(ui, "Change the hotkey…").clicked() {

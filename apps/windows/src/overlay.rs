@@ -533,7 +533,7 @@ impl Pill {
         match &self.state {
             State::Idle if self.expanded => {
                 let button = s(30.0);
-                let actions = [(ICON_MIC, CLICK_DICTATE, true), (ICON_NOTE, CLICK_NOTE, false), (ICON_MEETING, CLICK_MEETING, false)];
+                let actions = [(ICON_MIC, CLICK_DICTATE, true), (ICON_NOTE, CLICK_NOTE, true), (ICON_MEETING, CLICK_MEETING, false)];
                 for (i, (glyph, code, enabled)) in actions.iter().enumerate() {
                     let offset = s(3.0) + i as i32 * (button + s(2.0));
                     let rect = if on_side { RECT { left: s(3.0), top: offset, right: s(3.0) + button, bottom: offset + button } } else { RECT { left: offset, top: s(3.0), right: offset + button, bottom: s(3.0) + button } };

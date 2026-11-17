@@ -31,7 +31,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD};
+use windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Messages posted to the tray's window. wParam carries the detail.
@@ -46,6 +46,7 @@ const WM_KB_ELSEWHERE: u32 = WM_APP + 12;
 const WM_KB_RESET: u32 = WM_APP + 13;
 const WM_KB_REINSTALL: u32 = WM_APP + 14;
 const WM_KB_QUIT: u32 = WM_APP + 15;
+const WM_KB_RAW: u32 = WM_APP + 16;
 
 const TIMER_TAP: usize = 1;
 const TIMER_WATCHDOG: usize = 2;
@@ -171,6 +172,15 @@ pub fn stop() {
     post_thread(WM_KB_QUIT, 0);
 }
 
+/// A window of FnSpeak's own (the notes bar) has the keyboard, or no longer
+/// does. While this process has raw keyboard input registered and one of its
+/// windows is in front, Windows stops calling its low-level hook, so the
+/// hotkey would go deaf inside the notes bar. The raw-input watchdog is
+/// switched off for that while.
+pub fn own_window_focused(focused: bool) {
+    post_thread(WM_KB_RAW, focused as usize);
+}
+
 fn install() -> Option<HHOOK> {
     let module = unsafe { GetModuleHandleW(None) }.ok()?;
     match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), Some(module.into()), 0) } {
@@ -228,6 +238,13 @@ fn run(config: Config) {
             }
             WM_KB_REINSTALL => {
                 with_state(|s| reinstall_hook(s, "asked to"));
+            }
+            WM_KB_RAW => {
+                if let Some(window) = raw_window {
+                    watch_raw_input(window, msg.wParam.0 == 0);
+                }
+                // Keys the hook missed while it was blind aren't its fault.
+                with_state(|s| s.raw_unmatched = None);
             }
             WM_KB_QUIT => break,
             _ => unsafe {
@@ -385,11 +402,22 @@ fn create_raw_input_window() -> Option<HWND> {
         let class = WNDCLASSW { lpfnWndProc: Some(raw_proc), hInstance: instance.into(), lpszClassName: w!("FnSpeakRawInput"), ..Default::default() };
         RegisterClassW(&class);
         let window = CreateWindowExW(WS_EX_TOOLWINDOW, w!("FnSpeakRawInput"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()?;
-        let device = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: window };
-        if let Err(e) = RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
+        watch_raw_input(window, true);
+        Some(window)
+    }
+}
+
+/// Start or stop hearing raw keyboard input.
+fn watch_raw_input(window: HWND, on: bool) {
+    let device = if on {
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: window }
+    } else {
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() }
+    };
+    if let Err(e) = unsafe { RegisterRawInputDevices(&[device], std::mem::size_of::<RAWINPUTDEVICE>() as u32) } {
+        if on {
             log::warn!("Raw keyboard input isn't available, so a removed hook won't be noticed: {e}");
         }
-        Some(window)
     }
 }
 

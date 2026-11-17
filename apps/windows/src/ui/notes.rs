@@ -163,7 +163,9 @@ fn reload(app: &mut App) {
     if let Some(editor) = &state.editor {
         if !editor.dirty {
             match state.notes.iter().find(|n| n.id == editor.id) {
-                Some(note) if note.updated_at != editor.updated_at => state.editor = Some(Editor::new(note)),
+                // Times are whole seconds, and a title can land in the same
+                // second as the save it follows, so compare the words too.
+                Some(note) if note.updated_at != editor.updated_at || note.title != editor.title || note.body_md != editor.body => state.editor = Some(Editor::new(note)),
                 None if store.note(editor.id).is_none() => state.editor = None,
                 _ => {}
             }

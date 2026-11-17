@@ -2,6 +2,8 @@
 //! Markdown export are plain Rust, tested on every platform; the store is
 //! Windows-only like the rest of the app.
 
+#[cfg(windows)]
+pub mod bar;
 pub mod export;
 pub mod markdown;
 #[cfg(windows)]

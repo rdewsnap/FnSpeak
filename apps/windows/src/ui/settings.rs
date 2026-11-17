@@ -5,8 +5,8 @@
 use super::kit::{self, Kind, Size, TagKind};
 use super::pages::{add_app_menu, model_download_row};
 use super::theme::{fonts, icon, p};
-use super::{data, App, Tab};
-use crate::config::{self, mods, Hotkey, HOTKEY_PRESETS, NO_SOUND, SOUNDS};
+use super::{data, App, RecorderFor, Tab};
+use crate::config::{self, Hotkey, HOTKEY_PRESETS, NO_SOUND, SOUNDS};
 use crate::download::Item;
 use crate::{audio, autostart, ipc, logging, paths, secret, sounds};
 use eframe::egui::{self, Align, Layout, RichText};
@@ -25,6 +25,8 @@ pub struct State {
     pub mcp_client: String,
     pub mcp_notice: Option<String>,
     pub copied: Option<std::time::Instant>,
+    pub notes_shortcut_error: Option<String>,
+    pub notes_export_status: Option<String>,
 }
 
 pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
@@ -142,7 +144,7 @@ pub fn hotkey_section(app: &mut App, rows: &mut kit::Rows) {
         app.stop_recorder();
     }
     if app.settings.hotkey_preset == "custom" {
-        let recording = app.recorder.is_some();
+        let recording = app.recorder.as_ref().is_some_and(|r| r.target == RecorderFor::Dictation);
         let label = if recording { "Press a shortcut…".to_string() } else { app.settings.custom_hotkey().display_name() };
         let mut toggle = false;
         rows.labeled("Shortcut", |ui| {
@@ -152,14 +154,14 @@ pub fn hotkey_section(app: &mut App, rows: &mut kit::Rows) {
                 }
             });
         });
-        if let Some(error) = app.recorder.as_ref().and_then(|r| r.error.clone()) {
+        if let Some(error) = app.recorder.as_ref().filter(|r| r.target == RecorderFor::Dictation).and_then(|r| r.error.clone()) {
             rows.row(|ui| kit::colored_note(ui, &error, p().warning));
         }
         if toggle {
             if recording {
                 app.stop_recorder();
             } else {
-                app.start_recorder();
+                app.start_recorder(RecorderFor::Dictation);
             }
         }
     }
@@ -554,22 +556,118 @@ fn index_projects(app: &mut App) -> String {
     }
 }
 
-// ---- Not on Windows yet ----
+// ---- Notes ----
 
 fn notes(app: &mut App, ui: &mut egui::Ui) {
-    let shortcut = Hotkey { vk: app.settings.notes_hotkey_key_code, modifiers: app.settings.notes_hotkey_modifiers & mods::ALL }.display_name();
     kit::form(ui, |ui| {
-        kit::section(ui, Some("Notes bar"), |rows| {
-            rows.value("Open with", &shortcut);
-            rows.unavailable("Appears");
-            rows.unavailable("Start listening when the notes bar opens");
-            rows.unavailable("Write titles with the cleanup model");
-            rows.note("The notes bar isn't on Windows yet. Notes you take on a Mac sync once sync comes to Windows.");
+        kit::section(ui, Some("Notes bar"), |rows| notes_bar_section(app, rows));
+        kit::section(ui, Some("Dictations"), |rows| {
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    let on = app.settings.save_dictations_as_notes;
+                    ui.label(RichText::new("Also save every dictation longer than").font(fonts::body()));
+                    ui.add_enabled(on, egui::DragValue::new(&mut app.settings.dictation_note_min_words).range(1..=10_000));
+                    ui.label(RichText::new("words as a note").font(fonts::body()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut app.settings.save_dictations_as_notes, true));
+                });
+            });
+            rows.note("You can always keep one with Save last dictation as note in the tray menu.");
         });
-        kit::section(ui, Some("Dictations"), |rows| rows.unavailable("Also keep long dictations as notes"));
-        kit::section(ui, Some("Markdown files"), |rows| rows.unavailable("Export to"));
+        kit::section(ui, Some("Markdown files"), |rows| export_section(app, rows));
     });
 }
+
+fn notes_bar_section(app: &mut App, rows: &mut kit::Rows) {
+    let recording = app.recorder.as_ref().is_some_and(|r| r.target == RecorderFor::Notes);
+    let label = if recording { "Press a shortcut…".to_string() } else { app.settings.notes_hotkey().display_name() };
+    let mut toggle = false;
+    rows.labeled("Open with", |ui| {
+        if kit::button(ui, &label).clicked() {
+            toggle = true;
+        }
+    });
+    let problem = app
+        .recorder
+        .as_ref()
+        .filter(|r| r.target == RecorderFor::Notes)
+        .and_then(|r| r.error.clone())
+        .or_else(|| app.tabs.notes_shortcut_error.clone())
+        .or_else(|| app.settings.notes_hotkey_conflicts().then(|| "That's also the dictation hotkey, so it won't open the bar.".to_string()))
+        .or_else(|| app.status.as_ref().and_then(|s| s.notes_hotkey_problem.clone()));
+    if let Some(problem) = problem {
+        rows.row(|ui| kit::colored_note(ui, &problem, p().warning));
+    }
+    if toggle {
+        if recording {
+            app.stop_recorder();
+        } else {
+            app.tabs.notes_shortcut_error = None;
+            app.start_recorder(RecorderFor::Notes);
+        }
+    }
+    rows.picker("Appears", &mut app.settings.notes_bar_position, &opts(&[("pill", "Near the pill"), ("center", "Center of the screen"), ("top", "Top of the screen")]), 200.0);
+    rows.toggle("Start listening when the notes bar opens", &mut app.settings.notes_auto_listen);
+    rows.toggle("Write titles with the cleanup model", &mut app.settings.notes_auto_title);
+    rows.note(if app.settings.notes_auto_title {
+        "A note is saved right away with its first line as the title, then retitled in the background."
+    } else {
+        "The first line of a note is its title."
+    });
+    let how = if app.settings.notes_auto_listen {
+        "Open the bar and start talking. Press the shortcut again to stop, or Enter to save what you said.".to_string()
+    } else {
+        format!("Hold {} while the bar is open to dictate into it.", app.settings.hotkey().display_name())
+    };
+    rows.note(&format!("{how} Start with / or ? to search. #words become tags and lines starting with - [ ] become tasks."));
+}
+
+fn export_section(app: &mut App, rows: &mut kit::Rows) {
+    let folder = app.settings.notes_export_folder.clone();
+    let mut export_now = false;
+    rows.labeled("Export to", |ui| {
+        if !folder.is_empty() && kit::button_kind(ui, "Turn Off", Kind::Secondary, Size::Small, true).clicked() {
+            app.settings.notes_export_folder.clear();
+            app.tabs.notes_export_status = None;
+        }
+        if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+            if let Some(path) = data::choose_folder() {
+                app.settings.notes_export_folder = path.display().to_string();
+                export_now = true;
+            }
+        }
+        let shown = if folder.is_empty() { "Off".to_string() } else { paths::tilde(std::path::Path::new(&folder)) };
+        ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft)).on_hover_text(&folder);
+    });
+    rows.note("Each note is kept in sync as title-id.md with front matter (title, created, updated, tags, source), ready for Obsidian or any Markdown editor.");
+    if !app.settings.notes_export_folder.is_empty() {
+        rows.row(|ui| {
+            ui.horizontal(|ui| {
+                if kit::button(ui, "Export All Notes Now").clicked() {
+                    export_now = true;
+                }
+                if let Some(status) = &app.tabs.notes_export_status {
+                    kit::note(ui, status);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if kit::button(ui, "Show in File Explorer").clicked() {
+                        data::open_folder(std::path::Path::new(&app.settings.notes_export_folder));
+                    }
+                });
+            });
+        });
+    }
+    if export_now {
+        let folder = app.settings.notes_export_folder.clone();
+        app.tabs.notes_export_status = Some(match app.data.notes().map(|s| s.export_all(&folder)) {
+            Some(Ok(1)) => "Exported 1 note".into(),
+            Some(Ok(n)) => format!("Exported {n} notes"),
+            Some(Err(e)) => format!("Couldn't export: {e}"),
+            None => "Couldn't export: notes aren't available".into(),
+        });
+    }
+}
+
+// ---- Not on Windows yet ----
 
 fn meetings(_app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {

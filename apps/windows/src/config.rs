@@ -100,6 +100,18 @@ impl Hotkey {
         text + &key_name(self.vk)
     }
 
+    /// The modifiers as RegisterHotKey wants them (MOD_ALT is 1 there and
+    /// MOD_CONTROL 2, the other way round from `mods`).
+    pub fn register_modifiers(self) -> u32 {
+        let mut result = 0;
+        for (ours, theirs) in [(mods::ALT, 0x1), (mods::CTRL, 0x2), (mods::SHIFT, 0x4), (mods::WIN, 0x8)] {
+            if self.modifiers & ours != 0 {
+                result |= theirs;
+            }
+        }
+        result
+    }
+
     /// Why a key combination can't be the hotkey, or None if it can.
     pub fn problem(vk: u32, modifiers: u32) -> Option<&'static str> {
         let function_key = (vk::F1..=vk::F24).contains(&vk);
@@ -486,6 +498,22 @@ impl Settings {
         }
     }
 
+    /// The shortcut that opens the notes bar.
+    pub fn notes_hotkey(&self) -> Hotkey {
+        Hotkey { vk: self.notes_hotkey_key_code, modifiers: self.notes_hotkey_modifiers & mods::ALL }
+    }
+
+    pub fn set_notes_hotkey(&mut self, key: Hotkey) {
+        self.notes_hotkey_key_code = key.vk;
+        self.notes_hotkey_modifiers = key.modifiers;
+    }
+
+    /// The notes shortcut is the dictation hotkey too, so it can't open the
+    /// bar (NotesController.conflict on the Mac).
+    pub fn notes_hotkey_conflicts(&self) -> bool {
+        self.notes_hotkey() == self.hotkey()
+    }
+
     pub fn category_style(&self, category: AppCategory) -> String {
         self.category_styles.get(category.key()).cloned().unwrap_or_else(|| category.default_style().into())
     }
@@ -589,6 +617,29 @@ mod tests {
         assert!(Hotkey::problem(0x56, mods::CTRL).is_some());
         assert!(Hotkey::problem(0x7C, 0).is_none());
         assert!(Hotkey::problem(vk::SPACE, mods::CTRL | mods::ALT).is_none());
+    }
+
+    #[test]
+    fn keeps_the_notes_shortcut_apart_from_dictation() {
+        let mut s = Settings::default();
+        assert_eq!(s.notes_hotkey(), Hotkey { vk: vk::SPACE, modifiers: mods::CTRL | mods::ALT });
+        assert!(!s.notes_hotkey_conflicts());
+        // The default custom dictation key is Ctrl+Alt+Space too.
+        s.hotkey_preset = "custom".into();
+        assert!(s.notes_hotkey_conflicts());
+        s.set_notes_hotkey(Hotkey { vk: 0x4E, modifiers: mods::CTRL | mods::SHIFT });
+        assert!(!s.notes_hotkey_conflicts());
+        s.hotkey_preset = "controlSpace".into();
+        s.set_notes_hotkey(Hotkey::CONTROL_SPACE);
+        assert!(s.notes_hotkey_conflicts());
+    }
+
+    #[test]
+    fn maps_modifiers_for_register_hotkey() {
+        assert_eq!(Hotkey { vk: vk::SPACE, modifiers: mods::CTRL | mods::ALT }.register_modifiers(), 0x3);
+        assert_eq!(Hotkey { vk: 0x4E, modifiers: mods::CTRL }.register_modifiers(), 0x2);
+        assert_eq!(Hotkey { vk: 0x4E, modifiers: mods::ALT | mods::SHIFT | mods::WIN }.register_modifiers(), 0xD);
+        assert_eq!(Hotkey { vk: 0x7C, modifiers: 0 }.register_modifiers(), 0);
     }
 
     #[test]

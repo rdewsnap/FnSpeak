@@ -92,6 +92,8 @@ pub struct Status {
     pub last_dictation: Option<String>,
     /// The keyboard hook is in place.
     pub hook_installed: bool,
+    /// Why the notes shortcut couldn't be registered, if it couldn't.
+    pub notes_hotkey_problem: Option<String>,
 }
 
 fn status_file() -> std::path::PathBuf {

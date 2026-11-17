@@ -10,6 +10,7 @@ use crate::engine::{self, Event, Job, Status, Worker};
 use crate::hotkey::{self, Action, Config};
 use crate::insert::{self, Method, Outcome};
 use crate::links::{self, Link};
+use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, Pill, State};
 use crate::request::Request;
@@ -28,6 +29,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -46,6 +48,15 @@ const NIN_KEYSELECT_: u32 = WM_USER + 1;
 
 const TIMER_LEVEL: usize = 10;
 const TIMER_WATCH: usize = 11;
+/// Search a moment after the notes bar's text stops changing.
+const TIMER_BAR_SEARCH: usize = 12;
+/// Put the bar away a moment after "Saved".
+const TIMER_BAR_SAVED: usize = 13;
+/// Keep the bar's microphone button in step with dictation.
+const TIMER_BAR_MIC: usize = 14;
+
+/// RegisterHotKey's id for the notes shortcut.
+const NOTES_HOTKEY: i32 = 1;
 
 // Menu commands.
 const CMD_OPEN: usize = 100;
@@ -105,6 +116,10 @@ struct App {
     learned: Vec<(String, String)>,
     /// notes.db, for the notes FnSpeak saves from here.
     notes: Option<Store>,
+    notes_bar: Box<NotesBar>,
+    /// The notes shortcut as registered, so it's only redone when it changes.
+    notes_hotkey: Option<crate::config::Hotkey>,
+    notes_hotkey_problem: Option<String>,
     /// Links that arrived while the engine was loading.
     waiting_links: Vec<String>,
     icon_added: bool,
@@ -212,6 +227,7 @@ pub fn run(link: Option<String>) -> i32 {
     keyboard::start(window, hotkey_config(&settings));
     let pill = Pill::new(window, look(&settings));
     let bar = CopyBar::new(window);
+    let notes_bar = NotesBar::new(window);
     unsafe {
         let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
     }
@@ -232,6 +248,9 @@ pub fn run(link: Option<String>) -> i32 {
         recent: VecDeque::new(),
         learned: Vec::new(),
         notes: Store::open(),
+        notes_bar,
+        notes_hotkey: None,
+        notes_hotkey_problem: None,
         waiting_links: Vec::new(),
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
@@ -247,6 +266,7 @@ pub fn run(link: Option<String>) -> i32 {
         settings,
     };
     app.update_icon();
+    app.register_notes_hotkey();
     app.write_status();
     // Engine start-up runs on its own threads; the tray is usable at once.
     app.worker.send(Job::Load(Box::new(app.settings.clone())));
@@ -488,6 +508,7 @@ impl App {
             pid: std::process::id(),
             last_dictation: self.last_dictation.clone(),
             hook_installed: true,
+            notes_hotkey_problem: self.notes_hotkey_problem.clone(),
         });
     }
 
@@ -523,6 +544,7 @@ impl App {
             self.worker.send(Job::Refresh(Box::new(s.clone())));
         }
         self.update_icon();
+        self.register_notes_hotkey();
     }
 
     // ---- Dictation ----
@@ -714,6 +736,9 @@ impl App {
             }
         };
         let Some(pending) = pending else { return };
+        // The notes bar has the keyboard: the words go into it, as the Mac's
+        // insertDictation does, not through the clipboard.
+        let into_bar = self.notes_bar.wants_dictation();
         // With a cleanup mode on, no cleaner means the model was too slow or
         // failed and the instant filter's text was used instead.
         let missing = if self.settings.mode == "filterOnly" { "no model" } else { "fell back to the filter" };
@@ -731,10 +756,19 @@ impl App {
         let send = dictation.press_enter && self.settings.allow_send_command;
         if dictation.insert.is_empty() {
             // "Send it" on its own sends what's already typed.
-            if send {
+            if send && !into_bar {
                 insert::press_return();
             }
             return self.pill.show(State::Hidden);
+        }
+        if into_bar {
+            self.notes_bar.insert_dictation(&dictation.insert);
+            self.notes_bar.started_mic = false;
+            self.pill.show(State::Pasted);
+            if std::mem::take(&mut self.notes_bar.save_after_dictation) {
+                self.submit_note();
+            }
+            return;
         }
         // Where it goes is decided off this thread: asking UI Automation
         // what has focus can take a moment.
@@ -886,7 +920,8 @@ impl App {
                     self.start_hands_free();
                 }
             }
-            overlay::CLICK_NOTE | overlay::CLICK_MEETING | overlay::CLICK_ADD_NOTE => {
+            overlay::CLICK_NOTE => self.new_note(),
+            overlay::CLICK_MEETING | overlay::CLICK_ADD_NOTE => {
                 self.pill.show(State::Message("Notes and meetings aren't on Windows yet".into()));
             }
             overlay::CLICK_COPY => {
@@ -927,6 +962,7 @@ impl App {
     fn on_request(&mut self, request: Request) {
         match request {
             Request::Link { url } => self.on_link(url),
+            Request::NewNote => self.new_note(),
             Request::Retitle { id, current } => self.worker.send(Job::Retitle { id, current, export_folder: self.settings.notes_export_folder.clone() }),
         }
     }
@@ -951,7 +987,7 @@ impl App {
         log::info!("Link: fnspeak://{host}");
         match link {
             Link::Note(text) => {
-                self.save_note(&text, NoteSource::Quick);
+                let _ = self.save_note(&text, NoteSource::Quick);
             }
             Link::Dictate => self.toggle_dictation(),
             Link::Open(page) => ipc::open_window(&page),
@@ -977,25 +1013,180 @@ impl App {
 
     /// Save text as a note now, titled by its first line, then have the
     /// cleanup model write a better title when that's on, as the notes bar
-    /// does on the Mac. The note's id, or None if it couldn't be saved.
-    fn save_note(&mut self, text: &str, source: NoteSource) -> Option<i64> {
-        let Some(store) = &self.notes else {
-            log::error!("Couldn't save a note: notes aren't available");
-            return None;
-        };
-        match store.create_text(text, source, &self.settings.notes_export_folder) {
-            Ok(note) => {
-                log::info!("Saved note {}", note.id);
-                if self.settings.notes_auto_title {
-                    self.worker.send(Job::Retitle { id: note.id, current: note.title, export_folder: self.settings.notes_export_folder.clone() });
+    /// does on the Mac. The note's id, or why it couldn't be saved.
+    fn save_note(&mut self, text: &str, source: NoteSource) -> Result<i64, String> {
+        let Some(store) = &self.notes else { return Err("notes aren't available".into()) };
+        let note = store.create_text(text, source, &self.settings.notes_export_folder).inspect_err(|e| log::error!("Couldn't save a note: {e}"))?;
+        log::info!("Saved note {}", note.id);
+        if self.settings.notes_auto_title {
+            self.worker.send(Job::Retitle { id: note.id, current: note.title, export_folder: self.settings.notes_export_folder.clone() });
+        }
+        Ok(note.id)
+    }
+
+    // ---- The notes bar ----
+
+    /// The notes shortcut, registered with Windows rather than watched by the
+    /// keyboard hook, as NotesHotkey.swift uses RegisterEventHotKey. Not when
+    /// it's the dictation hotkey too, or a lone modifier key.
+    fn register_notes_hotkey(&mut self) {
+        let key = self.settings.notes_hotkey();
+        let wanted = (!self.settings.notes_hotkey_conflicts() && !key.is_modifier_only()).then_some(key);
+        if wanted == self.notes_hotkey && self.notes_hotkey_problem.is_none() {
+            return;
+        }
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.window), NOTES_HOTKEY);
+        }
+        self.notes_hotkey = None;
+        self.notes_hotkey_problem = None;
+        if let Some(key) = wanted {
+            let modifiers = HOT_KEY_MODIFIERS(key.register_modifiers()) | MOD_NOREPEAT;
+            match unsafe { RegisterHotKey(Some(self.window), NOTES_HOTKEY, modifiers, key.vk) } {
+                Ok(()) => self.notes_hotkey = Some(key),
+                Err(e) => {
+                    log::warn!("Couldn't register the notes shortcut {}: {e}", key.display_name());
+                    self.notes_hotkey_problem = Some(format!("{} is in use by another app. Pick another shortcut.", key.display_name()));
                 }
-                Some(note.id)
-            }
-            Err(e) => {
-                log::error!("Couldn't save a note: {e}");
-                None
             }
         }
+        self.write_status();
+    }
+
+    fn bar_look(&self) -> bar::Look {
+        let dark = match self.settings.appearance.as_str() {
+            "dark" => true,
+            "light" => false,
+            _ => win::apps_use_dark_theme(),
+        };
+        bar::Look { position: self.settings.notes_bar_position.clone(), overlay_position: self.settings.overlay_position.clone(), dark }
+    }
+
+    /// The shortcut: open the bar already listening. Pressed again it stops
+    /// listening, so the words land in the bar, and once more puts it away
+    /// (NotesBar.shortcutPressed).
+    fn notes_shortcut(&mut self, pressed: Instant) {
+        let open = self.notes_bar.has_focus();
+        if !self.settings.notes_auto_listen {
+            return if open { self.hide_notes_bar(true) } else { self.show_notes_bar(false, pressed) };
+        }
+        if open {
+            if self.phase == Phase::Listening {
+                self.notes_mic();
+            } else {
+                self.hide_notes_bar(true);
+            }
+            return;
+        }
+        self.show_notes_bar(true, pressed);
+    }
+
+    /// New note, from the pill, the menu or the window: the bar, listening
+    /// when that's on.
+    fn new_note(&mut self) {
+        self.show_notes_bar(true, Instant::now());
+    }
+
+    fn show_notes_bar(&mut self, listen: bool, pressed: Instant) {
+        let look = self.bar_look();
+        self.notes_bar.show(&look, pressed);
+        unsafe {
+            SetTimer(Some(self.window), TIMER_BAR_MIC, 200, None);
+        }
+        if listen && self.settings.notes_auto_listen && self.phase != Phase::Listening {
+            self.toggle_dictation();
+            self.notes_bar.started_mic = self.phase == Phase::Listening;
+        }
+        self.notes_bar.set_listening(self.phase == Phase::Listening);
+    }
+
+    fn hide_notes_bar(&mut self, restore_focus: bool) {
+        // A dictation the bar started has nowhere to go once it's gone.
+        if self.notes_bar.started_mic && self.phase == Phase::Listening {
+            keyboard::recording_ended();
+            self.cancel_recording();
+        }
+        self.notes_bar.started_mic = false;
+        self.notes_bar.save_after_dictation = false;
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_BAR_MIC);
+            let _ = KillTimer(Some(self.window), TIMER_BAR_SEARCH);
+        }
+        self.notes_bar.hide(restore_focus);
+    }
+
+    /// The bar's microphone: start or finish a dictation into it.
+    fn notes_mic(&mut self) {
+        self.toggle_dictation();
+        self.notes_bar.set_listening(self.phase == Phase::Listening);
+    }
+
+    fn on_notes_bar(&mut self, code: usize) {
+        match code {
+            bar::BAR_SUBMIT => self.submit_note(),
+            bar::BAR_CLOSE => self.hide_notes_bar(true),
+            bar::BAR_MIC => self.notes_mic(),
+            bar::BAR_OPEN => self.open_bar_hit(),
+            bar::BAR_TEXT => unsafe {
+                if self.notes_bar.query().is_some() {
+                    SetTimer(Some(self.window), TIMER_BAR_SEARCH, 120, None);
+                }
+            },
+            // Clicked away from an empty bar: put it away. With text in it,
+            // leave it up so nothing is lost.
+            bar::BAR_DEACTIVATED if self.notes_bar.is_visible() && self.notes_bar.phase == BarPhase::Editing && self.notes_bar.text().trim().is_empty() => {
+                self.hide_notes_bar(false);
+            }
+            _ => {}
+        }
+    }
+
+    fn search_bar(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_BAR_SEARCH);
+        }
+        let Some(query) = self.notes_bar.query() else { return };
+        let hits = self.notes.as_ref().map(|s| s.search(&query, 5)).unwrap_or_default();
+        self.notes_bar.set_hits(hits);
+    }
+
+    /// Enter in the bar (NotesBar.submit).
+    fn submit_note(&mut self) {
+        if self.notes_bar.query().is_some() {
+            return self.open_bar_hit();
+        }
+        // Still talking: finish the dictation first, and save when it lands.
+        if self.notes_bar.phase == BarPhase::Editing && self.phase == Phase::Listening {
+            self.notes_bar.save_after_dictation = true;
+            self.notes_bar.started_mic = false;
+            return self.notes_mic();
+        }
+        let text = self.notes_bar.text().trim().to_string();
+        if text.is_empty() || self.notes_bar.phase != BarPhase::Editing {
+            return;
+        }
+        self.notes_bar.set_phase(BarPhase::Saving);
+        match self.save_note(&text, NoteSource::Quick) {
+            Ok(_) => {
+                self.notes_bar.set_phase(BarPhase::Saved);
+                unsafe {
+                    SetTimer(Some(self.window), TIMER_BAR_SAVED, 600, None);
+                }
+            }
+            Err(e) => {
+                self.notes_bar.set_phase(BarPhase::Editing);
+                self.notes_bar.set_error(Some(format!("Couldn't save: {e}")));
+            }
+        }
+    }
+
+    /// Open the chosen search hit on the Notes page.
+    fn open_bar_hit(&mut self) {
+        let Some(hit) = self.notes_bar.selected_hit() else { return };
+        let page = hit.note_id.map(|id| format!("note:{id}")).unwrap_or_else(|| "notesPage".into());
+        self.notes_bar.reset();
+        self.hide_notes_bar(false);
+        ipc::open_window(&page);
     }
 
     fn on_engine(&mut self, event: Event) {
@@ -1063,6 +1254,18 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             with_app(|a| a.on_overlay_click(wparam.0));
             LRESULT(0)
         }
+        bar::WM_NOTES_BAR => {
+            with_app(|a| a.on_notes_bar(wparam.0));
+            LRESULT(0)
+        }
+        // The notes shortcut, unless the hotkey recorder is listening for keys.
+        WM_HOTKEY if wparam.0 as i32 == NOTES_HOTKEY => {
+            if !keyboard::shared().suspended.load(Ordering::Relaxed) {
+                let pressed = Instant::now();
+                with_app(|a| a.notes_shortcut(pressed));
+            }
+            LRESULT(0)
+        }
         WM_ENGINE | WM_INSERTED | WM_REQUEST => {
             let items: Vec<Inbox> = inbox().lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
             for item in items {
@@ -1110,6 +1313,20 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 }
                 TIMER_WATCH => {
                     with_app(|a| a.on_watch_tick());
+                }
+                TIMER_BAR_SEARCH => {
+                    with_app(|a| a.search_bar());
+                }
+                TIMER_BAR_SAVED => {
+                    let _ = KillTimer(Some(window), TIMER_BAR_SAVED);
+                    with_app(|a| {
+                        if a.notes_bar.phase == BarPhase::Saved {
+                            a.hide_notes_bar(true);
+                        }
+                    });
+                }
+                TIMER_BAR_MIC => {
+                    with_app(|a| a.notes_bar.set_listening(a.phase == Phase::Listening));
                 }
                 99 => PostQuitMessage(0),
                 _ => {}

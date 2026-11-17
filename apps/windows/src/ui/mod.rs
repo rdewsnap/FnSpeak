@@ -164,8 +164,16 @@ pub const HELP_URL: &str = "https://github.com/rdewsnap/FnSpeak#readme";
 pub const REPO_URL: &str = "https://github.com/rdewsnap/FnSpeak";
 pub const RELEASES_URL: &str = "https://github.com/rdewsnap/FnSpeak/releases";
 
+/// Which shortcut the recorder is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecorderFor {
+    Dictation,
+    Notes,
+}
+
 /// The hotkey recorder, after HotkeyRecorder.swift.
 pub struct Recorder {
+    pub target: RecorderFor,
     /// Keys down on the last look.
     down: [bool; 256],
     /// A modifier key down on its own; it becomes the shortcut if released
@@ -367,14 +375,15 @@ impl App {
         }
     }
 
-    pub fn start_recorder(&mut self) {
-        // The tray's hook would otherwise act on (and hold back) the keys pressed.
+    pub fn start_recorder(&mut self, target: RecorderFor) {
+        // The tray's hook would otherwise act on (and hold back) the keys
+        // pressed, and its notes shortcut open the bar.
         ipc::tell_tray(ipc::SUSPEND_HOTKEY, 1);
         let mut down = [false; 256];
         for (vk, slot) in down.iter_mut().enumerate() {
             *slot = key_down(vk as u32);
         }
-        self.recorder = Some(Recorder { down, pending_modifier: None, error: None, started: Instant::now() });
+        self.recorder = Some(Recorder { target, down, pending_modifier: None, error: None, started: Instant::now() });
     }
 
     pub fn stop_recorder(&mut self) {
@@ -427,8 +436,17 @@ impl App {
             }
         }
         if let Some(key) = captured {
+            let target = rec.target;
             self.stop_recorder();
-            self.settings.set_custom_hotkey(key);
+            match target {
+                RecorderFor::Dictation => self.settings.set_custom_hotkey(key),
+                // Windows can't register a lone modifier key as a shortcut.
+                RecorderFor::Notes if key.is_modifier_only() => self.tabs.notes_shortcut_error = Some("Use a key with modifiers, like Ctrl+Alt+Space.".into()),
+                RecorderFor::Notes => {
+                    self.tabs.notes_shortcut_error = None;
+                    self.settings.set_notes_hotkey(key);
+                }
+            }
         }
     }
 

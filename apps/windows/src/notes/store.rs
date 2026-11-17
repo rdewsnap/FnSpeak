@@ -77,6 +77,15 @@ impl Store {
         self.db.export_meeting_markdown(id).ok()
     }
 
+    /// Write every note to the export folder. How many were written.
+    pub fn export_all(&self, folder: &str) -> Result<usize, String> {
+        let all = self.db.notes(i64::MAX as usize).map_err(|e| e.to_string())?;
+        for note in &all {
+            write_export(note, folder).map_err(|e| e.to_string())?;
+        }
+        Ok(all.len())
+    }
+
 }
 
 /// The same note as a draft, for edits that change one field.

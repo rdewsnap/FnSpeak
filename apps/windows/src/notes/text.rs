@@ -90,6 +90,12 @@ pub fn first_line_title(text: &str) -> String {
     }
 }
 
+/// The notes bar's search query, when the text starts with `/` or `?`.
+pub fn search_query(text: &str) -> Option<String> {
+    let rest = text.strip_prefix('/').or_else(|| text.strip_prefix('?'))?;
+    Some(rest.trim().to_string())
+}
+
 pub fn word_count(text: &str) -> usize {
     text.split_whitespace().count()
 }
@@ -179,6 +185,14 @@ mod tests {
         let made = input("  Groceries #home\n[] milk  ", false);
         assert_eq!(made, Input { title: "Groceries #home".into(), body: "Groceries #home\n- [ ] milk".into(), tags: vec!["home".into()] });
         assert_eq!(input("Plan the week", true).title, "");
+    }
+
+    #[test]
+    fn searches_after_a_slash_or_question_mark() {
+        assert_eq!(search_query("/ milk "), Some("milk".into()));
+        assert_eq!(search_query("?"), Some(String::new()));
+        assert_eq!(search_query("buy milk"), None);
+        assert_eq!(search_query(" /not at the start"), None);
     }
 
     #[test]
