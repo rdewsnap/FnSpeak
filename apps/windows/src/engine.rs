@@ -121,7 +121,22 @@ pub fn load(s: &Settings) -> Result<(Arc<FnSpeakEngine>, Option<String>), String
     };
     let _ = engine.0.purge_history(s.history_days.max(1));
     load_word_packs(&engine.0, s);
+    index_projects(&engine.0, s);
     Ok(engine)
+}
+
+/// Names from the projects folder, read again at each launch as the Mac does.
+fn index_projects(engine: &FnSpeakEngine, s: &Settings) {
+    if s.projects_folder.is_empty() || !std::path::Path::new(&s.projects_folder).is_dir() {
+        return;
+    }
+    match fnspeak_ffi::scan_projects(s.projects_folder.clone()) {
+        Ok(terms) => {
+            let found = engine.replace_terms(fnspeak_ffi::TermSource::Project, terms).unwrap_or(0);
+            log::info!("Indexed {found} project names");
+        }
+        Err(e) => log::warn!("Couldn't index the projects folder: {e}"),
+    }
 }
 
 fn load_word_packs(engine: &FnSpeakEngine, s: &Settings) {
