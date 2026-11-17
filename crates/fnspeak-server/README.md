@@ -7,6 +7,7 @@ The optional backend behind FnSpeak Cloud. The app is fully usable without it; t
 - **Search** across everything you can see: SQLite FTS5 or Postgres full-text search.
 - **Team glossary**: names and jargon your teammates' apps pull into their vocabulary.
 - **Team snippets**: trigger phrases that expand to saved text in every teammate's dictations.
+- **Word pack choices**: which word packs are on for your Mac, iPhone and PC, the same on every device.
 - **Hosted cleanup and meeting summaries**, forwarded to Anthropic or any OpenAI-compatible endpoint.
 - **Hosted dictation**: audio from a phone keyboard is transcribed by an OpenAI-compatible speech-to-text API, then cleaned up.
 - **MCP** at `/mcp`, so an AI assistant can search and read your notes, meetings and summaries.
@@ -75,6 +76,8 @@ Everything except sign-in and `/healthz` takes `Authorization: Bearer <token>`. 
 | `GET /v1/glossary` | Glossary terms from all your teams |
 | `GET/POST /v1/teams/{id}/snippets`, `PATCH/DELETE …/snippets/{id}` | Team snippets: `{trigger, text}`. Any member adds; admins or whoever added one change or remove it |
 | `GET /v1/snippets` | Snippets from all your teams, each with `can_edit` for you |
+| `GET /v1/word-pack-choices` | Your word pack choices on every platform: `{choices: [{pack_id, platform, enabled, updated_at}]}` |
+| `POST /v1/word-pack-choices` `{choices}` | Store changed choices, up to 300 at a time; per-cell `applied`, `stale` or `rejected`, plus all your choices as they now are |
 | `GET /v1/notes`, `GET/PUT/DELETE /v1/notes/{id}` | Notes |
 | `GET /v1/meetings`, `GET/PUT/DELETE /v1/meetings/{id}` | Meetings; `PUT` may include `segments` |
 | `GET /v1/sync?since=&limit=` | Changes since a cursor, including deletions |
@@ -88,6 +91,8 @@ Everything except sign-in and `/healthz` takes `Authorization: Bearer <token>`. 
 | `GET /healthz` | |
 
 Sync: `PUT` or push a note or meeting with your own `updated_at`; it's stored only if newer than the server's copy. Pull with `since` set to the last `cursor` you got (start at 0) until `more` is false. The cursor is a server-side sequence number, so device clocks don't affect what you receive. To share an item, set `shared_with_team_id` to one of your teams; `visibility` defaults to `team` when it's set. Only the owner can change an item.
+
+Word pack choices: one cell per pack and platform (`macos`, `ios` or `windows`), saying whether the pack is on there. Only choices someone made are stored; a cell that isn't listed means the pack's own `default_enabled`. Push a cell with your own `updated_at`; as with notes, it's stored only if newer than the server's, and a tie keeps the server's. `pack_id` is any id of lowercase letters, digits and hyphens: the server doesn't know which packs exist, since they ship with the apps.
 
 ## Pointing the Mac app at a server
 

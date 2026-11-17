@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     // with databases that ran it; new migrations go after it.
     "",
     include_str!("../../migrations/sqlite/0006_team_snippets.sql"),
+    include_str!("../../migrations/sqlite/0007_word_pack_choices.sql"),
 ];
 
 /// One connection behind a mutex. SQLite serializes writers anyway, and a

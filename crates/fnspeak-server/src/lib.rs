@@ -1,5 +1,6 @@
 //! FnSpeak's optional backend: accounts and teams, note and meeting sync,
-//! a shared team glossary and team snippets, hosted cleanup and dictation, and an MCP endpoint so AI
+//! a shared team glossary and team snippets, word pack choices that follow
+//! you between devices, hosted cleanup and dictation, and an MCP endpoint so AI
 //! assistants can read what you've dictated. The app works fully without it.
 
 pub mod auth;
@@ -17,6 +18,7 @@ pub mod snippets;
 pub mod store;
 pub mod sync;
 pub mod teams;
+pub mod word_packs;
 
 use axum::extract::{DefaultBodyLimit, MatchedPath};
 use axum::http::{header, HeaderName, HeaderValue, Method, Request};
@@ -72,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/teams/{id}/snippets", get(snippets::list).post(snippets::add))
         .route("/v1/teams/{id}/snippets/{snippet_id}", patch(snippets::update).delete(snippets::remove))
         .route("/v1/snippets", get(snippets::mine))
+        .route("/v1/word-pack-choices", get(word_packs::list).post(word_packs::push))
         .route("/v1/invites/{token}", get(teams::show_invite))
         .route("/v1/invites/{token}/accept", post(teams::accept_invite))
         .route("/v1/notes", get(sync::list_notes))
