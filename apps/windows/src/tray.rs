@@ -20,10 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -143,22 +142,6 @@ fn look(s: &Settings) -> Look {
     Look { position: s.overlay_position.clone(), size: s.overlay_size.clone(), show_when_idle: s.show_pill_when_idle }
 }
 
-/// The app itself ends every child with it (llama-server), whether it
-/// quits or is killed: Windows doesn't hand orphans on to anyone.
-fn join_kill_on_close_job() {
-    unsafe {
-        let Ok(job) = CreateJobObjectW(None, None) else { return };
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
-        if set.is_err() || AssignProcessToJobObject(job, GetCurrentProcess()).is_err() {
-            log::warn!("Couldn't set up the job object; a crash could leave llama-server running");
-            let _ = CloseHandle(job);
-        }
-        // The handle stays open for the life of the process on purpose.
-    }
-}
-
 pub fn run() -> i32 {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -170,7 +153,7 @@ pub fn run() -> i32 {
         ipc::tell_tray(ipc::SHOW, 0);
         return 0;
     }
-    join_kill_on_close_job();
+    win::join_kill_on_close_job();
     log::info!("FnSpeak {} starting", env!("CARGO_PKG_VERSION"));
 
     let window = match create_window() {

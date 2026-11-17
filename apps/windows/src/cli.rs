@@ -138,6 +138,8 @@ fn read_wav(path: &str) -> Result<Vec<f32>, String> {
 }
 
 fn load_engine() -> Result<std::sync::Arc<fnspeak_ffi::FnSpeakEngine>, String> {
+    // A Ctrl+C mid-run mustn't leave llama-server behind.
+    win::join_kill_on_close_job();
     let settings = Settings::load(&paths::settings_file());
     println!("speech engine: {}  cleanup: {}  models: {}", settings.speech_engine, settings.mode, paths::models_dir().display());
     let started = Instant::now();

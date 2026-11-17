@@ -29,6 +29,26 @@ pub fn attach_console() {
     }
 }
 
+/// End every child of this process with it (llama-server), whether it quits,
+/// crashes or is killed: Windows doesn't hand orphans on to anyone, and a
+/// leftover server holds a few GB of memory. Children that ask to break
+/// away (the main window) are allowed out.
+pub fn join_kill_on_close_job() {
+    use windows::Win32::System::JobObjects::*;
+    unsafe {
+        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        if set.is_err() || AssignProcessToJobObject(job, GetCurrentProcess()).is_err() {
+            log::warn!("Couldn't set up the job object; a crash could leave llama-server running");
+            let _ = CloseHandle(job);
+        }
+        // The handle stays open for the life of the process on purpose:
+        // Windows closes it when the process ends, and that ends the job.
+    }
+}
+
 pub fn window_text(hwnd: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
