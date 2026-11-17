@@ -5,6 +5,7 @@
 //! block (finishing, summarizing) run on threads of their own in engine.rs.
 
 use super::capture::Capture;
+use super::detect::{Change, Detector};
 use super::phase::{Phase, Start};
 use super::text::sentence;
 use crate::config::Settings;
@@ -44,6 +45,10 @@ pub struct Controller {
     summary_problem: Option<(i64, String)>,
     /// System audio is being recorded and hears FnSpeak's own sounds too.
     hears_own_sounds: bool,
+    detector: Detector,
+    /// The call on offer ("Zoom call"), and whether it was waved away.
+    call: Option<String>,
+    call_dismissed: bool,
     worker: Worker,
     notify: Notify,
 }
@@ -64,6 +69,8 @@ pub enum Notice {
     SystemAudio(Result<bool, String>),
     /// System audio stopped by itself mid-meeting.
     SystemAudioStopped,
+    /// The call detector looked: the app that seems mid-call, if any.
+    CallChecked(Option<&'static str>),
 }
 
 pub type Notify = Arc<dyn Fn(Notice) + Send + Sync>;
@@ -94,6 +101,9 @@ impl Controller {
             summarizing: Vec::new(),
             summary_problem: None,
             hears_own_sounds: false,
+            detector: Detector::default(),
+            call: None,
+            call_dismissed: false,
             worker,
             notify,
         }
@@ -109,11 +119,37 @@ impl Controller {
         self.is_recording() && self.hears_own_sounds
     }
 
+    /// What the call detector found. Its Offer is for the tray to announce.
+    pub fn call_checked(&mut self, call: Option<&str>) -> Change {
+        let change = self.detector.check(call);
+        match &change {
+            Change::Offer(title) => {
+                self.call = Some(title.clone());
+                self.call_dismissed = false;
+            }
+            Change::Withdraw => self.call = None,
+            Change::Nothing => {}
+        }
+        change
+    }
+
+    /// The call the idle pill offers to record, unless it was waved away
+    /// or a meeting is under way.
+    pub fn prompt(&self) -> Option<String> {
+        self.call.clone().filter(|_| !self.call_dismissed && self.phase == Phase::Idle)
+    }
+
+    /// "Not this one", or it was taken up.
+    pub fn dismiss_call(&mut self) {
+        self.call_dismissed = true;
+    }
+
     pub fn notice(&mut self, notice: Notice) {
         if !self.is_recording() {
             return;
         }
         match notice {
+            Notice::CallChecked(_) => {}
             Notice::SystemAudio(Ok(excludes_own_sounds)) => self.hears_own_sounds = !excludes_own_sounds,
             Notice::SystemAudio(Err(e)) => {
                 log::info!("Meeting: system audio unavailable: {e}");

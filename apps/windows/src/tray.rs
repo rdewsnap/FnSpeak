@@ -47,6 +47,7 @@ const PBT_APMRESUMESUSPEND: u32 = 0x7;
 const PBT_APMRESUMEAUTOMATIC: u32 = 0x12;
 const NIN_SELECT_: u32 = WM_USER;
 const NIN_KEYSELECT_: u32 = WM_USER + 1;
+const NIN_BALLOONUSERCLICK_: u32 = WM_USER + 5;
 
 const TIMER_LEVEL: usize = 10;
 const TIMER_WATCH: usize = 11;
@@ -56,6 +57,8 @@ const TIMER_BAR_SEARCH: usize = 12;
 const TIMER_BAR_SAVED: usize = 13;
 /// Keep the bar's microphone button in step with dictation.
 const TIMER_BAR_MIC: usize = 14;
+/// Look for a call to offer to record, every ten seconds as on the Mac.
+const TIMER_DETECT: usize = 15;
 
 /// RegisterHotKey's id for the notes shortcut.
 const NOTES_HOTKEY: i32 = 1;
@@ -289,6 +292,9 @@ pub fn run(link: Option<String>) -> i32 {
     };
     app.update_icon();
     app.register_notes_hotkey();
+    unsafe {
+        SetTimer(Some(window), TIMER_DETECT, 10_000, None);
+    }
     app.write_status();
     // Engine start-up runs on its own threads; the tray is usable at once.
     app.worker.send(Job::Load(Box::new(app.settings.clone())));
@@ -1027,6 +1033,15 @@ impl App {
             overlay::CLICK_NOTE => self.new_note(),
             overlay::CLICK_ADD_NOTE => self.add_copy_bar_to_notes(),
             overlay::CLICK_MEETING => self.start_meeting(None),
+            overlay::CLICK_PROMPT_RECORD => {
+                let title = self.meetings.prompt();
+                self.meetings.dismiss_call();
+                self.start_meeting(title);
+            }
+            overlay::CLICK_PROMPT_DISMISS => {
+                self.meetings.dismiss_call();
+                self.meeting_changed();
+            }
             overlay::CLICK_MEETING_PILL => {
                 self.meetings.toggle_dock();
                 self.meeting_changed();
@@ -1097,6 +1112,7 @@ impl App {
             Some(since) => self.pill.show_meeting(since),
             None => self.pill.end_meeting(),
         }
+        self.pill.set_prompt(self.meetings.prompt());
         let state = self.meetings.state();
         if state.dock_out {
             ipc::open_dock();
@@ -1118,6 +1134,49 @@ impl App {
     fn stop_meeting(&mut self) {
         self.meetings.stop();
         self.meeting_changed();
+    }
+
+    /// Every ten seconds while nothing is recording: look for a call, off
+    /// this thread, when that's on.
+    fn look_for_call(&mut self) {
+        if !self.settings.meeting_auto_detect {
+            if self.meetings.prompt().is_some() {
+                self.call_checked(None);
+            }
+            return;
+        }
+        if self.meetings.phase != crate::meetings::phase::Phase::Idle {
+            return;
+        }
+        let window = self.window.0 as isize;
+        let _ = std::thread::Builder::new().name("call-check".into()).spawn(move || {
+            let call = crate::meetings::detector::call_in_progress();
+            post_inbox(window, Inbox::Meeting(meeting::Notice::CallChecked(call)), WM_ENGINE);
+        });
+    }
+
+    /// Offer a call on the pill and in a notification, as MeetingDetector
+    /// does, or stop offering one that ended.
+    fn call_checked(&mut self, call: Option<&str>) {
+        if let crate::meetings::detect::Change::Offer(title) = self.meetings.call_checked(call) {
+            log::info!("Looks like a call: {title}");
+            let app = title.trim_end_matches(" call");
+            self.balloon("In a meeting? Start recording", &format!("{app} looks like a call. FnSpeak can transcribe it and write a summary."));
+        }
+        self.meeting_changed();
+    }
+
+    /// A notification from the tray icon. Clicking it starts the meeting.
+    fn balloon(&mut self, title: &str, text: &str) {
+        if !self.icon_added {
+            return;
+        }
+        let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, uFlags: NIF_INFO, dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME, ..Default::default() };
+        fill_tip(&mut data.szInfoTitle, title);
+        fill_tip(&mut data.szInfo, text);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
     }
 
     /// The menu's meeting item.
@@ -1417,6 +1476,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     with_app(|a| a.show_menu());
                 }
                 WM_LBUTTONDBLCLK => ipc::open_window("home"),
+                NIN_BALLOONUSERCLICK_ => {
+                    with_app(|a| a.start_meeting(None));
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -1459,6 +1521,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     }
                     Inbox::Request(request) => {
                         with_app(|a| a.on_request(request));
+                    }
+                    Inbox::Meeting(meeting::Notice::CallChecked(call)) => {
+                        with_app(|a| a.call_checked(call));
                     }
                     Inbox::Meeting(notice) => {
                         with_app(|a| {
@@ -1511,6 +1576,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                             a.hide_notes_bar(true);
                         }
                     });
+                }
+                TIMER_DETECT => {
+                    with_app(|a| a.look_for_call());
                 }
                 TIMER_BAR_MIC => {
                     with_app(|a| a.notes_bar.set_listening(a.phase == Phase::Listening));

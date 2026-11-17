@@ -436,6 +436,18 @@ impl Pill {
         }
     }
 
+    /// Offer a call to record on the idle pill, or stop offering one. A call
+    /// to offer brings the pill out even when it's kept away.
+    pub fn set_prompt(&mut self, prompt: Option<String>) {
+        if prompt == self.prompt {
+            return;
+        }
+        self.prompt = prompt;
+        if matches!(self.state, State::Hidden | State::Idle) {
+            self.show(State::Hidden);
+        }
+    }
+
 
     pub fn set_look(&mut self, look: Look) {
         if look != self.look {
