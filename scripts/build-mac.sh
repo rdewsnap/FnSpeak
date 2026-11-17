@@ -93,6 +93,8 @@ assemble_bundle() {
     if [[ -n "${LLAMA_SERVER:-}" ]]; then
         cp "$LLAMA_SERVER" "$OUT/Contents/Resources/llama-server"
     fi
+    # The licences of everything compiled in; the About tab opens this file.
+    python3 "$ROOT/scripts/third-party-notices.py" --out "$OUT/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 }
 
 sign_bundle() {

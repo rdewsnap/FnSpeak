@@ -37,6 +37,10 @@ struct AboutTab: View {
                 }
                 Text("Thanks to the authors and contributors of these projects.")
                     .font(.callout).foregroundStyle(.secondary)
+                if let notices = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt") {
+                    Button("Third-party licenses") { NSWorkspace.shared.open(notices) }
+                        .buttonStyle(.link)
+                }
             }
         }
     }

@@ -34,6 +34,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      # A release writes this file into the app. Run it here so a dependency
+      # with no licence shows up on the pull request that adds it.
+      - name: Third-party licence notices
+        run: scripts/third-party-notices.py --out "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt"
 
   swift:
     name: Mac app (no speech engines)
