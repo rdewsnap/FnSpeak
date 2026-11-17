@@ -1,0 +1,331 @@
+//! Owns the engine, the Windows counterpart of EngineController.swift.
+//! Loading models and dictating both block, so they run on a worker thread
+//! of their own; results come back through a callback that posts them to
+//! the tray's window. Loading runs on yet another thread, so a dictation
+//! started while the model loads is told so instead of waiting behind it.
+
+use crate::config::Settings;
+use crate::paths;
+use fnspeak_ffi::{CloudConfig, CloudProvider, Context, Dictation, EngineConfig, FnSpeakEngine, LocalModel, Mode, SpeechEngine, WritingStyle};
+use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Loading,
+    Ready { cleanup_warning: Option<String> },
+    Failed(String),
+}
+
+pub fn mode(name: &str) -> Mode {
+    match name {
+        "local" => Mode::Local,
+        "cloud" => Mode::Cloud,
+        "raw" => Mode::Raw,
+        _ => Mode::FilterOnly,
+    }
+}
+
+pub fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Local => "local",
+        Mode::Cloud => "cloud",
+        Mode::Raw => "raw",
+        Mode::FilterOnly => "filterOnly",
+    }
+}
+
+pub fn writing_style(name: &str) -> Option<WritingStyle> {
+    match name {
+        "casual" => Some(WritingStyle::Casual),
+        "prose" => Some(WritingStyle::Prose),
+        "code" => Some(WritingStyle::Code),
+        _ => None,
+    }
+}
+
+fn speech(s: &Settings) -> Result<SpeechEngine, String> {
+    if s.speech_engine == "whisper" {
+        let file = paths::whisper_model().ok_or("The Whisper speech model isn't downloaded yet.")?;
+        return Ok(SpeechEngine::Whisper { model_path: file.display().to_string() });
+    }
+    let dir = paths::parakeet_model().ok_or("The Parakeet speech model isn't downloaded yet.")?;
+    Ok(SpeechEngine::Parakeet { model_dir: dir.display().to_string() })
+}
+
+pub fn local_model(s: &Settings) -> Option<LocalModel> {
+    let server = paths::llama_server(&s.llama_server_path)?;
+    let model = paths::cleanup_model(&s.cleanup_model)?;
+    Some(LocalModel {
+        server_binary: server.display().to_string(),
+        model_path: model.display().to_string(),
+        light_model_path: paths::fast_cleanup_model(&s.fast_cleanup_model, Some(&model)).map(|p| p.display().to_string()),
+        summary_model_path: paths::summary_model(Some(&model)).map(|p| p.display().to_string()),
+        cleanup_only: paths::is_fine_tune(&model),
+    })
+}
+
+pub fn cloud_config(s: &Settings) -> Option<CloudConfig> {
+    let provider = match s.cloud_provider.as_str() {
+        "anthropic" => CloudProvider::Anthropic,
+        "groq" => CloudProvider::OpenAiCompatible { base_url: "https://api.groq.com/openai/v1".into() },
+        "custom" => CloudProvider::OpenAiCompatible { base_url: s.custom_base_url.clone() },
+        _ => CloudProvider::FnSpeak { base_url: format!("{}/v1", s.server_url.trim_end_matches('/')) },
+    };
+    let key = crate::secret::read(&s.cloud_provider);
+    if s.cloud_provider != "custom" && key.as_deref().unwrap_or("").is_empty() {
+        return None;
+    }
+    let light = s.cloud_light_model.trim();
+    Some(CloudConfig { provider, api_key: key, model: s.cloud_model.clone(), light_model: (!light.is_empty()).then(|| light.to_string()) })
+}
+
+pub fn config(s: &Settings) -> Result<EngineConfig, String> {
+    Ok(EngineConfig {
+        data_dir: paths::data_dir().display().to_string(),
+        speech: speech(s)?,
+        mode: mode(&s.mode),
+        local: local_model(s),
+        cloud: cloud_config(s),
+        speaker_model: Some(paths::speaker_model().display().to_string()),
+    })
+}
+
+/// One line for Home and the menu when cleanup had to fall back.
+fn cleanup_warning(s: &Settings, error: &str) -> String {
+    if s.mode == "local" && paths::cleanup_model(&s.cleanup_model).is_none() {
+        return "Local cleanup needs its model. Using the instant filter until it's downloaded.".into();
+    }
+    if s.mode == "local" && paths::llama_server(&s.llama_server_path).is_none() {
+        return "Local cleanup needs llama-server.exe. Using the instant filter until it's set in Cleanup.".into();
+    }
+    if s.mode == "cloud" && cloud_config(s).is_none() {
+        return "Cloud cleanup needs an API key. Using the instant filter until one is saved in Cleanup.".into();
+    }
+    format!("The cleanup model didn't start ({error}). Using the instant filter.")
+}
+
+/// Load the engine as the app does: if the configured cleanup won't start,
+/// keep dictating with the rule-based filter and say why.
+pub fn load(s: &Settings) -> Result<(Arc<FnSpeakEngine>, Option<String>), String> {
+    let config = config(s)?;
+    let engine = match FnSpeakEngine::new(config.clone()) {
+        Ok(engine) => (engine, None),
+        Err(e) if !matches!(config.mode, Mode::FilterOnly | Mode::Raw) => {
+            let fallback = EngineConfig { mode: Mode::FilterOnly, local: None, cloud: None, ..config };
+            let engine = FnSpeakEngine::new(fallback).map_err(|_| e.to_string())?;
+            (engine, Some(cleanup_warning(s, &e.to_string())))
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let _ = engine.0.purge_history(s.history_days.max(1));
+    load_word_packs(&engine.0, s);
+    Ok(engine)
+}
+
+fn load_word_packs(engine: &FnSpeakEngine, s: &Settings) {
+    let Some(dir) = paths::word_packs_dir() else {
+        log::error!("No word packs found next to FnSpeak.exe");
+        return;
+    };
+    let choices: HashMap<String, bool> = s.word_pack_choices.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    match engine.load_word_packs(dir.display().to_string(), choices) {
+        Ok(packs) => log::info!("Loaded {} word pack(s)", packs.len()),
+        Err(e) => log::error!("Failed loading word packs: {e}"),
+    }
+}
+
+/// Work for the engine thread.
+pub enum Job {
+    Load(Box<Settings>),
+    Reconfigure(Box<Settings>),
+    /// Start a live dictation once the context arrives. UI Automation can
+    /// be slow, so it's gathered elsewhere; this waits for it briefly, then
+    /// goes on with `fallback`. Audio pushed meanwhile queues behind.
+    BeginWith(Receiver<Context>, Box<Context>),
+    Push(Vec<f32>),
+    /// Finish the running dictation. `audio` is the whole recording, used
+    /// if the live session couldn't be started.
+    Finish { audio: Vec<f32>, context: Box<Context>, send_command: bool, id: u64 },
+    Cancel,
+    LearnFromEdit { inserted: String, edited: String },
+    Forget(Vec<(String, String)>),
+    Shutdown,
+    Loaded(Result<(Arc<FnSpeakEngine>, Option<String>), String>),
+}
+
+/// What the engine thread reports.
+pub enum Event {
+    Status(Status),
+    Dictated { id: u64, result: Result<Dictation, String> },
+    Learned(Vec<(String, String)>),
+    ShutDown,
+}
+
+#[derive(Clone)]
+pub struct Worker {
+    tx: Sender<Job>,
+}
+
+impl Worker {
+    pub fn spawn(report: impl Fn(Event) + Send + 'static) -> Worker {
+        let (tx, rx) = channel();
+        let loader_tx = tx.clone();
+        std::thread::Builder::new().name("engine".into()).spawn(move || run(rx, loader_tx, report)).expect("engine thread");
+        Worker { tx }
+    }
+
+    pub fn send(&self, job: Job) {
+        let _ = self.tx.send(job);
+    }
+}
+
+fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
+    let mut engine: Option<Arc<FnSpeakEngine>> = None;
+    let mut session = false;
+    let mut loading = false;
+    // A reload asked for while one is running starts when it ends.
+    let mut queued_load: Option<Box<Settings>> = None;
+    let start_load = |settings: Box<Settings>| {
+        report(Event::Status(Status::Loading));
+        let me = me.clone();
+        std::thread::Builder::new()
+            .name("engine-load".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let result = load(&settings);
+                match &result {
+                    Ok(_) => log::info!("Engine ready ({}, {}) in {} ms", settings.speech_engine, settings.mode, started.elapsed().as_millis()),
+                    Err(e) => log::error!("Engine failed to load: {e}"),
+                }
+                let _ = me.send(Job::Loaded(result));
+            })
+            .expect("loader thread");
+    };
+    while let Ok(job) = rx.recv() {
+        match job {
+            Job::Load(settings) => {
+                if loading {
+                    queued_load = Some(settings);
+                } else {
+                    loading = true;
+                    // Let go of the old engine first: its cleanup server and
+                    // model memory shouldn't overlap the new one's.
+                    if let Some(old) = engine.take() {
+                        old.shutdown();
+                    }
+                    session = false;
+                    start_load(settings);
+                }
+            }
+            Job::Loaded(result) => {
+                loading = false;
+                match result {
+                    Ok((e, warning)) => {
+                        engine = Some(e);
+                        report(Event::Status(Status::Ready { cleanup_warning: warning }));
+                    }
+                    Err(e) => report(Event::Status(Status::Failed(e))),
+                }
+                if let Some(settings) = queued_load.take() {
+                    loading = true;
+                    if let Some(old) = engine.take() {
+                        old.shutdown();
+                    }
+                    start_load(settings);
+                }
+            }
+            Job::Reconfigure(settings) => {
+                let Some(e) = &engine else { continue };
+                let result = e.configure_cleanup(mode(&settings.mode), local_model(&settings), cloud_config(&settings));
+                let warning = match result {
+                    Ok(()) => None,
+                    Err(err) => {
+                        let _ = e.configure_cleanup(Mode::FilterOnly, None, None);
+                        Some(cleanup_warning(&settings, &err.to_string()))
+                    }
+                };
+                let _ = e.purge_history(settings.history_days.max(1));
+                load_word_packs(e, &settings);
+                report(Event::Status(Status::Ready { cleanup_warning: warning }));
+            }
+            Job::BeginWith(arrives, fallback) => {
+                session = false;
+                let context = arrives.recv_timeout(std::time::Duration::from_millis(400)).unwrap_or(*fallback);
+                if let Some(e) = &engine {
+                    match e.begin_dictation(context) {
+                        Ok(()) => session = true,
+                        Err(err) => log::error!("Couldn't start live transcription: {err}"),
+                    }
+                }
+            }
+            Job::Push(samples) => {
+                if let (Some(e), true) = (&engine, session) {
+                    if let Err(err) = e.push_audio(samples) {
+                        // The audio stays in the session; finishing tries it again.
+                        log::error!("Live transcription failed: {err}");
+                    }
+                }
+            }
+            Job::Finish { audio, context, send_command, id } => {
+                let result = match &engine {
+                    None if loading => Err("Still loading the speech model".to_string()),
+                    None => Err("The speech model isn't loaded".to_string()),
+                    Some(e) => {
+                        e.set_send_command(send_command);
+                        let live = std::mem::take(&mut session);
+                        let r = if live { e.finish_dictation() } else { e.dictate(audio, *context) };
+                        r.map_err(|err| err.to_string())
+                    }
+                };
+                report(Event::Dictated { id, result });
+            }
+            Job::Cancel => {
+                session = false;
+                if let Some(e) = &engine {
+                    e.cancel_dictation();
+                }
+            }
+            Job::LearnFromEdit { inserted, edited } => {
+                if let Some(e) = &engine {
+                    match e.learn_from_edit(inserted, edited) {
+                        Ok(learned) if !learned.is_empty() => report(Event::Learned(learned.into_iter().map(|c| (c.heard, c.corrected)).collect())),
+                        Ok(_) => {}
+                        Err(err) => log::error!("Failed learning from an edit: {err}"),
+                    }
+                }
+            }
+            Job::Forget(corrections) => {
+                if let Some(e) = &engine {
+                    for (heard, corrected) in corrections {
+                        let _ = e.forget_correction(heard, corrected);
+                    }
+                }
+            }
+            Job::Shutdown => {
+                if let Some(e) = engine.take() {
+                    e.shutdown();
+                }
+                report(Event::ShutDown);
+                return;
+            }
+        }
+    }
+}
+
+/// The pill's one-line reason for a failure, like Overlay.reason on the Mac.
+pub fn reason(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains("model")
+        && (lower.contains("no whisper") || lower.contains("no parakeet") || lower.contains("not found") || lower.contains("no such file") || lower.contains("missing") || lower.contains("isn't downloaded"))
+    {
+        return "Model not found".into();
+    }
+    let line = text.lines().next().unwrap_or(text);
+    if line.chars().count() > 70 {
+        format!("{}…", line.chars().take(67).collect::<String>())
+    } else {
+        line.to_string()
+    }
+}
