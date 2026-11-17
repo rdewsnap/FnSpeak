@@ -3,6 +3,7 @@
 //! One exe, several modes:
 //!   FnSpeak.exe                      the tray app: hotkey, microphone, pill, engine
 //!   FnSpeak.exe --window [page]      the main window (Home, History, Settings…)
+//!   FnSpeak.exe --dock               a meeting's dock, started by the tray
 //!   FnSpeak.exe --transcribe a.wav   transcribe a file the way the app would
 //!   FnSpeak.exe --list-devices       list microphones
 //!   FnSpeak.exe --record-test 5      record from the chosen mic, report level and text
@@ -85,6 +86,10 @@ fn main() {
         Some("--window") | Some("--settings") => {
             logging::init("window");
             ui::run(args.get(1).cloned())
+        }
+        Some("--dock") => {
+            logging::init("dock");
+            ui::dock::run()
         }
         Some(flag) if cli::handles(flag) => cli::run(&args),
         // A fnspeak:// link: handed to the running tray, or this becomes it.

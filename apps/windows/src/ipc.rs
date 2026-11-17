@@ -187,6 +187,23 @@ pub fn open_window(page: &str) {
     }
 }
 
+/// The meeting dock's window title.
+pub const DOCK_TITLE: &str = "FnSpeak meeting";
+
+/// Start the meeting dock unless it's running. It follows the tray's
+/// status from there, and closes itself when there's nothing to show.
+pub fn open_dock() {
+    if unsafe { FindWindowW(None, &HSTRING::from(DOCK_TITLE)) }.is_ok_and(|h| !h.0.is_null()) {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    // In the tray's job, unlike the main window: the dock is part of the
+    // meeting, and goes when FnSpeak does.
+    if let Err(e) = std::process::Command::new(exe).arg("--dock").spawn() {
+        log::error!("Couldn't open the meeting dock: {e}");
+    }
+}
+
 pub const WINDOW_TITLE: &str = "FnSpeak";
 
 /// The main window, if one is open.

@@ -6,6 +6,7 @@
 //! told to read them again.
 
 pub(crate) mod data;
+pub mod dock;
 mod kit;
 mod meetings;
 mod notes;

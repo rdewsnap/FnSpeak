@@ -387,7 +387,13 @@ impl App {
         data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = app_icon();
-        let tip = if self.settings.paused { "FnSpeak — Paused".to_string() } else { format!("FnSpeak — {}", self.status_line()) };
+        let tip = if self.meetings.is_recording() {
+            "FnSpeak — Recording a meeting".to_string()
+        } else if self.settings.paused {
+            "FnSpeak — Paused".to_string()
+        } else {
+            format!("FnSpeak — {}", self.status_line())
+        };
         fill_tip(&mut data.szTip, &tip);
         unsafe {
             if self.icon_added {
@@ -1021,6 +1027,10 @@ impl App {
             overlay::CLICK_NOTE => self.new_note(),
             overlay::CLICK_ADD_NOTE => self.add_copy_bar_to_notes(),
             overlay::CLICK_MEETING => self.start_meeting(None),
+            overlay::CLICK_MEETING_PILL => {
+                self.meetings.toggle_dock();
+                self.meeting_changed();
+            }
             overlay::CLICK_COPY => {
                 let text = self.bar.text.clone();
                 if insert::copy_text(&text) == Outcome::Copied {
@@ -1065,20 +1075,35 @@ impl App {
             Request::StopMeeting => self.stop_meeting(),
             Request::CancelMeetingSetup => {
                 self.meetings.cancel_setup();
-                self.write_status();
+                self.meeting_changed();
             }
             Request::FoldDock => {
                 self.meetings.fold_dock();
-                self.write_status();
+                self.meeting_changed();
             }
             Request::Summarize { id } => {
                 self.meetings.summarize(id);
-                self.write_status();
+                self.meeting_changed();
             }
         }
     }
 
     // ---- Meetings ----
+
+    /// Show where the meeting is: status.json for the dock and the window,
+    /// the pill, the dock itself, and the icon's tooltip.
+    fn meeting_changed(&mut self) {
+        match self.meetings.recording_since() {
+            Some(since) => self.pill.show_meeting(since),
+            None => self.pill.end_meeting(),
+        }
+        let state = self.meetings.state();
+        if state.dock_out {
+            ipc::open_dock();
+        }
+        self.write_status();
+        self.update_icon();
+    }
 
     /// Start a meeting, or show the one under way.
     fn start_meeting(&mut self, title: Option<String>) {
@@ -1087,12 +1112,12 @@ impl App {
             meeting::Outcome::Error(m) => self.pill.show(State::Error(m)),
             meeting::Outcome::Nothing => {}
         }
-        self.write_status();
+        self.meeting_changed();
     }
 
     fn stop_meeting(&mut self) {
         self.meetings.stop();
-        self.write_status();
+        self.meeting_changed();
     }
 
     /// The menu's meeting item.
@@ -1352,15 +1377,15 @@ impl App {
             Event::Learned(learned) => self.on_learned(learned),
             Event::MeetingStarted(result) => {
                 self.meetings.started(result, &self.settings);
-                self.write_status();
+                self.meeting_changed();
             }
             Event::MeetingFinished { id, result, kept } => {
                 self.meetings.finished(id, result, kept);
-                self.write_status();
+                self.meeting_changed();
             }
             Event::Summarized { id, result } => {
                 self.meetings.summarized(id, result);
-                self.write_status();
+                self.meeting_changed();
             }
             Event::ShutDown => unsafe {
                 PostQuitMessage(0);
@@ -1438,7 +1463,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     Inbox::Meeting(notice) => {
                         with_app(|a| {
                             a.meetings.notice(notice);
-                            a.write_status();
+                            a.meeting_changed();
                         });
                     }
                 }

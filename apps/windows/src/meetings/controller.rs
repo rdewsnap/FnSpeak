@@ -13,6 +13,7 @@ use crate::ipc::MeetingState;
 use std::sync::Arc;
 
 /// The dock's tabs, by the names status.json gives them.
+pub const TAB_NOTES: &str = "notes";
 pub const TAB_TRANSCRIPT: &str = "transcript";
 pub const TAB_SUMMARY: &str = "summary";
 
@@ -20,6 +21,7 @@ pub const TAB_SUMMARY: &str = "summary";
 struct Recording {
     id: i64,
     started_at: i64,
+    since: std::time::Instant,
     capture: Capture,
 }
 
@@ -211,7 +213,7 @@ impl Controller {
         } else {
             self.system_audio_note = Some("System audio is off in Settings, so only your microphone is recorded.".into());
         }
-        self.recording = Some(Recording { id: meeting.id, started_at: now(), capture });
+        self.recording = Some(Recording { id: meeting.id, started_at: now(), since: std::time::Instant::now(), capture });
         self.phase = Phase::Recording;
         self.show_dock(Some(TAB_TRANSCRIPT));
     }
@@ -289,6 +291,20 @@ impl Controller {
             self.finished = None;
             self.error = None;
         }
+    }
+
+    /// The pill's click while recording: fold the dock in, or bring it out.
+    pub fn toggle_dock(&mut self) {
+        if self.dock_out {
+            self.dock_out = false;
+        } else {
+            self.show_dock(None);
+        }
+    }
+
+    /// When recording started, for the pill's clock.
+    pub fn recording_since(&self) -> Option<std::time::Instant> {
+        self.recording.as_ref().map(|r| r.since)
     }
 
     pub fn state(&self) -> MeetingState {

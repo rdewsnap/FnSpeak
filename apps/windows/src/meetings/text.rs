@@ -90,6 +90,15 @@ pub fn minutes_text(minutes: i64) -> String {
     }
 }
 
+/// "Ana", "Ana and 2 more".
+pub fn people(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first} and {} more", rest.len())),
+    }
+}
+
 /// One line of the plain-text transcript, for copying.
 pub fn transcript_line(started_ms: i64, speaker: &str, text: &str) -> String {
     format!("[{}] {}: {}", timestamp(started_ms), speaker_name(speaker), text)
@@ -153,6 +162,13 @@ mod tests {
         assert_eq!(minutes_text(1), "1 minute");
         assert_eq!(minutes_text(4), "4 minutes");
 
+    }
+
+    #[test]
+    fn names_who_was_there() {
+        assert_eq!(people(&[]), None);
+        assert_eq!(people(&["Ana".into()]), Some("Ana".into()));
+        assert_eq!(people(&["Ana".into(), "Sam".into(), "Priya".into()]), Some("Ana and 2 more".into()));
     }
 
     #[test]

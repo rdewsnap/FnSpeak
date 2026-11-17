@@ -26,6 +26,11 @@ pub const CLICK_MEETING: usize = 4;
 pub const CLICK_COPY: usize = 5;
 pub const CLICK_ADD_NOTE: usize = 6;
 pub const CLICK_CLOSE_BAR: usize = 7;
+/// The meeting pill: fold the dock in or out.
+pub const CLICK_MEETING_PILL: usize = 8;
+/// The record prompt's Record and its close button.
+pub const CLICK_PROMPT_RECORD: usize = 9;
+pub const CLICK_PROMPT_DISMISS: usize = 10;
 
 const TIMER_ANIMATE: usize = 1;
 const TIMER_HIDE: usize = 2;
@@ -49,6 +54,9 @@ pub enum State {
     Error(String),
     /// A spelling was learned; the pill offers Undo.
     Learned(String),
+    /// A meeting is being recorded: the resting sliver with a red dot, which
+    /// says for how long under the pointer.
+    Meeting,
 }
 
 impl State {
@@ -231,6 +239,8 @@ impl Drop for Canvas {
 struct Fonts {
     scale: f32,
     text: HFONT,
+    /// The meeting pill's clock.
+    small_text: HFONT,
     bold: HFONT,
     icons: HFONT,
     small_icons: HFONT,
@@ -243,14 +253,21 @@ impl Fonts {
         };
         // Segoe Fluent Icons is Windows 11's; MDL2 has the same glyphs on 10.
         let icon_face = if font_exists("Segoe Fluent Icons") { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
-        Fonts { scale, text: make(13.0, 500, w!("Segoe UI")), bold: make(13.0, 600, w!("Segoe UI")), icons: make(13.0, 400, icon_face), small_icons: make(10.0, 400, icon_face) }
+        Fonts {
+            scale,
+            text: make(13.0, 500, w!("Segoe UI")),
+            small_text: make(11.0, 500, w!("Segoe UI")),
+            bold: make(13.0, 600, w!("Segoe UI")),
+            icons: make(13.0, 400, icon_face),
+            small_icons: make(10.0, 400, icon_face),
+        }
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
         unsafe {
-            for f in [self.text, self.bold, self.icons, self.small_icons] {
+            for f in [self.text, self.small_text, self.bold, self.icons, self.small_icons] {
                 let _ = DeleteObject(f.into());
             }
         }
@@ -310,6 +327,7 @@ const ICON_LEARNED: &str = "\u{E8FB}";
 const ICON_MIC: &str = "\u{E720}";
 const ICON_NOTE: &str = "\u{E70B}";
 const ICON_MEETING: &str = "\u{E716}";
+const ICON_RECORD: &str = "\u{E7C8}";
 const ICON_COPY: &str = "\u{E8C8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_CURSOR: &str = "\u{E8D2}";
@@ -376,6 +394,12 @@ pub struct Pill {
     frame: RECT,
     shown_at: Instant,
     spinner: usize,
+    /// While set, the pill rests on the meeting state instead of hiding.
+    meeting_since: Option<Instant>,
+    /// A call the idle pill offers to record ("Zoom call").
+    prompt: Option<String>,
+    /// The meeting clock's second as last drawn.
+    drawn_second: u64,
 }
 
 /// One pill per process; the window procedure finds it here.
@@ -385,7 +409,7 @@ impl Pill {
     pub fn new(owner: HWND, look: Look) -> Box<Pill> {
         register_class(w!("FnSpeakPill"), Some(pill_proc));
         let window = create_layered(w!("FnSpeakPill"), w!("FnSpeak pill"), owner);
-        let mut pill = Box::new(Pill { window, owner, state: State::Hidden, look, level: 0.0, expanded: false, buttons: vec![], frame: RECT::default(), shown_at: Instant::now(), spinner: 0 });
+        let mut pill = Box::new(Pill { window, owner, state: State::Hidden, look, level: 0.0, expanded: false, buttons: vec![], frame: RECT::default(), shown_at: Instant::now(), spinner: 0, meeting_since: None, prompt: None, drawn_second: 0 });
         unsafe { PILL = Some(&mut *pill as *mut Pill) };
         pill.show(State::Hidden);
         pill
@@ -394,8 +418,24 @@ impl Pill {
     /// Not listening or working: what Overlay.isIdle counts on the Mac, so a
     /// "Learned" note can replace a Pasted, message or error pill.
     pub fn is_idle(&self) -> bool {
-        matches!(self.state, State::Hidden | State::Idle | State::Pasted | State::Message(_) | State::Error(_) | State::Learned(_))
+        matches!(self.state, State::Hidden | State::Idle | State::Meeting | State::Pasted | State::Message(_) | State::Error(_) | State::Learned(_))
     }
+
+    /// Rest on the meeting state from now on, as Overlay.showMeeting does.
+    pub fn show_meeting(&mut self, since: Instant) {
+        self.meeting_since = Some(since);
+        if matches!(self.state, State::Hidden | State::Idle) {
+            self.show(State::Hidden);
+        }
+    }
+
+    pub fn end_meeting(&mut self) {
+        self.meeting_since = None;
+        if self.state == State::Meeting {
+            self.show(State::Hidden);
+        }
+    }
+
 
     pub fn set_look(&mut self, look: Look) {
         if look != self.look {
@@ -412,7 +452,11 @@ impl Pill {
     /// Show a state. Listening appears after a short beat, so a Right Ctrl
     /// that turns out to be a shortcut never flashes the pill.
     pub fn show(&mut self, state: State) {
-        let state = if state == State::Hidden && self.look.show_when_idle && self.look.position != "hidden" { State::Idle } else { state };
+        let state = match state {
+            State::Hidden if self.meeting_since.is_some() => State::Meeting,
+            State::Hidden if (self.look.show_when_idle || self.prompt.is_some()) && self.look.position != "hidden" => State::Idle,
+            state => state,
+        };
         self.state = state;
         self.shown_at = Instant::now();
         self.expanded = false;
@@ -433,7 +477,7 @@ impl Pill {
                 }
                 _ => {}
             }
-            if self.state == State::Idle {
+            if matches!(self.state, State::Idle | State::Meeting) {
                 SetTimer(Some(self.window), TIMER_HOVER, 100, None);
             } else {
                 let _ = KillTimer(Some(self.window), TIMER_HOVER);
@@ -473,11 +517,21 @@ impl Pill {
             State::Message(t) => (t.clone(), None, rgb(255, 255, 255)),
             State::Error(t) => (t.clone(), Some(ICON_WARNING), rgb(255, 204, 0)),
             State::Learned(t) => (t.clone(), Some(ICON_LEARNED), rgb(178, 178, 178)),
-            State::Idle | State::Hidden => (String::new(), None, rgb(255, 255, 255)),
+            State::Idle | State::Hidden | State::Meeting => (String::new(), None, rgb(255, 255, 255)),
         };
         let max_text = s(420.0);
         let (mut text_w, text_h) = measure(probe.dc, fonts.text, &label);
         text_w = text_w.min(max_text);
+        // The record prompt: what it is, Record, and a close button.
+        let prompt = self.prompt.as_ref().filter(|_| self.state == State::Idle).map(|title| {
+            let title = if title.chars().count() > 30 { format!("{}…", title.chars().take(29).collect::<String>()) } else { title.clone() };
+            let label = format!("On a call? {title}");
+            let (w, h) = measure(probe.dc, fonts.text, &label);
+            (label, w, h, measure(probe.dc, fonts.bold, "Record").0 + s(18.0))
+        });
+        // The meeting pill's clock, for when it's open under the pointer.
+        let clock = self.meeting_since.map(|since| crate::meetings::text::timestamp(since.elapsed().as_millis() as i64)).unwrap_or_default();
+        let (clock_w, clock_h) = measure(probe.dc, fonts.small_text, &clock);
         let lead = match &self.state {
             State::Listening { .. } => s(3.0) * 5 + s(2.0) * 4,
             State::Working => s(14.0),
@@ -488,7 +542,17 @@ impl Pill {
         drop(probe);
 
         let on_side = matches!(self.look.position.as_str(), "left" | "right");
-        let (width, height, radius) = if self.state == State::Idle {
+        let (width, height, radius) = if let Some((_, w, h, record_w)) = &prompt {
+            (s(12.0) + s(14.0) + s(8.0) + w + s(8.0) + record_w + s(4.0) + s(16.0) + s(6.0), s(6.0) * 2 + (*h).max(s(22.0)), 0)
+        } else if self.state == State::Meeting {
+            let (w, h) = if self.expanded { (s(8.0) + s(6.0) + s(5.0) + clock_w + s(8.0), s(6.0) * 2 + clock_h.max(s(6.0))) } else { (s(9.0) + s(6.0) + s(5.0) + s(13.0) + s(9.0), s(4.25) * 2 + s(6.0)) };
+            let radius = if self.expanded { s(16.0) } else { s(12.0) };
+            if on_side && !self.expanded {
+                (h, w, radius)
+            } else {
+                (w, h, radius)
+            }
+        } else if self.state == State::Idle {
             if self.expanded {
                 let n = 3;
                 let button = s(30.0);
@@ -510,7 +574,7 @@ impl Pill {
 
         // Where it goes.
         let edge = s(EDGE_INSET);
-        let resting = self.state == State::Idle;
+        let resting = matches!(self.state, State::Idle | State::Meeting);
         let inset = if resting { edge } else { s(TALK_INSET) };
         let (x, y) = match self.look.position.as_str() {
             "top" => ((area.left + area.right - width) / 2, area.top + if resting { edge } else { s(24.0) }),
@@ -532,9 +596,47 @@ impl Pill {
         let mid = height / 2;
         self.buttons.clear();
         match &self.state {
+            State::Idle if prompt.is_some() => {
+                let Some((label, w, _, record_w)) = &prompt else { return };
+                let mut left = s(12.0);
+                canvas.text(fonts.icons, ICON_RECORD, RECT { left, top: 0, right: left + s(14.0), bottom: height }, rgb(178, 178, 178), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                left += s(14.0) + s(8.0);
+                canvas.text(fonts.text, label, RECT { left, top: 0, right: left + w, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                left += w + s(8.0);
+                let record = RECT { left, top: mid - s(11.0), right: left + record_w, bottom: mid + s(11.0) };
+                canvas.rounded(record, s(11.0), rgb(64, 64, 64));
+                canvas.text(fonts.bold, "Record", record, white, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                left += record_w + s(4.0);
+                let close = RECT { left, top: mid - s(8.0), right: left + s(16.0), bottom: mid + s(8.0) };
+                canvas.text(fonts.small_icons, ICON_CLOSE, close, rgb(153, 153, 153), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                self.buttons.push((record, CLICK_PROMPT_RECORD));
+                self.buttons.push((RECT { left: close.left - s(2.0), top: 0, right: width, bottom: height }, CLICK_PROMPT_DISMISS));
+            }
+            State::Meeting => {
+                // A red dot, then the wave, or under the pointer how long it's been.
+                let dot = s(6.0);
+                let (dx, dy) = if on_side && !self.expanded { ((width - dot) / 2, s(9.0)) } else { (if self.expanded { s(8.0) } else { s(9.0) }, (height - dot) / 2) };
+                canvas.rounded(RECT { left: dx, top: dy, right: dx + dot, bottom: dy + dot }, dot / 2, rgb(255, 59, 48));
+                if self.expanded {
+                    let left = dx + dot + s(5.0);
+                    canvas.text(fonts.small_text, &clock, RECT { left, top: 0, right: width, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                } else {
+                    let (len, amp) = (s(13.0) as f32, s(1.25) as f32);
+                    let start = if on_side { (dy + dot + s(5.0)) as f32 } else { (dx + dot + s(5.0)) as f32 };
+                    for i in 0..=32 {
+                        let t = i as f32 / 32.0;
+                        let wave = (t * 4.0 * std::f32::consts::PI).sin() * amp;
+                        let (px, py) = if on_side { (width as f32 / 2.0 - wave, start + t * len) } else { (start + t * len, mid as f32 - wave) };
+                        let r = (scale * 0.65).max(0.6);
+                        canvas.fill(RECT { left: (px - r) as i32, top: (py - r) as i32, right: (px + r).ceil() as i32, bottom: (py + r).ceil() as i32 }, rgb(191, 191, 191));
+                    }
+                }
+                self.buttons.push((RECT { left: 0, top: 0, right: width, bottom: height }, CLICK_MEETING_PILL));
+                self.drawn_second = self.meeting_since.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+            }
             State::Idle if self.expanded => {
                 let button = s(30.0);
-                let actions = [(ICON_MIC, CLICK_DICTATE, true), (ICON_NOTE, CLICK_NOTE, true), (ICON_MEETING, CLICK_MEETING, false)];
+                let actions = [(ICON_MIC, CLICK_DICTATE, true), (ICON_NOTE, CLICK_NOTE, true), (ICON_MEETING, CLICK_MEETING, true)];
                 for (i, (glyph, code, enabled)) in actions.iter().enumerate() {
                     let offset = s(3.0) + i as i32 * (button + s(2.0));
                     let rect = if on_side { RECT { left: s(3.0), top: offset, right: s(3.0) + button, bottom: offset + button } } else { RECT { left: offset, top: s(3.0), right: offset + button, bottom: s(3.0) + button } };
@@ -601,7 +703,7 @@ impl Pill {
         self.frame = RECT { left: x, top: y, right: x + width, bottom: y + height };
         let _ = fonts.scale;
         // Clicks go through except where there's something to click.
-        set_click_through(self.window, !(self.state == State::Idle || matches!(self.state, State::Learned(_))));
+        set_click_through(self.window, !matches!(self.state, State::Idle | State::Meeting | State::Learned(_)));
         show_no_activate(self.window);
     }
 
@@ -629,8 +731,13 @@ impl Pill {
                 let margin = 6;
                 let f = self.frame;
                 let inside = p.x >= f.left - margin && p.x < f.right + margin && p.y >= f.top - margin && p.y < f.bottom + margin;
-                if inside != self.expanded && self.state == State::Idle {
+                // The record prompt stays as it is; it has its own buttons.
+                let opens = self.state == State::Meeting || (self.state == State::Idle && self.prompt.is_none());
+                if inside != self.expanded && opens {
                     self.expanded = inside;
+                    self.redraw();
+                } else if self.state == State::Meeting && self.expanded && self.meeting_since.is_some_and(|s| s.elapsed().as_secs() != self.drawn_second) {
+                    // The open meeting pill's clock ticks.
                     self.redraw();
                 }
             }
