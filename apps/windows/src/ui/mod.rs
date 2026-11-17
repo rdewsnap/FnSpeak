@@ -634,6 +634,9 @@ impl eframe::App for App {
                 self.onboarding = Some(flow);
             } else {
                 self.page = Tab::Home;
+                // From the onboarding window's size to the main window's.
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(940.0, 560.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 700.0)));
             }
         } else {
             self.main_window(ui);
