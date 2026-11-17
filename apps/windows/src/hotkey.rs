@@ -433,8 +433,10 @@ impl Machine {
             self.replay_held_back(e, out);
             return;
         }
-        if self.active && world.heard_speech {
-            // Typing alongside a dictation already under way.
+        if self.active && world.heard_speech && Hotkey::is_modifier_key(e.vk) {
+            // Shift or Alt brushed mid-sentence isn't a shortcut yet. A
+            // real key after it is, and cancels as on the Mac, where any
+            // key pressed while the hotkey is held throws the dictation away.
             return;
         }
         // A shortcut, not a dictation.
@@ -674,13 +676,25 @@ mod tests {
     }
 
     #[test]
-    fn keys_after_speech_are_typing_not_a_shortcut() {
+    fn a_modifier_after_speech_keeps_the_dictation() {
         let mut m = machine(Hotkey::RIGHT_CTRL, Style::Both, true);
         key(&mut m, vk::RCONTROL, true, 0);
         let world = World { heard_speech: true, ..Default::default() };
         let shift = key_in(&mut m, vk::LSHIFT, true, 1500, world);
         assert!(shift.actions.is_empty() && !shift.swallow);
         assert_eq!(key(&mut m, vk::RCONTROL, false, 3000).actions, vec![Action::Finish]);
+    }
+
+    #[test]
+    fn a_key_after_speech_cancels_as_on_the_mac() {
+        let mut m = machine(Hotkey::RIGHT_CTRL, Style::Both, true);
+        assert_eq!(key(&mut m, vk::RCONTROL, true, 0).actions, vec![Action::Start]);
+        let world = World { heard_speech: true, ..Default::default() };
+        let c = key_in(&mut m, 0x43, true, 1500, world);
+        assert_eq!(c.actions, vec![Action::Cancel]);
+        // Letting go afterwards neither finishes nor starts anything.
+        key_in(&mut m, 0x43, false, 1550, world);
+        assert!(key_in(&mut m, vk::RCONTROL, false, 3000, world).actions.is_empty());
     }
 
     #[test]
