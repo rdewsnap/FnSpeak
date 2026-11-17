@@ -179,6 +179,24 @@ pub struct LocalCleaner {
     // Declared last so the client and the keep-warm thread are dropped before
     // the server stops.
     _server: LlamaServer,
+    /// The limit for a short dictation; `timeout_for` stretches it.
+    timeout: Duration,
+}
+
+/// A dictation of up to this many words gets the configured limit.
+const SHORT_WORDS: usize = 40;
+/// However long the dictation, don't keep the speaker waiting past this.
+const LONGEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long to wait for the model before falling back to the rule-based
+/// text. A graphics card cleans a minute of speech in about a second, so the
+/// base limit only ever catches a stuck server there. On a processor alone
+/// the time grows with the length, and a fixed limit would hand every long
+/// dictation back uncleaned: allow a second more for each ten words.
+fn timeout_for(base: Duration, transcript: &str) -> Duration {
+    let words = transcript.split_whitespace().count();
+    let extra = Duration::from_secs((words.saturating_sub(SHORT_WORDS) / 10) as u64);
+    (base + extra).min(LONGEST_TIMEOUT.max(base))
 }
 
 impl LocalCleaner {
@@ -191,7 +209,7 @@ impl LocalCleaner {
             .with_context_tokens(config.context_tokens as usize);
         let last_used = Arc::new(Mutex::new(Instant::now()));
         let keep_warm = KeepWarm::spawn(inner.clone(), last_used.clone());
-        Ok(LocalCleaner { inner, model_name, last_used, _keep_warm: keep_warm, _server: server })
+        Ok(LocalCleaner { inner, model_name, last_used, _keep_warm: keep_warm, _server: server, timeout: config.timeout })
     }
 }
 
@@ -245,7 +263,7 @@ impl Cleaner for LocalCleaner {
 
     fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let result = self.inner.clean(req);
+        let result = self.inner.clone().with_timeout(timeout_for(self.timeout, req.transcript)).and_then(|mut inner| inner.clean(req));
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         result
     }
@@ -263,6 +281,16 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_dictations_get_longer_to_clean() {
+        let base = Duration::from_secs(6);
+        let words = |n: usize| "word ".repeat(n);
+        assert_eq!(timeout_for(base, &words(12)), base);
+        assert_eq!(timeout_for(base, &words(40)), base);
+        assert_eq!(timeout_for(base, &words(110)), Duration::from_secs(13));
+        assert_eq!(timeout_for(base, &words(2000)), LONGEST_TIMEOUT);
+    }
+
     use super::*;
 
     #[test]
