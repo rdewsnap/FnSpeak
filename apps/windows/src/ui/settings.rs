@@ -295,17 +295,29 @@ fn cleanup(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     rows.value("Model", &name(&models[0]));
                 }
-                let server = paths::llama_server(&app.settings.llama_server_path);
-                rows.labeled("llama-server", |ui| {
-                    if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
-                        if let Some(path) = data::choose_file("llama-server", "llama-server.exe;*.exe") {
-                            app.settings.llama_server_path = path.display().to_string();
-                        }
+                match paths::llama_server(&app.settings.llama_server_path) {
+                    None => {
+                        rows.row(|ui| model_download_row(app, ui, Item::LlamaServer, "Runs the cleanup model on this PC."));
                     }
-                    let shown = server.as_ref().map(|p| paths::tilde(p)).unwrap_or_else(|| "Not found".into());
-                    ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft));
-                });
-                rows.note("Local cleanup runs llama.cpp's llama-server. Put llama-server.exe next to FnSpeak.exe or in the models folder, or choose it here. Any GGUF in the models folder can be the model.");
+                    Some(server) => {
+                        let chosen = !app.settings.llama_server_path.is_empty();
+                        rows.labeled("llama-server", |ui| {
+                            // Choosing your own build is the advanced override;
+                            // the downloaded one is what most people run.
+                            if chosen {
+                                if kit::button_kind(ui, "Use Automatic", Kind::Secondary, Size::Small, true).clicked() {
+                                    app.settings.llama_server_path.clear();
+                                }
+                            } else if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+                                if let Some(path) = data::choose_file("llama-server", "llama-server.exe;*.exe") {
+                                    app.settings.llama_server_path = path.display().to_string();
+                                }
+                            }
+                            ui.label(RichText::new(paths::tilde(&server)).font(fonts::body()).color(p().text_soft));
+                        });
+                    }
+                }
+                rows.note("Local cleanup runs llama.cpp's llama-server on your graphics card, or the CPU if there isn't one. To use your own build (CUDA, say), choose its llama-server.exe. Any GGUF in the models folder can be the model.");
             });
         }
         if app.settings.mode == "cloud" {

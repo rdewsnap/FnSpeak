@@ -72,16 +72,30 @@ const HELP: &str = "FnSpeak for Windows
   FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
               [--foreground --delay S] or into whatever window is in front after S seconds
   FnSpeak.exe --quit                   quit the running tray app
-  FnSpeak.exe --fetch-models [parakeet whisper cleanup speakers]
-                                       download models (Parakeet when none are named)";
+  FnSpeak.exe --fetch-models [parakeet whisper cleanup llama-server speakers | all]
+                                       download models (Parakeet when none are named;
+                                       cleanup brings llama-server with it)";
 
 fn fetch_models(names: &[String]) -> Result<(), String> {
-    use crate::download::{self, Item, State};
-    let items: Vec<Item> = if names.is_empty() { vec![Item::Parakeet] } else { names.iter().map(|n| Item::from_name(n).ok_or(format!("no model called {n}"))).collect::<Result<_, _>>()? };
+    use crate::download::{self, Item, LlamaBuild, State};
+    let mut items: Vec<Item> = if names.is_empty() {
+        vec![Item::Parakeet]
+    } else if names.iter().any(|n| n == "all") {
+        vec![Item::Parakeet, Item::Whisper, Item::Speakers, Item::Cleanup]
+    } else {
+        names.iter().map(|n| Item::from_name(n).ok_or(format!("no model called {n}"))).collect::<Result<_, _>>()?
+    };
+    // The cleanup model is no use without something to run it.
+    if items.contains(&Item::Cleanup) && !items.contains(&Item::LlamaServer) {
+        items.push(Item::LlamaServer);
+    }
     for item in items {
         if item.is_present() {
             println!("already have {}", item.title());
             continue;
+        }
+        if item == Item::LlamaServer {
+            println!("llama.cpp {}, {} build", download::LLAMA_CPP_BUILD, LlamaBuild::for_this_pc().name());
         }
         println!("downloading {} ({}) from {}", item.title(), item.size(), item.source());
         download::fetch_blocking(item, |state| match state {

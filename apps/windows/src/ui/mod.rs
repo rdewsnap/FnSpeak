@@ -313,7 +313,7 @@ impl App {
             return;
         }
         let task = download::start(item, |item, ok| {
-            if ok && matches!(item, Item::Parakeet | Item::Whisper | Item::Cleanup | Item::General) {
+            if ok && matches!(item, Item::Parakeet | Item::Whisper | Item::Cleanup | Item::General | Item::LlamaServer) {
                 ipc::tell_tray(ipc::RELOAD_ENGINE, 0);
             }
         });

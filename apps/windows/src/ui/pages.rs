@@ -88,6 +88,9 @@ pub fn missing_models(app: &App) -> Vec<(Item, &'static str)> {
     if app.settings.mode == "local" && !Item::Cleanup.is_present() {
         missing.push((Item::Cleanup, "Needed for local cleanup."));
     }
+    if app.settings.mode == "local" && crate::paths::llama_server(&app.settings.llama_server_path).is_none() {
+        missing.push((Item::LlamaServer, "Needed for local cleanup."));
+    }
     missing
 }
 
@@ -173,7 +176,11 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
         if !missing.is_empty() {
             kit::card(ui, 14.0, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
-                kit::medium(ui, if missing.len() == 1 { "One download to go" } else { "Two downloads to go" });
+                kit::medium(ui, match missing.len() {
+                    1 => "One download to go",
+                    2 => "Two downloads to go",
+                    _ => "Three downloads to go",
+                });
                 for (item, note) in &missing {
                     model_download_row(app, ui, *item, note);
                 }

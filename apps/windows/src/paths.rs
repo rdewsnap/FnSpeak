@@ -108,13 +108,24 @@ pub fn summary_model(main: Option<&Path>) -> Option<PathBuf> {
         .max_by_key(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
 }
 
-/// llama-server.exe: the one chosen in settings, else next to FnSpeak.exe,
-/// else in the models folder, else on PATH.
+/// Where the app unpacks the llama.cpp release it downloads.
+pub fn downloaded_llama_server_dir() -> PathBuf {
+    models_dir().join("llama-server")
+}
+
+/// llama-server.exe: the one chosen in settings (an advanced override),
+/// else one bundled next to FnSpeak.exe, else the one the app downloaded,
+/// else one dropped in the models folder, else on PATH.
 pub fn llama_server(chosen: &str) -> Option<PathBuf> {
     if !chosen.is_empty() && Path::new(chosen).is_file() {
         return Some(PathBuf::from(chosen));
     }
-    let mut candidates = vec![exe_dir().join("llama-server.exe"), exe_dir().join("llama").join("llama-server.exe"), models_dir().join("llama-server.exe")];
+    let mut candidates = vec![
+        exe_dir().join("llama").join("llama-server.exe"),
+        exe_dir().join("llama-server.exe"),
+        downloaded_llama_server_dir().join("llama-server.exe"),
+        models_dir().join("llama-server.exe"),
+    ];
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|d| d.join("llama-server.exe")));
     }

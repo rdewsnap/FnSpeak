@@ -98,7 +98,7 @@ fn cleanup_warning(s: &Settings, error: &str) -> String {
         return "Local cleanup needs its model. Using the instant filter until it's downloaded.".into();
     }
     if s.mode == "local" && paths::llama_server(&s.llama_server_path).is_none() {
-        return "Local cleanup needs llama-server.exe. Using the instant filter until it's set in Cleanup.".into();
+        return "Local cleanup needs its llama.cpp engine. Using the instant filter until it's downloaded in Cleanup.".into();
     }
     if s.mode == "cloud" && cloud_config(s).is_none() {
         return "Cloud cleanup needs an API key. Using the instant filter until one is saved in Cleanup.".into();

@@ -53,6 +53,10 @@ fn needed(choice: &str) -> Vec<Item> {
     if choice == "local" && !Item::Cleanup.is_present() {
         items.push(Item::Cleanup);
     }
+    // The Mac bundles llama-server; here it's a small download of its own.
+    if choice == "local" && !Item::LlamaServer.is_present() {
+        items.push(Item::LlamaServer);
+    }
     items
 }
 
@@ -60,6 +64,7 @@ fn note_for(item: Item) -> &'static str {
     match item {
         Item::Parakeet | Item::Whisper => "Turns your voice into text.",
         Item::Cleanup => "Tidies what you said.",
+        Item::LlamaServer => "Runs the cleanup model on this PC.",
         Item::Speakers => "Tells the people on a call apart.",
         Item::General => "Writes meeting summaries.",
     }
@@ -69,9 +74,10 @@ fn note_for(item: Item) -> &'static str {
 pub fn show(app: &mut App, flow: &mut Onboarding, ui: &mut egui::Ui) -> bool {
     let pal = p();
     if flow.choice.is_none() {
+        // Start from the hardware check's pick, as the Mac does. Cloud says
+        // below that it needs a key and uses the filter until then.
         let hw = app.hardware.get_or_insert_with(data::hardware);
-        // Cloud needs a key before it does anything; start from what works today.
-        flow.choice = Some(if hw.recommended == "local" { "local".into() } else { "filterOnly".into() });
+        flow.choice = Some(hw.recommended.clone());
     }
     let mut finished = false;
     egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.page).inner_margin(egui::Margin::same(24))).show(ui, |ui| {
@@ -123,9 +129,6 @@ pub fn show(app: &mut App, flow: &mut Onboarding, ui: &mut egui::Ui) -> bool {
                     if choice == "cloud" {
                         kit::note(ui, "Add an API key in Settings → Cleanup to turn this on. Until then FnSpeak uses Filter only.");
                     }
-                    if choice == "local" {
-                        kit::note(ui, "Local cleanup also needs llama-server.exe from llama.cpp, chosen in Settings → Cleanup.");
-                    }
                     kit::note(ui, "You can change this any time in Settings.");
                     ui.separator();
                     kit::row_unavailable(ui, "I'll record meetings with FnSpeak too");
@@ -142,7 +145,7 @@ pub fn show(app: &mut App, flow: &mut Onboarding, ui: &mut egui::Ui) -> bool {
                             model_download_row(app, ui, item, note_for(item));
                         }
                     });
-                    if items.contains(&Item::Cleanup) && !Item::Cleanup.is_present() {
+                    if (items.contains(&Item::Cleanup) && !Item::Cleanup.is_present()) || (items.contains(&Item::LlamaServer) && !Item::LlamaServer.is_present()) {
                         kit::note(ui, "The cleanup model can finish in the background. Until it lands, FnSpeak uses the instant filter.");
                     }
                 }
