@@ -54,7 +54,7 @@ If Fn opens the emoji picker, set System Settings → Keyboard → "Press 🌐 k
 
 ## Windows
 
-There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets and per-app writing styles are all there, laid out like the Mac's. Speech runs on Parakeet on the CPU, which is fast enough that I haven't missed a GPU.
+There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets, per-app writing styles and notes are all there, laid out like the Mac's. Speech runs on Parakeet on the CPU, which is fast enough that I haven't missed a GPU.
 
 First launch walks you through the microphone, the cleanup mode (picked from your hardware, as on the Mac) and the downloads: the speech model (about 650 MB), and for local cleanup the same 2.5 GB model the Mac uses plus llama.cpp's server (under 40 MB). Settings live in `%APPDATA%\FnSpeak`, models in `%LOCALAPPDATA%\FnSpeak\Models`, and the log is `%LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log`.
 
@@ -76,12 +76,17 @@ The build bundles the `llama-server` that `fetch-models.ps1` downloaded (or `$en
 | Double-tap Right Ctrl | hands-free, press it again to stop |
 | Esc | cancel |
 | Ctrl+Alt+Z | swap the last dictation for the raw transcript |
+| Ctrl+Alt+Space | the notes bar |
 
 Right Alt, Ctrl+Win, Ctrl+Space or any key you record work too (Settings → Dictation). FnSpeak keeps a lone press of the key to itself, so Right Alt doesn't open menus and Win doesn't open Start, but Right Ctrl+C is still copy.
 
 A few command-line switches help when something's off: `FnSpeak.exe --transcribe clip.wav` runs files through the same engine and settings (`--repeat 2` to see warm timings), `--list-devices` lists microphones, `--record-test 5` records five seconds and prints the level and transcript, `--test-connection` tries the saved cloud provider and key, `--fetch-models cleanup` downloads local cleanup, and `--quit` stops the running app.
 
-Not on Windows yet: notes and the notes bar, meetings, calendars and the other connectors, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your dictation history.
+Notes work as on the Mac. Ctrl+Alt+Space (or the pill's note button) opens the notes bar on top of whatever you're in; type or dictate, Enter saves, Esc puts it away and hands the keyboard back, and `/` searches. The cleanup model titles each note in the background, `#words` become tags, the Notes page lists, searches and edits them with a Markdown preview, and Settings → Notes can mirror them into a folder as Markdown for Obsidian. A dictation with nowhere to go can be kept from the copy bar, and long dictations can be kept as notes on their own.
+
+`fnspeak://` links work for scripts and launchers: `fnspeak://note?text=…` saves a note, `fnspeak://dictate` starts or finishes a dictation, and `fnspeak://open?page=notes` opens a page. They can be switched off in Connectors.
+
+Not on Windows yet: meetings, calendars and the other connectors, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your notes and dictation history.
 
 ## How it works
 
