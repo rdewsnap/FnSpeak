@@ -34,7 +34,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE,
+    RID_INPUT, RIM_TYPEKEYBOARD,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Messages posted to the tray's window. wParam carries the detail.
@@ -212,7 +215,10 @@ fn run(config: Config) {
     if hook.is_some() {
         log::info!("Keyboard hook installed on its own thread");
     }
-    STATE.with(|s| *s.borrow_mut() = Some(State { machine: Machine::new(config), hook, last_hook_key: Instant::now(), raw_unmatched: None, told_blocked: false }));
+    STATE.with(|s| {
+        *s.borrow_mut() =
+            Some(State { machine: Machine::new(config), hook, last_hook_key: Instant::now(), raw_unmatched: None, told_blocked: false })
+    });
     let raw_window = create_raw_input_window();
     unsafe {
         SetTimer(None, TIMER_WATCHDOG, WATCHDOG_MS, None);
@@ -402,9 +408,16 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 fn create_raw_input_window() -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
-        let class = WNDCLASSW { lpfnWndProc: Some(raw_proc), hInstance: instance.into(), lpszClassName: w!("FnSpeakRawInput"), ..Default::default() };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(raw_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("FnSpeakRawInput"),
+            ..Default::default()
+        };
         RegisterClassW(&class);
-        let window = CreateWindowExW(WS_EX_TOOLWINDOW, w!("FnSpeakRawInput"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()?;
+        let window =
+            CreateWindowExW(WS_EX_TOOLWINDOW, w!("FnSpeakRawInput"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)
+                .ok()?;
         watch_raw_input(window, true);
         Some(window)
     }
@@ -428,7 +441,13 @@ unsafe extern "system" fn raw_proc(window: HWND, msg: u32, wparam: WPARAM, lpara
     if msg == WM_INPUT {
         let mut raw = RAWINPUT::default();
         let mut size = std::mem::size_of::<RAWINPUT>() as u32;
-        let got = GetRawInputData(HRAWINPUT(lparam.0 as *mut _), RID_INPUT, Some(&mut raw as *mut _ as *mut _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+        let got = GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut _),
+            RID_INPUT,
+            Some(&mut raw as *mut _ as *mut _),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        );
         if got != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD.0 {
             let key = raw.data.keyboard;
             let is_down = key.Message == WM_KEYDOWN || key.Message == WM_SYSKEYDOWN;

@@ -103,9 +103,21 @@ fn general(app: &mut App, ui: &mut egui::Ui) {
             rows.note("With the icon hidden, open FnSpeak from the Start menu to get back to it.");
         });
         kit::section(ui, Some("Overlay"), |rows| {
-            let positions = opts(&[("bottom", "Bottom center"), ("top", "Top center"), ("left", "Left side"), ("right", "Right side"), ("cursor", "Near the pointer"), ("hidden", "Hidden")]);
+            let positions = opts(&[
+                ("bottom", "Bottom center"),
+                ("top", "Top center"),
+                ("left", "Left side"),
+                ("right", "Right side"),
+                ("cursor", "Near the pointer"),
+                ("hidden", "Hidden"),
+            ]);
             rows.picker("Position", &mut app.settings.overlay_position, &positions, 170.0);
-            rows.picker("Size", &mut app.settings.overlay_size, &opts(&[("small", "Small"), ("medium", "Medium"), ("large", "Large")]), 170.0);
+            rows.picker(
+                "Size",
+                &mut app.settings.overlay_size,
+                &opts(&[("small", "Small"), ("medium", "Medium"), ("large", "Large")]),
+                170.0,
+            );
             let hidden = app.settings.overlay_position == "hidden";
             let mut idle = app.settings.show_pill_when_idle;
             if rows.toggle_enabled("Show pill when idle", &mut idle, !hidden) {
@@ -200,10 +212,17 @@ pub fn hotkey_section(app: &mut App, rows: &mut kit::Rows) {
             };
             rows.note(&format!("While FnSpeak is running, {what}. Used with another key, it still works as usual. Quit FnSpeak and {name} goes back to what it did."));
         } else if key.is_modifier_only() {
-            rows.note(&format!("Other apps see {name} too. A tap of Alt can move focus to an app's menu bar, which then takes what you dictate."));
+            rows.note(&format!(
+                "Other apps see {name} too. A tap of Alt can move focus to an app's menu bar, which then takes what you dictate."
+            ));
         }
     }
-    rows.picker("Behavior", &mut app.settings.trigger_style, &opts(&[("hold", "Hold to talk"), ("toggle", "Press to start, press to stop"), ("both", "Both")]), 230.0);
+    rows.picker(
+        "Behavior",
+        &mut app.settings.trigger_style,
+        &opts(&[("hold", "Hold to talk"), ("toggle", "Press to start, press to stop"), ("both", "Both")]),
+        230.0,
+    );
     let name = key.display_name();
     let help = match app.settings.trigger_style.as_str() {
         "hold" => format!("Hold {name} while you talk and let go to finish."),
@@ -286,7 +305,12 @@ fn cleanup(app: &mut App, ui: &mut egui::Ui) {
     }
     kit::form(ui, |ui| {
         kit::section(ui, Some("Mode"), |rows| {
-            if rows.picker("Cleanup", &mut app.settings.mode, &opts(&[("local", "Local model"), ("cloud", "Cloud"), ("filterOnly", "Filter only"), ("raw", "Raw")]), 200.0) {
+            if rows.picker(
+                "Cleanup",
+                &mut app.settings.mode,
+                &opts(&[("local", "Local model"), ("cloud", "Cloud"), ("filterOnly", "Filter only"), ("raw", "Raw")]),
+                200.0,
+            ) {
                 app.tabs.cloud_notice = None;
             }
             let explanation = match app.settings.mode.as_str() {
@@ -337,7 +361,15 @@ fn cleanup(app: &mut App, ui: &mut egui::Ui) {
                             // start and end, with the whole thing on hover.
                             let full = paths::tilde(&server);
                             let chars: Vec<char> = full.chars().collect();
-                            let shown = if chars.len() > 60 { format!("{}…{}", chars[..20].iter().collect::<String>(), chars[chars.len() - 39..].iter().collect::<String>()) } else { full.clone() };
+                            let shown = if chars.len() > 60 {
+                                format!(
+                                    "{}…{}",
+                                    chars[..20].iter().collect::<String>(),
+                                    chars[chars.len() - 39..].iter().collect::<String>()
+                                )
+                            } else {
+                                full.clone()
+                            };
                             ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft)).on_hover_text(full);
                         });
                     }
@@ -360,7 +392,8 @@ fn cleanup(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         });
-        let kept: Vec<String> = app.data.terms().into_iter().filter(|t| t.source == fnspeak_core::vocab::Source::User).map(|t| t.text).collect();
+        let kept: Vec<String> =
+            app.data.terms().into_iter().filter(|t| t.source == fnspeak_core::vocab::Source::User).map(|t| t.text).collect();
         kit::section(ui, Some("Words that always pass through"), |rows| {
             if kept.is_empty() {
                 rows.row(|ui| kit::soft(ui, "Words you add by hand in Vocabulary are spelled exactly as written."));
@@ -413,8 +446,15 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
         if on_fnspeak {
             // FnSpeakCleanupNote.swift: the account's token is the key.
             if signed_in {
-                rows.value("Account", &if app.settings.account_email.is_empty() { "Signed in".to_string() } else { app.settings.account_email.clone() });
-                let place = if crate::account::text::uses_cloud(&app.settings.server_url) { "FnSpeak Cloud".to_string() } else { app.settings.server_url.clone() };
+                rows.value(
+                    "Account",
+                    &if app.settings.account_email.is_empty() { "Signed in".to_string() } else { app.settings.account_email.clone() },
+                );
+                let place = if crate::account::text::uses_cloud(&app.settings.server_url) {
+                    "FnSpeak Cloud".to_string()
+                } else {
+                    app.settings.server_url.clone()
+                };
                 rows.note(&format!("Cleanup and meeting summaries run on {place}, which picks the model. Only text is sent. If the server can't be reached, dictations fall back to the filter on this PC."));
             } else {
                 rows.row(|ui| {
@@ -482,13 +522,22 @@ pub(crate) fn test_connection(settings: &config::Settings, key: String) -> std::
     let provider = settings.cloud_provider.clone();
     let base = if provider == "fnspeak" { crate::account::text::api_base(&settings.server_url) } else { settings.custom_base_url.clone() };
     let key = if provider == "fnspeak" { crate::account::session::token().unwrap_or_default() } else { key };
-    let model = if settings.cloud_light_model.trim().is_empty() { settings.cloud_model.clone() } else { settings.cloud_light_model.clone() };
+    let model =
+        if settings.cloud_light_model.trim().is_empty() { settings.cloud_model.clone() } else { settings.cloud_light_model.clone() };
     std::thread::spawn(move || {
         let result: Result<(), String> = (|| {
             let llm: Box<dyn fnspeak_core::cleanup::Llm> = match provider.as_str() {
-                "anthropic" => AnthropicCleaner::new(key.clone(), Some(model.clone())).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
-                "groq" => OpenAiCompatCleaner::new("https://api.groq.com/openai/v1", Some(key.clone()), &model).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
-                _ => OpenAiCompatCleaner::new(base.clone(), (!key.is_empty()).then(|| key.clone()), &model).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
+                "anthropic" => {
+                    AnthropicCleaner::new(key.clone(), Some(model.clone())).map_err(|e| e.to_string())?.llm().ok_or("no model")?
+                }
+                "groq" => OpenAiCompatCleaner::new("https://api.groq.com/openai/v1", Some(key.clone()), &model)
+                    .map_err(|e| e.to_string())?
+                    .llm()
+                    .ok_or("no model")?,
+                _ => OpenAiCompatCleaner::new(base.clone(), (!key.is_empty()).then(|| key.clone()), &model)
+                    .map_err(|e| e.to_string())?
+                    .llm()
+                    .ok_or("no model")?,
             };
             llm.complete("Reply with one word.", "hi", 5).map(|_| ()).map_err(|e| e.to_string())
         })();
@@ -546,12 +595,20 @@ fn context(app: &mut App, ui: &mut egui::Ui) {
             }
             let excluded = app.settings.excluded_apps.clone();
             rows.row(|ui| {
-                if let Some(exe) = add_app_menu(ui, "exclude-add", &app.running_apps, |e| excluded.iter().any(|x| x.eq_ignore_ascii_case(e))) {
+                if let Some(exe) =
+                    add_app_menu(ui, "exclude-add", &app.running_apps, |e| excluded.iter().any(|x| x.eq_ignore_ascii_case(e)))
+                {
                     app.settings.excluded_apps.push(exe);
                 }
             });
             // Password managers, offered as one-click exclusions.
-            let suggestions = [("1Password", "1password.exe"), ("Bitwarden", "bitwarden.exe"), ("KeePassXC", "keepassxc.exe"), ("KeePass", "keepass.exe"), ("Dashlane", "dashlane.exe")];
+            let suggestions = [
+                ("1Password", "1password.exe"),
+                ("Bitwarden", "bitwarden.exe"),
+                ("KeePassXC", "keepassxc.exe"),
+                ("KeePass", "keepass.exe"),
+                ("Dashlane", "dashlane.exe"),
+            ];
             let pending: Vec<_> = suggestions.iter().filter(|(_, exe)| !app.settings.is_excluded(exe)).collect();
             if !pending.is_empty() {
                 rows.labeled("Suggested", |ui| {
@@ -616,7 +673,9 @@ fn notes(app: &mut App, ui: &mut egui::Ui) {
                     ui.label(RichText::new("Also save every dictation longer than").font(fonts::body()));
                     ui.add_enabled(on, egui::DragValue::new(&mut app.settings.dictation_note_min_words).range(1..=10_000));
                     ui.label(RichText::new("words as a note").font(fonts::body()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::switch(ui, &mut app.settings.save_dictations_as_notes, true));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        kit::switch(ui, &mut app.settings.save_dictations_as_notes, true)
+                    });
                 });
             });
             rows.note("You can always keep one with Save last dictation as note in the tray menu.");
@@ -640,7 +699,9 @@ fn notes_bar_section(app: &mut App, rows: &mut kit::Rows) {
         .filter(|r| r.target == RecorderFor::Notes)
         .and_then(|r| r.error.clone())
         .or_else(|| app.tabs.notes_shortcut_error.clone())
-        .or_else(|| app.settings.notes_hotkey_conflicts().then(|| "That's also the dictation hotkey, so it won't open the bar.".to_string()))
+        .or_else(|| {
+            app.settings.notes_hotkey_conflicts().then(|| "That's also the dictation hotkey, so it won't open the bar.".to_string())
+        })
         .or_else(|| app.status.as_ref().and_then(|s| s.notes_hotkey_problem.clone()));
     if let Some(problem) = problem {
         rows.row(|ui| kit::colored_note(ui, &problem, p().warning));
@@ -653,7 +714,12 @@ fn notes_bar_section(app: &mut App, rows: &mut kit::Rows) {
             app.start_recorder(RecorderFor::Notes);
         }
     }
-    rows.picker("Appears", &mut app.settings.notes_bar_position, &opts(&[("pill", "Near the pill"), ("center", "Center of the screen"), ("top", "Top of the screen")]), 200.0);
+    rows.picker(
+        "Appears",
+        &mut app.settings.notes_bar_position,
+        &opts(&[("pill", "Near the pill"), ("center", "Center of the screen"), ("top", "Top of the screen")]),
+        200.0,
+    );
     rows.toggle("Start listening when the notes bar opens", &mut app.settings.notes_auto_listen);
     rows.toggle("Write titles with the cleanup model", &mut app.settings.notes_auto_title);
     rows.note(if app.settings.notes_auto_title {
@@ -726,7 +792,8 @@ fn meetings(app: &mut App, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     if count > 0 {
                         kit::glyph(ui, icon::CHECK_CIRCLE, 13.0, p().good);
-                        let label = if count == 1 { "Connected to 1 calendar".to_string() } else { format!("Connected to {count} calendars") };
+                        let label =
+                            if count == 1 { "Connected to 1 calendar".to_string() } else { format!("Connected to {count} calendars") };
                         ui.label(RichText::new(label).font(fonts::body()).color(p().good));
                     } else {
                         kit::glyph(ui, icon::CALENDAR, 13.0, p().warning);
@@ -760,7 +827,9 @@ fn meetings(app: &mut App, ui: &mut egui::Ui) {
         kit::section(ui, Some("Audio"), |rows| {
             rows.toggle("Record the other side of the call (system audio)", &mut app.settings.meeting_system_audio);
             if app.settings.meeting_system_audio {
-                rows.note("FnSpeak records what this PC plays, leaving out its own sounds. Without it, meetings still record your microphone.");
+                rows.note(
+                    "FnSpeak records what this PC plays, leaving out its own sounds. Without it, meetings still record your microphone.",
+                );
                 rows.row(|ui| model_download_row(app, ui, Item::Speakers, "Labels each voice on the other side as Speaker 1, Speaker 2 and so on, starting with your next meeting. Runs on this PC."));
             }
             rows.note("There's no echo cancellation on Windows yet: on a call through speakers, the other side can show up under “Me” too, so wear headphones. Dictation keeps working during a meeting.");
@@ -782,7 +851,9 @@ fn meeting_saving(app: &mut App, rows: &mut kit::Rows) {
     if rows.picker("Delete transcripts after", &mut days, &options, 120.0) {
         app.settings.meeting_retention_days = days.parse().unwrap_or(0);
     }
-    rows.note("No audio is ever stored: only transcripts, summaries and notes, in FnSpeak's data folder. Old meetings are removed at launch.");
+    rows.note(
+        "No audio is ever stored: only transcripts, summaries and notes, in FnSpeak's data folder. Old meetings are removed at launch.",
+    );
 }
 
 /// Where Export Markdown suggests saving, and where meetings are saved by themselves.
@@ -794,7 +865,8 @@ fn meeting_folder_row(app: &mut App, rows: &mut kit::Rows) {
                 app.settings.meeting_export_folder = path.display().to_string();
             }
         }
-        ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft)).on_hover_text(&folder);
+        ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft))
+            .on_hover_text(&folder);
     });
 }
 
@@ -851,7 +923,8 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
                 if kit::button_kind(ui, "Same as Notes", Kind::Secondary, Size::Small, same).clicked() {
                     app.settings.meeting_export_folder = notes_folder.clone();
                 }
-                ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft)).on_hover_text(&folder);
+                ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft))
+                    .on_hover_text(&folder);
             });
             rows.note("Meetings are written as date title-meeting-id.md with front matter (title, date, participants, tags) followed by the summary, action items and transcript.");
         });
@@ -866,7 +939,10 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 for (link, what) in LINKS {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(RichText::new(link).font(egui::FontId::new(12.0, egui::FontFamily::Monospace))).selectable(true));
+                        ui.add(
+                            egui::Label::new(RichText::new(link).font(egui::FontId::new(12.0, egui::FontFamily::Monospace)))
+                                .selectable(true),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::note(ui, what));
                     });
                 }
@@ -894,16 +970,25 @@ fn calendar_steps(service: &str) -> &'static str {
 
 /// One service's card: its calendars, Connect, or the way to switch each off.
 fn calendar_card(app: &mut App, rows: &mut kit::Rows, service: &'static str, name: &str, detail: &str) {
-    let feeds: Vec<config::CalendarFeed> = app.settings.calendar_feeds.iter().filter(|f| f.service == service || (service == "icloud" && f.service == "other")).cloned().collect();
+    let feeds: Vec<config::CalendarFeed> = app
+        .settings
+        .calendar_feeds
+        .iter()
+        .filter(|f| f.service == service || (service == "icloud" && f.service == "other"))
+        .cloned()
+        .collect();
     let statuses = app.status.as_ref().map(|s| s.calendar.feeds.clone()).unwrap_or_default();
     // Keep each calendar's own name once its feed has said it, so it's
     // still shown while the calendar is switched off.
     for feed in app.settings.calendar_feeds.iter_mut() {
-        if let Some(name) = statuses.iter().find(|s| s.id == feed.id).map(|s| s.name.clone()).filter(|n| !n.is_empty() && *n != feed.label) {
+        if let Some(name) = statuses.iter().find(|s| s.id == feed.id).map(|s| s.name.clone()).filter(|n| !n.is_empty() && *n != feed.label)
+        {
             feed.label = name;
         }
     }
-    let label = |f: &config::CalendarFeed| statuses.iter().find(|s| s.id == f.id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.label.clone());
+    let label = |f: &config::CalendarFeed| {
+        statuses.iter().find(|s| s.id == f.id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| f.label.clone())
+    };
     let used = feeds.iter().filter(|f| !app.settings.calendar_ignored_accounts.contains(&f.id)).count();
     let adding = app.tabs.calendar_adding == Some(service);
     let mut action: Option<CalendarAction> = None;
@@ -915,9 +1000,13 @@ fn calendar_card(app: &mut App, rows: &mut kit::Rows, service: &'static str, nam
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(name).font(fonts::medium()).color(p().text));
                     for f in &feeds {
-                        egui::Frame::new().fill(p().sunk).corner_radius(CornerRadius::same(super::theme::radius::SMALL)).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
-                            ui.label(RichText::new(label(f)).font(fonts::caption()).color(p().text_soft));
-                        });
+                        egui::Frame::new()
+                            .fill(p().sunk)
+                            .corner_radius(CornerRadius::same(super::theme::radius::SMALL))
+                            .inner_margin(egui::Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(label(f)).font(fonts::caption()).color(p().text_soft));
+                            });
                     }
                 });
                 ui.set_max_width(ui.available_width() - 120.0);
@@ -955,7 +1044,8 @@ fn calendar_card(app: &mut App, rows: &mut kit::Rows, service: &'static str, nam
                     }
                 });
                 let working = |f: &&config::CalendarFeed| statuses.iter().find(|s| s.id == f.id).is_none_or(|s| s.error.is_none());
-                let in_use: Vec<&config::CalendarFeed> = feeds.iter().filter(|f| !app.settings.calendar_ignored_accounts.contains(&f.id)).collect();
+                let in_use: Vec<&config::CalendarFeed> =
+                    feeds.iter().filter(|f| !app.settings.calendar_ignored_accounts.contains(&f.id)).collect();
                 if used == 0 {
                     kit::tag(ui, "Off", TagKind::Neutral);
                 } else if !in_use.iter().any(working) {
@@ -977,7 +1067,8 @@ fn calendar_card(app: &mut App, rows: &mut kit::Rows, service: &'static str, nam
             ui.spacing_mut().item_spacing.y = space::S;
             kit::note(ui, calendar_steps(service));
             ui.horizontal(|ui| {
-                let response = kit::secret_field(ui, &mut app.tabs.calendar_url, "Paste the address here", (ui.available_width() - 170.0).max(200.0));
+                let response =
+                    kit::secret_field(ui, &mut app.tabs.calendar_url, "Paste the address here", (ui.available_width() - 170.0).max(200.0));
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if kit::primary(ui, "Add").clicked() || enter {
                     action = Some(CalendarAction::Add(service));
@@ -1207,10 +1298,18 @@ fn phone(app: &mut App, ui: &mut egui::Ui) {
                         }
                     });
                 });
-                egui::Frame::new().fill(alpha(p().text_soft, 0.1)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(&pairing).font(egui::FontId::new(11.0, egui::FontFamily::Monospace))).wrap().selectable(true));
-                });
+                egui::Frame::new()
+                    .fill(alpha(p().text_soft, 0.1))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(&pairing).font(egui::FontId::new(11.0, egui::FontFamily::Monospace)))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
                 kit::note(ui, "It works like a password for this PC. Only share it with your own phone.");
             });
         });
@@ -1219,7 +1318,9 @@ fn phone(app: &mut App, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     if !app.tabs.confirm_phone_reset {
                         let width = ui.available_width() - 130.0;
-                        ui.allocate_ui(egui::vec2(width, 0.0), |ui| kit::note(ui, "Resetting unpairs every iPhone. Each one has to scan the new code."));
+                        ui.allocate_ui(egui::vec2(width, 0.0), |ui| {
+                            kit::note(ui, "Resetting unpairs every iPhone. Each one has to scan the new code.")
+                        });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if kit::button_kind(ui, "Reset Pairing", Kind::Destructive, Size::Regular, true).clicked() {
                                 app.tabs.confirm_phone_reset = true;
@@ -1263,7 +1364,11 @@ fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) {
         for x in 0..modules {
             if code.get_module(x, y) {
                 let min = origin + egui::vec2(x as f32 * cell, y as f32 * cell);
-                ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(cell + 0.3, cell + 0.3)), CornerRadius::ZERO, egui::Color32::BLACK);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(min, egui::vec2(cell + 0.3, cell + 0.3)),
+                    CornerRadius::ZERO,
+                    egui::Color32::BLACK,
+                );
             }
         }
     }
@@ -1326,7 +1431,10 @@ fn mcp(app: &mut App, ui: &mut egui::Ui) {
             rows.toggle("Allow AI tools to create notes", &mut app.settings.mcp_allow_write);
             rows.note("Adds --allow-write to the setup below. Change it in your AI's config if you set it up already.");
             if !bundled {
-                let message = format!("This build doesn't include fnspeak-mcp at {}. Build FnSpeak with scripts/build-windows.ps1 to get it.", server.display());
+                let message = format!(
+                    "This build doesn't include fnspeak-mcp at {}. Build FnSpeak with scripts/build-windows.ps1 to get it.",
+                    server.display()
+                );
                 rows.row(|ui| kit::colored_note(ui, &message, p().warning));
             }
         });
@@ -1342,7 +1450,10 @@ fn mcp(app: &mut App, ui: &mut egui::Ui) {
                 if mcp_can_add(client) && bundled {
                     let label = if connected { "Update".to_string() } else { format!("Add to {}", client.label()) };
                     if kit::button_kind(ui, &label, Kind::Secondary, Size::Small, true).clicked() {
-                        app.tabs.mcp_notice = Some(mcp_add(client, app.settings.mcp_allow_write).unwrap_or_else(|| format!("Added. Quit and reopen {} to see it.", client.label())));
+                        app.tabs.mcp_notice = Some(
+                            mcp_add(client, app.settings.mcp_allow_write)
+                                .unwrap_or_else(|| format!("Added. Quit and reopen {} to see it.", client.label())),
+                        );
                     }
                 }
                 if connected {
@@ -1367,10 +1478,18 @@ fn mcp(app: &mut App, ui: &mut egui::Ui) {
                         }
                     });
                 });
-                egui::Frame::new().fill(super::theme::alpha(p().text_soft, 0.1)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(&snippet).font(egui::FontId::new(11.0, egui::FontFamily::Monospace))).wrap().selectable(true));
-                });
+                egui::Frame::new()
+                    .fill(super::theme::alpha(p().text_soft, 0.1))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(&snippet).font(egui::FontId::new(11.0, egui::FontFamily::Monospace)))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
             });
             if let Some(limit) = client.limit() {
                 rows.note(limit);
@@ -1431,7 +1550,9 @@ fn privacy(app: &mut App, ui: &mut egui::Ui) {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.horizontal(|ui| {
                                 kit::medium(ui, title);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::tag(ui, status, if stays { TagKind::Good } else { TagKind::Warning }));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    kit::tag(ui, status, if stays { TagKind::Good } else { TagKind::Warning })
+                                });
                             });
                             kit::note(ui, &detail);
                         });
@@ -1521,18 +1642,23 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
         kit::section(ui, Some("Speech engine"), |rows| {
             // In the Mac's order. Parakeet stays the default here: Whisper on
             // a CPU takes several seconds a dictation.
-            let whisper = if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)" } else { "Whisper (not in this build)" };
+            let whisper =
+                if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)" } else { "Whisper (not in this build)" };
             let engines = vec![("whisper".to_string(), whisper.to_string()), ("parakeet".to_string(), "Parakeet (faster)".to_string())];
             rows.picker("Engine", &mut app.settings.speech_engine, &engines, 320.0);
             if app.settings.speech_engine == "whisper" {
                 rows.note("Whisper runs on the CPU here, and takes several seconds a dictation where Parakeet takes a fraction of one.");
             }
             match paths::whisper_model() {
-                Some(model) => rows.value("Whisper model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                Some(model) => {
+                    rows.value("Whisper model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                }
                 None => rows.row(|ui| model_download_row(app, ui, Item::Whisper, "Uses your vocabulary while listening.")),
             }
             match paths::parakeet_model() {
-                Some(model) => rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                Some(model) => {
+                    rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                }
                 None => rows.row(|ui| model_download_row(app, ui, Item::Parakeet, "Fast, and runs well on the CPU.")),
             }
             rows.row(|ui| {
@@ -1580,7 +1706,9 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
                         if kit::button(ui, "Detect again").clicked() {
                             app.hardware = Some(data::hardware());
                         }
-                        if kit::button_kind(ui, "Use recommended", Kind::Secondary, Size::Regular, app.settings.mode != recommended).clicked() {
+                        if kit::button_kind(ui, "Use recommended", Kind::Secondary, Size::Regular, app.settings.mode != recommended)
+                            .clicked()
+                        {
                             app.settings.mode = recommended.clone();
                         }
                     });
@@ -1588,7 +1716,12 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         kit::section(ui, Some("Troubleshooting"), |rows| {
-            if rows.picker("Log level", &mut app.settings.log_level, &opts(&[("error", "Errors only"), ("info", "Normal"), ("debug", "Detailed")]), 170.0) {
+            if rows.picker(
+                "Log level",
+                &mut app.settings.log_level,
+                &opts(&[("error", "Errors only"), ("info", "Normal"), ("debug", "Detailed")]),
+                170.0,
+            ) {
                 // The tray picks it up from the settings change.
                 crate::logging::set_level(&app.settings.log_level);
             }
@@ -1610,7 +1743,12 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
 // ---- About ----
 
 fn about(ui: &mut egui::Ui) {
-    let credits = [("whisper.cpp", "MIT", "https://github.com/ggml-org/whisper.cpp"), ("sherpa-onnx", "Apache 2.0", "https://github.com/k2-fsa/sherpa-onnx"), ("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"), ("egui", "MIT or Apache 2.0", "https://github.com/emilk/egui")];
+    let credits = [
+        ("whisper.cpp", "MIT", "https://github.com/ggml-org/whisper.cpp"),
+        ("sherpa-onnx", "Apache 2.0", "https://github.com/k2-fsa/sherpa-onnx"),
+        ("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"),
+        ("egui", "MIT or Apache 2.0", "https://github.com/emilk/egui"),
+    ];
     kit::form(ui, |ui| {
         kit::section(ui, None, |rows| {
             rows.row(|ui| {
@@ -1636,7 +1774,12 @@ fn about(ui: &mut egui::Ui) {
             });
         });
         kit::section(ui, Some("License"), |rows| {
-            rows.row(|ui| kit::body(ui, "FnSpeak is free software under the GNU Affero General Public License, version 3 or later. © 2026 Ryan Dewsnap."));
+            rows.row(|ui| {
+                kit::body(
+                    ui,
+                    "FnSpeak is free software under the GNU Affero General Public License, version 3 or later. © 2026 Ryan Dewsnap.",
+                )
+            });
         });
         kit::section(ui, Some("Built with"), |rows| {
             for (name, license, url) in credits {

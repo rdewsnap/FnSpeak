@@ -15,15 +15,11 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-static FILLER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(u+m+|u+h+|u+h+m+|e+r+m*|a+h+|h+m+|m{2,})$").unwrap()
-});
+static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(u+m+|u+h+|u+h+m+|e+r+m*|a+h+|h+m+|m{2,})$").unwrap());
 
 /// Words that are legitimately doubled in normal speech ("had had", "that that"),
 /// or said twice to name a symbol ("dash dash force", "cd dot dot").
-const ALLOWED_REPEATS: &[&str] = &[
-    "had", "that", "very", "really", "so", "no", "bye", "ha", "yeah", "knock", "blah", "dash", "dot",
-];
+const ALLOWED_REPEATS: &[&str] = &["had", "that", "very", "really", "so", "no", "bye", "ha", "yeah", "knock", "blah", "dash", "dot"];
 
 /// Run the full rule-based filter.
 pub fn filter(text: &str) -> String {
@@ -45,17 +41,8 @@ struct Token {
 
 impl Token {
     fn new(raw: &str) -> Self {
-        let split = raw
-            .char_indices()
-            .rev()
-            .take_while(|(_, c)| is_trailing_punct(*c))
-            .last()
-            .map(|(i, _)| i)
-            .unwrap_or(raw.len());
-        Token {
-            word: raw[..split].to_string(),
-            punct: raw[split..].to_string(),
-        }
+        let split = raw.char_indices().rev().take_while(|(_, c)| is_trailing_punct(*c)).last().map(|(i, _)| i).unwrap_or(raw.len());
+        Token { word: raw[..split].to_string(), punct: raw[split..].to_string() }
     }
 
     fn key(&self) -> String {
@@ -114,9 +101,7 @@ pub fn join_conjunction_sentences(text: &str) -> String {
         words += sentence.split_whitespace().count();
         let next = &after[1..];
         let next_words = sentence_end(next).map_or(next, |e| &next[..e]).split_whitespace().count();
-        let joiner = JOINERS.iter().find(|j| {
-            next.strip_prefix(**j).is_some_and(|tail| tail.starts_with(' '))
-        });
+        let joiner = JOINERS.iter().find(|j| next.strip_prefix(**j).is_some_and(|tail| tail.starts_with(' ')));
         match joiner {
             Some(j) if plain_stop(sentence) && words <= JOIN_BEFORE_WORDS && words + next_words <= JOIN_TOTAL_WORDS => {
                 out.pop();
@@ -158,7 +143,8 @@ fn sentence_end(text: &str) -> Option<usize> {
 /// not "?", not an initial or an abbreviation like "U.S.".
 fn plain_stop(sentence: &str) -> bool {
     let mut back = sentence.chars().rev();
-    back.next() == Some('.') && back.next().is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+    back.next() == Some('.')
+        && back.next().is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
         && !sentence.rsplit(' ').next().unwrap_or("").trim_end_matches('.').contains('.')
 }
 
@@ -211,17 +197,11 @@ fn collapse_stutters(tokens: Vec<Token>) -> Vec<Token> {
             let last_lower = last.to_lowercase();
             let is_stutter = parts[..parts.len() - 1].iter().all(|p| {
                 let p = p.to_lowercase();
-                !p.is_empty()
-                    && (p == last_lower
-                        || (last_lower.starts_with(&p) && !p.chars().any(is_vowel)))
+                !p.is_empty() && (p == last_lower || (last_lower.starts_with(&p) && !p.chars().any(is_vowel)))
             });
             if is_stutter && !last.is_empty() {
                 // Keep the capitalization of the first fragment ("Th-the" → "The").
-                tok.word = if parts[0].chars().next().is_some_and(char::is_uppercase) {
-                    capitalize(last)
-                } else {
-                    last.to_string()
-                };
+                tok.word = if parts[0].chars().next().is_some_and(char::is_uppercase) { capitalize(last) } else { last.to_string() };
             }
             tok
         })
@@ -329,7 +309,10 @@ mod tests {
     fn collapses_a_sentence_the_model_looped() {
         let once = "Let's see if I put my AirPods in on this double tap, what would happen?";
         let looped = [once; 8].join(" ");
-        assert_eq!(filter(&format!("Hello? Okay. {looped} Now I'm going to carry on.")), format!("Hello? Okay. {once} Now I'm going to carry on."));
+        assert_eq!(
+            filter(&format!("Hello? Okay. {looped} Now I'm going to carry on.")),
+            format!("Hello? Okay. {once} Now I'm going to carry on.")
+        );
         // Twice is a loop too, and the copies needn't match in punctuation.
         assert_eq!(filter("we ship the build on friday. We ship the build on Friday"), "We ship the build on Friday");
     }
@@ -417,10 +400,18 @@ mod tests {
     }
     #[test]
     fn joins_a_short_sentence_to_the_and_or_but_after_it() {
-        assert_eq!(join_conjunction_sentences("I thought it was a good film. But you are right."), "I thought it was a good film, but you are right.");
-        assert_eq!(join_conjunction_sentences("You are forced to. And you also don't see the litter there. People just leave."),
-                   "You are forced to, and you also don't see the litter there. People just leave.");
-        assert_eq!(join_conjunction_sentences("They're talking. Or maybe it was on the radio?"), "They're talking, or maybe it was on the radio?");
+        assert_eq!(
+            join_conjunction_sentences("I thought it was a good film. But you are right."),
+            "I thought it was a good film, but you are right."
+        );
+        assert_eq!(
+            join_conjunction_sentences("You are forced to. And you also don't see the litter there. People just leave."),
+            "You are forced to, and you also don't see the litter there. People just leave."
+        );
+        assert_eq!(
+            join_conjunction_sentences("They're talking. Or maybe it was on the radio?"),
+            "They're talking, or maybe it was on the radio?"
+        );
     }
 
     #[test]
@@ -442,7 +433,8 @@ mod tests {
 
     #[test]
     fn a_long_sentence_is_not_made_longer() {
-        let long = "We spent the whole of the afternoon going through every single one of the boxes in the garage together. And we found nothing.";
+        let long =
+            "We spent the whole of the afternoon going through every single one of the boxes in the garage together. And we found nothing.";
         assert_eq!(join_conjunction_sentences(long), long);
         // A chain stops once the joined sentence is long enough.
         let chain = "We looked in the hall. And we looked in the garage for a while. And then we went through the kitchen cupboards one by one. And we found it at last behind the old bread bin.";
@@ -450,5 +442,4 @@ mod tests {
         assert!(joined.starts_with("We looked in the hall, and we looked in the garage for a while, and then"), "{joined}");
         assert!(joined.contains(". And we found it"), "{joined}");
     }
-
 }

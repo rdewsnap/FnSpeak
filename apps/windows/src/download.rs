@@ -139,11 +139,20 @@ impl Item {
     pub fn url(self) -> String {
         match self {
             Item::Whisper => "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin".into(),
-            Item::Cleanup | Item::General => "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf".into(),
-            Item::Parakeet => "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2".into(),
+            Item::Cleanup | Item::General => {
+                "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf".into()
+            }
+            Item::Parakeet => {
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"
+                    .into()
+            }
             // "recongition" is how the release tag is spelled upstream.
-            Item::Speakers => format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/{}", paths::SPEAKER_MODEL_NAME),
-            Item::LlamaServer => format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_BUILD}/{}", LlamaBuild::for_this_pc().asset()),
+            Item::Speakers => {
+                format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/{}", paths::SPEAKER_MODEL_NAME)
+            }
+            Item::LlamaServer => {
+                format!("https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_CPP_BUILD}/{}", LlamaBuild::for_this_pc().asset())
+            }
         }
     }
 
@@ -328,7 +337,8 @@ pub fn unpack_llama_server(archive: &Path, folder: &Path) -> Result<(), String> 
         if !scratch.join("llama-server.exe").exists() {
             return Err("The download doesn't have llama-server in it.".into());
         }
-        std::fs::write(scratch.join("VERSION.txt"), format!("llama.cpp {LLAMA_CPP_BUILD} {}\n", LlamaBuild::for_this_pc().name())).map_err(|e| e.to_string())?;
+        std::fs::write(scratch.join("VERSION.txt"), format!("llama.cpp {LLAMA_CPP_BUILD} {}\n", LlamaBuild::for_this_pc().name()))
+            .map_err(|e| e.to_string())?;
         let destination = paths::downloaded_llama_server_dir();
         let _ = std::fs::remove_dir_all(&destination);
         std::fs::rename(&scratch, &destination).map_err(|e| e.to_string())
@@ -361,7 +371,8 @@ fn download_to(url: &str, part: &Path, task: &Task) -> Result<(), String> {
         return Err(format!("The server answered {}.", status.as_u16()));
     }
     let total = response.content_length().map(|len| if resuming { len + have } else { len });
-    let mut file = std::fs::OpenOptions::new().create(true).append(resuming).write(true).truncate(!resuming).open(part).map_err(|e| e.to_string())?;
+    let mut file =
+        std::fs::OpenOptions::new().create(true).append(resuming).write(true).truncate(!resuming).open(part).map_err(|e| e.to_string())?;
     let mut written = if resuming { have } else { 0 };
     let mut buffer = vec![0u8; 256 * 1024];
     let mut shown = -1.0;

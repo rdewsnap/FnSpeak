@@ -26,7 +26,8 @@ impl Resampler {
         let taps: Vec<f32> = (0..=2 * HALF_TAPS)
             .map(|i| {
                 let n = i as f64 - HALF_TAPS as f64;
-                let sinc = if n == 0.0 { 2.0 * cutoff } else { (2.0 * std::f64::consts::PI * cutoff * n).sin() / (std::f64::consts::PI * n) };
+                let sinc =
+                    if n == 0.0 { 2.0 * cutoff } else { (2.0 * std::f64::consts::PI * cutoff * n).sin() / (std::f64::consts::PI * n) };
                 let window = 0.54 - 0.46 * (2.0 * std::f64::consts::PI * i as f64 / (2 * HALF_TAPS) as f64).cos();
                 (sinc * window) as f32
             })

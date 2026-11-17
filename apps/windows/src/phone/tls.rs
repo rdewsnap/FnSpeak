@@ -295,7 +295,10 @@ impl<S: Read + Write> Records<S> {
                 out.extend_from_slice(data);
                 let nonce = dir.nonce(&explicit);
                 let aad = dir.aad(kind, data.len());
-                let tag = dir.key.seal_in_place_separate_tag(nonce, aead::Aad::from(aad), &mut out[start..]).map_err(|_| Error::Fatal(alert::INTERNAL_ERROR, "couldn't encrypt"))?;
+                let tag = dir
+                    .key
+                    .seal_in_place_separate_tag(nonce, aead::Aad::from(aad), &mut out[start..])
+                    .map_err(|_| Error::Fatal(alert::INTERNAL_ERROR, "couldn't encrypt"))?;
                 out.extend_from_slice(tag.as_ref());
                 dir.seq += 1;
             }
@@ -624,7 +627,14 @@ pub mod client {
 
     impl<'a> Options<'a> {
         pub fn new(psk: &'a [u8], identity: &'a [u8]) -> Self {
-            Options { psk, identity, version: TLS12, suites: &[CIPHER_SUITE, RENEGOTIATION_SCSV], extended_master_secret: true, fragment: false }
+            Options {
+                psk,
+                identity,
+                version: TLS12,
+                suites: &[CIPHER_SUITE, RENEGOTIATION_SCSV],
+                extended_master_secret: true,
+                fragment: false,
+            }
         }
     }
 
@@ -727,12 +737,10 @@ mod tests {
         let seed = hex("a0 ba 9f 93 6c da 31 18 27 a6 f7 96 ff d5 19 8c");
         let mut out = [0u8; 100];
         prf(&secret, b"test label", &seed, &mut out);
-        let expected = hex(
-            "e3 f2 29 ba 72 7b e1 7b 8d 12 26 20 55 7c d4 53 c2 aa b2 1d 07 c3 d4 95 32 9b 52 d4 e6 1e db 5a
+        let expected = hex("e3 f2 29 ba 72 7b e1 7b 8d 12 26 20 55 7c d4 53 c2 aa b2 1d 07 c3 d4 95 32 9b 52 d4 e6 1e db 5a
              6b 30 17 91 e9 0d 35 c9 c9 a4 6b 4e 14 ba f9 af 0f a0 22 f7 07 7d ef 17 ab fd 37 97 c0 56 4b
              ab 4f bc 91 66 6e 9d ef 9b 97 fc e3 4f 79 67 89 ba a4 80 82 d1 22 ee 42 c5 a7 2e 5a 51 10 ff
-             f7 01 87 34 7b 66",
-        );
+             f7 01 87 34 7b 66");
         assert_eq!(out.to_vec(), expected);
     }
 
@@ -842,7 +850,10 @@ mod tests {
         let mut bad = body.clone();
         let at = bad.len() - 5;
         bad[at] = 1;
-        assert!(matches!(parse_client_hello(&bad), Err(Error::Fatal(alert::HANDSHAKE_FAILURE, _)) | Err(Error::Fatal(alert::DECODE_ERROR, _))));
+        assert!(matches!(
+            parse_client_hello(&bad),
+            Err(Error::Fatal(alert::HANDSHAKE_FAILURE, _)) | Err(Error::Fatal(alert::DECODE_ERROR, _))
+        ));
         // Cut short.
         assert!(matches!(parse_client_hello(&body[..40]), Err(Error::Fatal(alert::DECODE_ERROR, _))));
     }

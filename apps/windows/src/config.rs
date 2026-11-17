@@ -240,9 +240,22 @@ impl AppCategory {
 
     fn exes(self) -> &'static [&'static str] {
         match self {
-            AppCategory::Chat => &["slack.exe", "discord.exe", "whatsapp.exe", "whatsapp.root.exe", "telegram.exe", "ms-teams.exe", "teams.exe", "signal.exe"],
-            AppCategory::Documents => &["outlook.exe", "olk.exe", "winword.exe", "notion.exe", "obsidian.exe", "onenote.exe", "thunderbird.exe", "notepad.exe"],
-            AppCategory::Code => &["code.exe", "cursor.exe", "windowsterminal.exe", "zed.exe", "devenv.exe", "powershell.exe", "pwsh.exe", "cmd.exe"],
+            AppCategory::Chat => &[
+                "slack.exe",
+                "discord.exe",
+                "whatsapp.exe",
+                "whatsapp.root.exe",
+                "telegram.exe",
+                "ms-teams.exe",
+                "teams.exe",
+                "signal.exe",
+            ],
+            AppCategory::Documents => {
+                &["outlook.exe", "olk.exe", "winword.exe", "notion.exe", "obsidian.exe", "onenote.exe", "thunderbird.exe", "notepad.exe"]
+            }
+            AppCategory::Code => {
+                &["code.exe", "cursor.exe", "windowsterminal.exe", "zed.exe", "devenv.exe", "powershell.exe", "pwsh.exe", "cmd.exe"]
+            }
         }
     }
 
@@ -640,7 +653,8 @@ mod tests {
         assert_eq!(s.hotkey(), Hotkey { vk: 0x7C, modifiers: 0 });
 
         // A file with only some keys, under the Mac's names, still loads.
-        std::fs::write(&path, r#"{"onboarded": true, "hotkeyPreset": "rightAlt", "keepFnKey": false, "customBaseURL": "http://x"}"#).unwrap();
+        std::fs::write(&path, r#"{"onboarded": true, "hotkeyPreset": "rightAlt", "keepFnKey": false, "customBaseURL": "http://x"}"#)
+            .unwrap();
         let old = Settings::load(&path);
         assert!(old.onboarded);
         assert_eq!(old.hotkey(), Hotkey::RIGHT_ALT);

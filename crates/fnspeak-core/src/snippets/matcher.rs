@@ -36,9 +36,7 @@ pub fn find(text: &str, snippets: &[Snippet]) -> Vec<Match> {
     let mut matches = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        let hit = keys
-            .iter()
-            .find(|(_, key)| i + key.len() <= words.len() && key.iter().zip(&words[i..]).all(|(k, w)| *k == w.as_str()));
+        let hit = keys.iter().find(|(_, key)| i + key.len() <= words.len() && key.iter().zip(&words[i..]).all(|(k, w)| *k == w.as_str()));
         match hit {
             Some((snippet, key)) => {
                 matches.push(Match { start: spans[i].0, end: spans[i + key.len() - 1].1, snippet: *snippet });

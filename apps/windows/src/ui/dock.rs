@@ -267,10 +267,16 @@ impl eframe::App for Dock {
         let corners = if self.on_left { CornerRadius { nw: 0, sw: 0, ne: r, se: r } } else { CornerRadius { nw: r, sw: r, ne: 0, se: 0 } };
         // The pill rides on this edge; keep text out from under it.
         let pill_room = if self.shares_edge_with_pill { 14 } else { 0 };
-        let margin = if self.on_left { egui::Margin { left: pill_room, ..Default::default() } } else { egui::Margin { right: pill_room, ..Default::default() } };
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.line)).corner_radius(corners).inner_margin(margin)).show(ui, |ui| {
-            self.content(ui, &mut actions);
-        });
+        let margin = if self.on_left {
+            egui::Margin { left: pill_room, ..Default::default() }
+        } else {
+            egui::Margin { right: pill_room, ..Default::default() }
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.line)).corner_radius(corners).inner_margin(margin))
+            .show(ui, |ui| {
+                self.content(ui, &mut actions);
+            });
         for action in actions {
             self.run(&ctx, action);
         }
@@ -317,14 +323,18 @@ impl Dock {
     }
 
     fn content(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        egui::Frame::new().inner_margin(egui::Margin { left: space::M as i8, right: space::M as i8, top: space::M as i8, bottom: 0 }).show(ui, |ui| self.top_bar(ui, actions));
+        egui::Frame::new()
+            .inner_margin(egui::Margin { left: space::M as i8, right: space::M as i8, top: space::M as i8, bottom: 0 })
+            .show(ui, |ui| self.top_bar(ui, actions));
         let pad = egui::Margin::same(space::XL as i8);
         match self.phase() {
             Phase::Setup => {
                 egui::Frame::new().inner_margin(pad).show(ui, |ui| self.setup(ui, actions));
             }
             Phase::Starting => {
-                egui::Frame::new().inner_margin(egui::Margin { left: space::XL as i8, right: space::XL as i8, top: space::L as i8, bottom: 0 }).show(ui, |ui| self.title_block(ui));
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: space::XL as i8, right: space::XL as i8, top: space::L as i8, bottom: 0 })
+                    .show(ui, |ui| self.title_block(ui));
                 waiting(ui, "Starting…");
             }
             Phase::Recording | Phase::Processing => self.meeting_view(ui, actions),
@@ -343,7 +353,11 @@ impl Dock {
         let (open_glyph, fold_glyph) = if self.on_left { ("\u{E76C}", "\u{E90C}") } else { ("\u{E76B}", "\u{E90D}") };
         let (mut open, mut fold) = (false, false);
         ui.horizontal(|ui| {
-            let (first, second) = if self.on_left { ((fold_glyph, fold_tip), (open_glyph, "Open in FnSpeak")) } else { ((open_glyph, "Open in FnSpeak"), (fold_glyph, fold_tip)) };
+            let (first, second) = if self.on_left {
+                ((fold_glyph, fold_tip), (open_glyph, "Open in FnSpeak"))
+            } else {
+                ((open_glyph, "Open in FnSpeak"), (fold_glyph, fold_tip))
+            };
             let a = square_button(ui, first.0, first.1).clicked();
             let b = ui.with_layout(Layout::right_to_left(Align::Center), |ui| square_button(ui, second.0, second.1).clicked()).inner;
             (open, fold) = if self.on_left { (b, a) } else { (a, b) };
@@ -377,7 +391,11 @@ impl Dock {
                         kit::dot(ui, pal.critical, 8.0);
                         let since = self.state.started_at.unwrap_or_else(super::data::now);
                         let elapsed = (super::data::now() - since).max(0) * 1000;
-                        ui.label(RichText::new(text::timestamp(elapsed)).font(egui::FontId::new(12.5, egui::FontFamily::Monospace)).color(pal.text_soft));
+                        ui.label(
+                            RichText::new(text::timestamp(elapsed))
+                                .font(egui::FontId::new(12.5, egui::FontFamily::Monospace))
+                                .color(pal.text_soft),
+                        );
                     }
                     Phase::Processing => {
                         ui.label(RichText::new("Stopped").font(fonts::support()).color(pal.text_soft));
@@ -385,7 +403,11 @@ impl Dock {
                     _ => {
                         if let Some(meeting) = &self.meeting {
                             use chrono::TimeZone;
-                            let when = chrono::Local.timestamp_opt(meeting.started_at, 0).single().map(|t| t.format("%b %-d, %Y at %-I:%M %p").to_string()).unwrap_or_default();
+                            let when = chrono::Local
+                                .timestamp_opt(meeting.started_at, 0)
+                                .single()
+                                .map(|t| t.format("%b %-d, %Y at %-I:%M %p").to_string())
+                                .unwrap_or_default();
                             ui.label(RichText::new(when).font(fonts::support()).color(pal.text_soft));
                         }
                     }
@@ -423,12 +445,21 @@ impl Dock {
                 kit::note(ui, &who);
             });
         }
-        kit::note(ui, if self.state.system_audio { "Records your microphone and the call's audio. Only the transcript is kept." } else { "Records your microphone only." });
+        kit::note(
+            ui,
+            if self.state.system_audio {
+                "Records your microphone and the call's audio. Only the transcript is kept."
+            } else {
+                "Records your microphone only."
+            },
+        );
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
             if kit::primary(ui, "Start recording").clicked() || enter {
                 let title = self.draft.trim();
-                actions.push(Action::Request(Request::StartMeeting { title: Some(if title.is_empty() { crate::meetings::controller::default_title() } else { title.to_string() }) }));
+                actions.push(Action::Request(Request::StartMeeting {
+                    title: Some(if title.is_empty() { crate::meetings::controller::default_title() } else { title.to_string() }),
+                }));
             }
             if kit::button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 actions.push(Action::Request(Request::CancelMeetingSetup));
@@ -470,7 +501,10 @@ impl Dock {
                 for (key, label) in [(TAB_NOTES, "My notes"), (TAB_TRANSCRIPT, "Transcript"), (TAB_SUMMARY, "Summary")] {
                     let selected = self.tab == key;
                     let font = egui::FontId::new(14.0, if selected { fonts::semibold() } else { egui::FontFamily::Proportional });
-                    let response = ui.add(egui::Label::new(RichText::new(label).font(font).color(if selected { pal.text } else { pal.text_soft })).sense(egui::Sense::click()));
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(label).font(font).color(if selected { pal.text } else { pal.text_soft }))
+                            .sense(egui::Sense::click()),
+                    );
                     if selected {
                         let r = response.rect;
                         ui.painter().hline(r.x_range(), r.bottom() + space::S, Stroke::new(2.0, pal.text));
@@ -521,14 +555,21 @@ impl Dock {
             "No notes for this meeting. Anything you add is used the next time it's summarized."
         };
         egui::ScrollArea::vertical().id_salt("dock-notes").auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: space::XL as i8, right: space::XL as i8, top: space::L as i8, bottom: space::L as i8 }).show(ui, |ui| {
-                let size = Vec2::new(ui.available_width(), (ui.available_height() - 4.0).max(200.0));
-                let edit = egui::TextEdit::multiline(&mut self.pad).hint_text(hint).font(egui::FontId::new(13.5, egui::FontFamily::Proportional)).frame(egui::Frame::NONE).desired_width(f32::INFINITY).min_size(size);
-                if ui.add(edit).changed() {
-                    self.pad_dirty = true;
-                    self.pad_edited = Instant::now();
-                }
-            });
+            egui::Frame::new()
+                .inner_margin(egui::Margin { left: space::XL as i8, right: space::XL as i8, top: space::L as i8, bottom: space::L as i8 })
+                .show(ui, |ui| {
+                    let size = Vec2::new(ui.available_width(), (ui.available_height() - 4.0).max(200.0));
+                    let edit = egui::TextEdit::multiline(&mut self.pad)
+                        .hint_text(hint)
+                        .font(egui::FontId::new(13.5, egui::FontFamily::Proportional))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(f32::INFINITY)
+                        .min_size(size);
+                    if ui.add(edit).changed() {
+                        self.pad_dirty = true;
+                        self.pad_edited = Instant::now();
+                    }
+                });
         });
     }
 
@@ -536,7 +577,9 @@ impl Dock {
         let pal = p();
         match self.phase() {
             Phase::Recording => {
-                egui::Frame::new().inner_margin(egui::Margin::same(space::XL as i8)).show(ui, |ui| kit::note(ui, "The summary and action items are written when you stop."));
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::same(space::XL as i8))
+                    .show(ui, |ui| kit::note(ui, "The summary and action items are written when you stop."));
             }
             Phase::Processing => waiting(ui, "Finishing the transcript and writing the summary. This can take a minute."),
             _ => {
@@ -553,7 +596,15 @@ impl Dock {
                         match text::written_summary(meeting.summary_md.as_deref()) {
                             Some(md) => summary(ui, md, !meeting.action_items.is_empty()),
                             // The placeholder says what's missing and what to do.
-                            None => kit::note(ui, meeting.summary_md.as_deref().map(|s| s.trim_matches('_')).filter(|s| !s.is_empty()).unwrap_or("This meeting has no summary. The transcript is saved.")),
+                            None => kit::note(
+                                ui,
+                                meeting
+                                    .summary_md
+                                    .as_deref()
+                                    .map(|s| s.trim_matches('_'))
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or("This meeting has no summary. The transcript is saved."),
+                            ),
                         }
                         if !meeting.action_items.is_empty() {
                             kit::heading(ui, "Action items");
@@ -589,7 +640,10 @@ impl Dock {
                 for note in [&self.state.system_audio_note, &self.state.error].into_iter().flatten() {
                     kit::colored_note(ui, note, pal.warning);
                 }
-                if kit::button_kind(ui, "\u{25A0}  Stop", Kind::Destructive, Size::Regular, true).on_hover_text("Stop recording and write the summary").clicked() {
+                if kit::button_kind(ui, "\u{25A0}  Stop", Kind::Destructive, Size::Regular, true)
+                    .on_hover_text("Stop recording and write the summary")
+                    .clicked()
+                {
                     actions.push(Action::Stop);
                 }
             } else if phase == Phase::Idle {

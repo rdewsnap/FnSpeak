@@ -34,7 +34,10 @@ impl Store {
     /// Save typed or dictated text as a new note, titled by its first line.
     pub fn create_text(&self, text: &str, source: NoteSource, export_folder: &str) -> Result<Note, String> {
         let made = text::input(text, false);
-        self.create(&NoteDraft { title: made.title, body_md: made.body, source, meeting_id: None, tags: made.tags, pinned: false }, export_folder)
+        self.create(
+            &NoteDraft { title: made.title, body_md: made.body, source, meeting_id: None, tags: made.tags, pinned: false },
+            export_folder,
+        )
     }
 
     pub fn create(&self, draft: &NoteDraft, export_folder: &str) -> Result<Note, String> {
@@ -132,7 +135,14 @@ impl Store {
 
     /// Create (`id` None) or overwrite a note with a synced copy, and mirror
     /// it to the export folder.
-    pub fn put_synced_note(&self, id: Option<i64>, draft: &NoteDraft, created_at: i64, updated_at: i64, export_folder: &str) -> Result<Note, String> {
+    pub fn put_synced_note(
+        &self,
+        id: Option<i64>,
+        draft: &NoteDraft,
+        created_at: i64,
+        updated_at: i64,
+        export_folder: &str,
+    ) -> Result<Note, String> {
         let note = self.db.put_synced_note(id, draft, created_at, updated_at).map_err(|e| e.to_string())?;
         export_note(&note, export_folder);
         Ok(note)
@@ -151,12 +161,18 @@ impl Store {
         }
         Ok(all.len())
     }
-
 }
 
 /// The same note as a draft, for edits that change one field.
 pub fn draft(note: &Note) -> NoteDraft {
-    NoteDraft { title: note.title.clone(), body_md: note.body_md.clone(), source: note.source, meeting_id: note.meeting_id, tags: note.tags.clone(), pinned: note.pinned }
+    NoteDraft {
+        title: note.title.clone(),
+        body_md: note.body_md.clone(),
+        source: note.source,
+        meeting_id: note.meeting_id,
+        tags: note.tags.clone(),
+        pinned: note.pinned,
+    }
 }
 
 /// Mirror one note to the export folder, if there is one; a failure is

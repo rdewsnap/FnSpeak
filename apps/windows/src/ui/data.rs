@@ -133,7 +133,16 @@ pub fn word_packs(settings: &Settings) -> Vec<PackRow> {
     let Ok((mut packs, _)) = WordPack::load_dir(&dir) else { return vec![] };
     packs.dedup_by(|a, b| a.id == b.id);
     let matrix = word_packs::matrix(settings);
-    packs.iter().map(|p| PackRow { id: p.id.clone(), title: p.title.clone(), summary: p.description.clone(), entries: p.entries.len(), cells: matrix.row(p) }).collect()
+    packs
+        .iter()
+        .map(|p| PackRow {
+            id: p.id.clone(),
+            title: p.title.clone(),
+            summary: p.description.clone(),
+            entries: p.entries.len(),
+            cells: matrix.row(p),
+        })
+        .collect()
 }
 
 /// Whether Windows lets desktop apps use the microphone (Settings →
@@ -144,7 +153,9 @@ pub fn microphone_allowed() -> bool {
     let read = |root, path| -> Option<String> {
         let mut buf = [0u16; 64];
         let mut size = (buf.len() * 2) as u32;
-        unsafe { RegGetValueW(root, path, w!("Value"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) }.ok().ok()?;
+        unsafe { RegGetValueW(root, path, w!("Value"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) }
+            .ok()
+            .ok()?;
         Some(String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
     };
     let base = w!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone");
@@ -172,8 +183,8 @@ pub fn open_folder(path: &std::path::Path) {
 
 /// Apps with a window open now, for "Add app…": (exe name, friendly name).
 pub fn running_apps() -> Vec<(String, String)> {
-    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> BOOL {
         let list = &mut *(list.0 as *mut Vec<HWND>);
@@ -195,7 +206,12 @@ pub fn running_apps() -> Vec<(String, String)> {
         let Some(path) = crate::win::process_path(pid) else { continue };
         let exe = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // FnSpeak's own tray (the pill) is a separate process from this window.
-        if exe.is_empty() || exe.eq_ignore_ascii_case("FnSpeak.exe") || exe.eq_ignore_ascii_case("explorer.exe") || exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") || exe.eq_ignore_ascii_case("TextInputHost.exe") {
+        if exe.is_empty()
+            || exe.eq_ignore_ascii_case("FnSpeak.exe")
+            || exe.eq_ignore_ascii_case("explorer.exe")
+            || exe.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+            || exe.eq_ignore_ascii_case("TextInputHost.exe")
+        {
             continue;
         }
         let name = crate::context::friendly_name(&path, &exe);
@@ -215,11 +231,14 @@ pub fn app_label(exe: &str, running: &[(String, String)]) -> String {
 // ---- File dialogs ----
 
 fn dialog(save: bool, folder: bool, filter: Option<(&str, &str)>, default_name: Option<&str>, start_in: Option<&str>) -> Option<PathBuf> {
+    use windows::core::Interface;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
-    use windows::core::Interface;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileDialog = if save {

@@ -102,7 +102,11 @@ impl Stream {
 
 /// Open the microphone. `on_audio` gets 16 kHz mono as it arrives, on the
 /// audio thread; `on_error` hears about the device going away.
-pub fn open(device_id: &str, on_audio: impl FnMut(&[f32]) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Stream, String> {
+pub fn open(
+    device_id: &str,
+    on_audio: impl FnMut(&[f32]) + Send + 'static,
+    on_error: impl Fn(String) + Send + Sync + 'static,
+) -> Result<Stream, String> {
     // For end-to-end tests without a speaker in front of a microphone: a WAV
     // file stands in for the microphone, played in real time.
     if let Some(path) = std::env::var_os("FNSPEAK_TEST_AUDIO").filter(|p| !p.is_empty()) {
@@ -198,7 +202,11 @@ pub fn open_file(path: std::path::PathBuf, mut on_audio: impl FnMut(&[f32]) + Se
         }
     };
     let audio = Resampler::new(spec.sample_rate, SAMPLE_RATE).process(&resample::to_mono(&samples, spec.channels as usize));
-    log::info!("Microphone: test audio from {} ({:.1} s)", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), audio.len() as f32 / SAMPLE_RATE as f32);
+    log::info!(
+        "Microphone: test audio from {} ({:.1} s)",
+        path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+        audio.len() as f32 / SAMPLE_RATE as f32
+    );
     let (stop_tx, stop_rx) = channel::<()>();
     let (closed_tx, closed_rx) = channel::<()>();
     std::thread::spawn(move || {
@@ -243,7 +251,11 @@ pub struct Recording {
 /// Open the microphone and start recording. `on_chunk` gets 16 kHz audio
 /// a quarter second at a time, on the audio thread; `on_error` hears about
 /// the device going away mid-recording.
-pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Recording, String> {
+pub fn start(
+    device_id: &str,
+    mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static,
+    on_error: impl Fn(String) + Send + Sync + 'static,
+) -> Result<Recording, String> {
     let meter = Arc::new(Meter::default());
     let all = Arc::new(Mutex::new(Vec::<f32>::with_capacity(SAMPLE_RATE as usize * 30)));
     let pending = Arc::new(Mutex::new(Vec::<f32>::new()));
@@ -282,7 +294,9 @@ fn to_f32(data: &Data) -> Vec<f32> {
         SampleFormat::F32 => data.as_slice::<f32>().map(<[f32]>::to_vec).unwrap_or_default(),
         SampleFormat::I16 => data.as_slice::<i16>().map(|s| s.iter().map(|&v| v as f32 / 32768.0).collect()).unwrap_or_default(),
         SampleFormat::I32 => data.as_slice::<i32>().map(|s| s.iter().map(|&v| v as f32 / 2_147_483_648.0).collect()).unwrap_or_default(),
-        SampleFormat::U16 => data.as_slice::<u16>().map(|s| s.iter().map(|&v| (v as f32 - 32768.0) / 32768.0).collect()).unwrap_or_default(),
+        SampleFormat::U16 => {
+            data.as_slice::<u16>().map(|s| s.iter().map(|&v| (v as f32 - 32768.0) / 32768.0).collect()).unwrap_or_default()
+        }
         SampleFormat::I8 => data.as_slice::<i8>().map(|s| s.iter().map(|&v| v as f32 / 128.0).collect()).unwrap_or_default(),
         SampleFormat::U8 => data.as_slice::<u8>().map(|s| s.iter().map(|&v| (v as f32 - 128.0) / 128.0).collect()).unwrap_or_default(),
         SampleFormat::F64 => data.as_slice::<f64>().map(|s| s.iter().map(|&v| v as f32).collect()).unwrap_or_default(),

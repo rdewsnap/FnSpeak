@@ -14,8 +14,8 @@ use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, ASFW_ANY, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    WM_COPYDATA,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, ASFW_ANY,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_COPYDATA,
 };
 
 /// The tray's hidden window class, this copy's own (paths::instance_tag).
@@ -75,7 +75,15 @@ pub fn send_request(request: &Request) -> bool {
         GetWindowThreadProcessId(tray, Some(&mut pid));
         // Some requests bring a window of the tray's forward; let it.
         let _ = AllowSetForegroundWindow(pid);
-        let sent = SendMessageTimeoutW(tray, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, Some(&mut answer));
+        let sent = SendMessageTimeoutW(
+            tray,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&data as *const _ as isize),
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            2000,
+            Some(&mut answer),
+        );
         sent.0 != 0 && answer != 0
     }
 }
@@ -293,5 +301,10 @@ pub fn window_title() -> String {
 
 /// The main window, if one is open.
 pub fn window_handle() -> Option<HWND> {
-    unsafe { FindWindowW(None, &HSTRING::from(window_title())) }.ok().filter(|h| !h.0.is_null() && !crate::win::class_name(*h).starts_with("FnSpeakTray") && crate::win::class_name(*h) != "FnSpeakPill" && crate::win::class_name(*h) != "FnSpeakCopyBar")
+    unsafe { FindWindowW(None, &HSTRING::from(window_title())) }.ok().filter(|h| {
+        !h.0.is_null()
+            && !crate::win::class_name(*h).starts_with("FnSpeakTray")
+            && crate::win::class_name(*h) != "FnSpeakPill"
+            && crate::win::class_name(*h) != "FnSpeakCopyBar"
+    })
 }

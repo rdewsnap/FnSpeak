@@ -16,7 +16,20 @@ use fnspeak_ffi::Context;
 use std::time::{Duration, Instant};
 
 pub fn handles(flag: &str) -> bool {
-    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--system-audio-test" | "--inject-test" | "--fetch-models" | "--test-connection" | "--quit" | "--help" | "-h" | "--version")
+    matches!(
+        flag,
+        "--transcribe"
+            | "--list-devices"
+            | "--record-test"
+            | "--system-audio-test"
+            | "--inject-test"
+            | "--fetch-models"
+            | "--test-connection"
+            | "--quit"
+            | "--help"
+            | "-h"
+            | "--version"
+    )
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -132,7 +145,9 @@ fn test_connection() -> Result<(), String> {
     let endpoint = if settings.cloud_provider == "custom" { settings.custom_base_url.as_str() } else { "its usual endpoint" };
     println!("testing {} at {endpoint} ({} key saved)", settings.cloud_provider, if key.is_empty() { "no" } else { "a" });
     let started = Instant::now();
-    let result = crate::ui::settings::test_connection(&settings, key).recv_timeout(Duration::from_secs(60)).map_err(|_| "no answer within a minute".to_string())?;
+    let result = crate::ui::settings::test_connection(&settings, key)
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|_| "no answer within a minute".to_string())?;
     println!("{} after {} ms", result.as_deref().unwrap_or_else(|e| e), started.elapsed().as_millis());
     result.map(|_| ())
 }
@@ -171,7 +186,14 @@ fn load_engine() -> Result<std::sync::Arc<fnspeak_ffi::FnSpeakEngine>, String> {
 }
 
 fn context() -> Context {
-    Context { app_id: "notepad.exe".into(), app_name: "Notepad".into(), window_title: "Untitled - Notepad".into(), url: None, text_before: String::new(), style: None }
+    Context {
+        app_id: "notepad.exe".into(),
+        app_name: "Notepad".into(),
+        window_title: "Untitled - Notepad".into(),
+        url: None,
+        text_before: String::new(),
+        style: None,
+    }
 }
 
 fn print_dictation(d: &fnspeak_ffi::Dictation, wall: Duration) {
@@ -200,7 +222,11 @@ fn transcribe(paths: &[&String], batch: bool, repeat: usize) -> Result<(), Strin
     let engine = load_engine()?;
     for (path, audio) in &clips {
         for run in 1..=repeat {
-            println!("\n{path} (run {run}): {:.2} s at 16 kHz, peak level {:.2}", audio.len() as f32 / audio::SAMPLE_RATE as f32, resample::level(audio));
+            println!(
+                "\n{path} (run {run}): {:.2} s at 16 kHz, peak level {:.2}",
+                audio.len() as f32 / audio::SAMPLE_RATE as f32,
+                resample::level(audio)
+            );
             let started = Instant::now();
             let dictation = if batch {
                 engine.dictate(audio.clone(), context()).map_err(|e| e.to_string())?
@@ -223,7 +249,11 @@ fn list_devices() {
     let default = audio::default_input_name();
     println!("Microphones (* is the Windows default, > is the one FnSpeak uses):");
     for input in audio::inputs() {
-        let chosen = if settings.microphone_id == input.id || (settings.microphone_id.is_empty() && Some(&input.name) == default.as_ref()) { ">" } else { " " };
+        let chosen = if settings.microphone_id == input.id || (settings.microphone_id.is_empty() && Some(&input.name) == default.as_ref()) {
+            ">"
+        } else {
+            " "
+        };
         let star = if Some(&input.name) == default.as_ref() { "*" } else { " " };
         println!(" {chosen}{star} {}\n      id: {}", input.name, input.id);
     }
@@ -243,7 +273,10 @@ fn system_audio_test(seconds: f64) -> Result<(), String> {
         },
         |e| eprintln!("system audio stopped: {e}"),
     )?;
-    println!("recording {seconds:.1} s of system audio ({})…", if loopback.excludes_own_sounds { "FnSpeak's own sounds left out" } else { "FnSpeak's own sounds included" });
+    println!(
+        "recording {seconds:.1} s of system audio ({})…",
+        if loopback.excludes_own_sounds { "FnSpeak's own sounds left out" } else { "FnSpeak's own sounds included" }
+    );
     std::thread::sleep(Duration::from_secs_f64(seconds));
     loopback.stop();
     let (samples, peak) = *heard.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,7 +286,10 @@ fn system_audio_test(seconds: f64) -> Result<(), String> {
 
 fn record_test(seconds: f64) -> Result<(), String> {
     let settings = Settings::load(&paths::settings_file());
-    println!("recording {seconds:.1} s from {}…", if settings.microphone_id.is_empty() { "the Windows default microphone" } else { &settings.microphone_id });
+    println!(
+        "recording {seconds:.1} s from {}…",
+        if settings.microphone_id.is_empty() { "the Windows default microphone" } else { &settings.microphone_id }
+    );
     let recording = audio::start(&settings.microphone_id, |_| {}, |e| eprintln!("microphone error: {e}"))?;
     let meter = recording.meter.clone();
     let started = Instant::now();

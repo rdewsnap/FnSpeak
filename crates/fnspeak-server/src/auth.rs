@@ -110,12 +110,7 @@ impl FromRequestParts<AppState> for ClientIp {
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
         if state.config.trust_proxy {
-            if let Some(ip) = parts
-                .headers
-                .get("x-forwarded-for")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(',').next())
-            {
+            if let Some(ip) = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()) {
                 return Ok(ClientIp(ip.trim().to_string()));
             }
         }
@@ -279,17 +274,12 @@ pub async fn verify(
     let now = now_ms();
     let row = state
         .db
-        .query_opt(
-            "SELECT email FROM login_tokens WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2",
-            args![&hash, now],
-        )
+        .query_opt("SELECT email FROM login_tokens WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2", args![&hash, now])
         .await?
         .ok_or_else(|| ApiError::bad("this sign-in link is invalid, used or expired"))?;
     // The conditional update makes the link single-use even under a race.
-    let claimed = state
-        .db
-        .execute("UPDATE login_tokens SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL", args![now, &hash])
-        .await?;
+    let claimed =
+        state.db.execute("UPDATE login_tokens SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL", args![now, &hash]).await?;
     if claimed != 1 {
         return Err(ApiError::bad("this sign-in link is invalid, used or expired"));
     }
@@ -315,16 +305,11 @@ pub async fn ensure_user(state: &AppState, email: &str) -> ApiResult<String> {
             "INSERT INTO teams (id, name, personal, created_by, created_at) VALUES ($1, $2, 1, $3, $4)",
             args![&team_id, "Personal", &user_id, now],
         )
-        .push(
-            "INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ($1, $2, 'owner', $3)",
-            args![&team_id, &user_id, now],
-        );
+        .push("INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ($1, $2, 'owner', $3)", args![&team_id, &user_id, now]);
     match state.db.transaction(batch.0).await {
         Ok(_) => Ok(user_id),
         // Two first sign-ins racing: the other one created the user.
-        Err(e) if e.is_unique_violation() => {
-            Ok(state.db.query_one("SELECT id FROM users WHERE email = $1", args![email]).await?.text(0))
-        }
+        Err(e) if e.is_unique_violation() => Ok(state.db.query_one("SELECT id FROM users WHERE email = $1", args![email]).await?.text(0)),
         Err(e) => Err(e.into()),
     }
 }
@@ -360,10 +345,7 @@ pub async fn user_teams(db: &Db, user_id: &str) -> ApiResult<Vec<Value>> {
             args![user_id],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| json!({ "id": r.text(0), "name": r.text(1), "personal": r.bool(2), "role": r.text(3) }))
-        .collect())
+    Ok(rows.iter().map(|r| json!({ "id": r.text(0), "name": r.text(1), "personal": r.bool(2), "role": r.text(3) })).collect())
 }
 
 #[derive(Deserialize)]
@@ -372,11 +354,7 @@ pub struct NewToken {
 }
 
 /// `POST /v1/tokens`: a new token for another device or an MCP client.
-pub async fn create_token(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Json(req): Json<NewToken>,
-) -> ApiResult<impl IntoResponse> {
+pub async fn create_token(State(state): State<AppState>, user: AuthUser, Json(req): Json<NewToken>) -> ApiResult<impl IntoResponse> {
     let name = req.name.trim();
     if name.is_empty() || name.len() > 100 {
         return Err(ApiError::bad("name must be 1 to 100 characters"));
@@ -389,10 +367,7 @@ pub async fn create_token(
 pub async fn list_tokens(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
     let rows = state
         .db
-        .query(
-            "SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at",
-            args![&user.user_id],
-        )
+        .query("SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at", args![&user.user_id])
         .await?;
     let tokens: Vec<Value> = rows
         .iter()
@@ -410,11 +385,7 @@ pub async fn list_tokens(State(state): State<AppState>, user: AuthUser) -> ApiRe
 }
 
 /// `DELETE /v1/tokens/{id}`
-pub async fn delete_token(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
+pub async fn delete_token(State(state): State<AppState>, user: AuthUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let n = state.db.execute("DELETE FROM api_tokens WHERE id = $1 AND user_id = $2", args![id, &user.user_id]).await?;
     if n == 0 {
         return Err(ApiError::NotFound);

@@ -26,11 +26,18 @@ impl Window {
 
 /// Call apps that stay open all day, so they only count with a call window
 /// up: (exe, name, what a call window's title contains).
-const CALL_WINDOWS: [(&str, &str, &[&str]); 2] = [("zoom.exe", "Zoom", &["Zoom Meeting", "Zoom Webinar"]), ("slack.exe", "Slack", &["Huddle"])];
+const CALL_WINDOWS: [(&str, &str, &[&str]); 2] =
+    [("zoom.exe", "Zoom", &["Zoom Meeting", "Zoom Webinar"]), ("slack.exe", "Slack", &["Huddle"])];
 
 /// Call apps that count whenever they're open with the microphone in use.
-const CALL_APPS: [(&str, &str); 6] =
-    [("ms-teams.exe", "Microsoft Teams"), ("teams.exe", "Microsoft Teams"), ("webex.exe", "Webex"), ("ciscocollabhost.exe", "Webex"), ("atmgr.exe", "Webex"), ("webexmta.exe", "Webex")];
+const CALL_APPS: [(&str, &str); 6] = [
+    ("ms-teams.exe", "Microsoft Teams"),
+    ("teams.exe", "Microsoft Teams"),
+    ("webex.exe", "Webex"),
+    ("ciscocollabhost.exe", "Webex"),
+    ("atmgr.exe", "Webex"),
+    ("webexmta.exe", "Webex"),
+];
 
 /// Browsers whose window titles can show a call (Meet, Teams on the web).
 const BROWSERS: [(&str, &str); 7] = [
@@ -148,7 +155,10 @@ mod tests {
     fn browsers_count_with_a_call_tab_in_front() {
         assert_eq!(app_in_call(&[Window::new("chrome.exe", "Inbox - Gmail - Google Chrome")]), None);
         assert_eq!(app_in_call(&[Window::new("chrome.exe", "Meet - abc-defg-hij - Google Chrome")]), Some("Google Chrome"));
-        assert_eq!(app_in_call(&[Window::new("msedge.exe", "Weekly sync | Microsoft Teams - Work - Microsoft Edge")]), Some("Microsoft Edge"));
+        assert_eq!(
+            app_in_call(&[Window::new("msedge.exe", "Weekly sync | Microsoft Teams - Work - Microsoft Edge")]),
+            Some("Microsoft Edge")
+        );
         assert_eq!(app_in_call(&[Window::new("firefox.exe", "Whereby — Mozilla Firefox")]), Some("Firefox"));
         // Not a browser, so a title alone means nothing.
         assert_eq!(app_in_call(&[Window::new("notepad.exe", "Meet - notes.txt")]), None);

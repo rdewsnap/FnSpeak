@@ -40,10 +40,10 @@ impl Client {
     pub fn new(server: &str, token: Option<String>) -> Option<Client> {
         let base = normalize(server)?;
         // As URLSession is set up on the Mac: 30 s a request.
-        let http = reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).connect_timeout(Duration::from_secs(15)).build().ok()?;
+        let http =
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).connect_timeout(Duration::from_secs(15)).build().ok()?;
         Some(Client { base, token: token.filter(|t| !t.is_empty()), http })
     }
-
 
     // ---- Sign-in ----
 
@@ -93,7 +93,6 @@ impl Client {
 
     // ---- Teams ----
 
-
     pub fn create_team(&self, name: &str) -> Result<Team, ServerError> {
         self.send("POST", "teams", &[], Some(&serde_json::json!({ "name": name })), true)
     }
@@ -127,7 +126,6 @@ impl Client {
         Ok(self.send::<InviteList>("GET", &format!("teams/{team_id}/invites"), &[], None::<&()>, true)?.invites)
     }
 
-
     pub fn accept_invite(&self, token: &str) -> Result<AcceptedInvite, ServerError> {
         self.send("POST", &format!("invites/{token}/accept"), &[], Some(&serde_json::json!({})), true)
     }
@@ -149,7 +147,8 @@ impl Client {
     }
 
     pub fn add_glossary_terms(&self, terms: &[String], team_id: &str) -> Result<(), ServerError> {
-        let _: Ignored = self.send("POST", &format!("teams/{team_id}/glossary"), &[], Some(&serde_json::json!({ "terms": terms })), true)?;
+        let _: Ignored =
+            self.send("POST", &format!("teams/{team_id}/glossary"), &[], Some(&serde_json::json!({ "terms": terms })), true)?;
         Ok(())
     }
 
@@ -165,7 +164,13 @@ impl Client {
     }
 
     pub fn update_team_snippet(&self, id: &str, team_id: &str, trigger: &str, text: &str) -> Result<TeamSnippet, ServerError> {
-        self.send("PATCH", &format!("teams/{team_id}/snippets/{id}"), &[], Some(&serde_json::json!({ "trigger": trigger, "text": text })), true)
+        self.send(
+            "PATCH",
+            &format!("teams/{team_id}/snippets/{id}"),
+            &[],
+            Some(&serde_json::json!({ "trigger": trigger, "text": text })),
+            true,
+        )
     }
 
     pub fn remove_team_snippet(&self, id: &str, team_id: &str) -> Result<(), ServerError> {
@@ -204,7 +209,14 @@ impl Client {
 
     // ---- Plumbing ----
 
-    fn send<T: DeserializeOwned>(&self, method: &str, path: &str, query: &[(&str, String)], body: Option<&impl Serialize>, authorized: bool) -> Result<T, ServerError> {
+    fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&impl Serialize>,
+        authorized: bool,
+    ) -> Result<T, ServerError> {
         let bytes = self.perform(method, path, query, body, authorized)?;
         serde_json::from_slice(&bytes).map_err(|e| {
             log::error!("Server: unexpected answer to {method} /v1/{}: {e}", path.split('/').next().unwrap_or(path));
@@ -220,7 +232,14 @@ impl Client {
         self.perform(method, path, &[], None::<&()>, true).map(|_| ())
     }
 
-    fn perform(&self, method: &str, path: &str, query: &[(&str, String)], body: Option<&impl Serialize>, authorized: bool) -> Result<Vec<u8>, ServerError> {
+    fn perform(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&impl Serialize>,
+        authorized: bool,
+    ) -> Result<Vec<u8>, ServerError> {
         let mut url = format!("{}/v1/{path}", self.base);
         if !query.is_empty() {
             url.push('?');

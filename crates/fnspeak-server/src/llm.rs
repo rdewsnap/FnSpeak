@@ -229,11 +229,7 @@ pub(crate) fn cleanup_message(req: &CleanupRequest) -> String {
 }
 
 /// `POST /v1/cleanup`
-pub async fn cleanup(
-    State(state): State<AppState>,
-    _user: AuthUser,
-    Json(req): Json<CleanupRequest>,
-) -> ApiResult<Json<Value>> {
+pub async fn cleanup(State(state): State<AppState>, _user: AuthUser, Json(req): Json<CleanupRequest>) -> ApiResult<Json<Value>> {
     let llm = llm_config(&state)?;
     if req.transcript.trim().is_empty() {
         return Ok(Json(json!({ "text": "", "model": null, "usage": { "input_tokens": 0, "output_tokens": 0 } })));
@@ -277,11 +273,7 @@ pub struct ChatRequest {
 /// OpenAI-compatible cloud mode sends, so it can use this server as is.
 /// Only cleanup is served: the client's system prompt and model are
 /// ignored and replaced with the server's, so this isn't a general proxy.
-pub async fn chat_completions(
-    State(state): State<AppState>,
-    _user: AuthUser,
-    Json(req): Json<ChatRequest>,
-) -> ApiResult<Json<Value>> {
+pub async fn chat_completions(State(state): State<AppState>, _user: AuthUser, Json(req): Json<ChatRequest>) -> ApiResult<Json<Value>> {
     let llm = llm_config(&state)?;
     let user_message = req
         .messages
@@ -419,11 +411,7 @@ fn looks_like_names(text: &str) -> bool {
 }
 
 /// `POST /v1/summarize`
-pub async fn summarize(
-    State(state): State<AppState>,
-    _user: AuthUser,
-    Json(req): Json<SummarizeRequest>,
-) -> ApiResult<Json<Value>> {
+pub async fn summarize(State(state): State<AppState>, _user: AuthUser, Json(req): Json<SummarizeRequest>) -> ApiResult<Json<Value>> {
     let llm = llm_config(&state)?;
     let user_message = summary_message(&req);
     if req.transcript.trim().is_empty() && req.input.as_deref().is_none_or(|i| i.trim().is_empty()) {

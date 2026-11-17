@@ -92,7 +92,10 @@ pub fn send_failed(e: anyhow::Error) -> crate::error::ApiError {
 
 #[derive(Clone)]
 pub enum Mailer {
-    Smtp { transport: AsyncSmtpTransport<Tokio1Executor>, from: String },
+    Smtp {
+        transport: AsyncSmtpTransport<Tokio1Executor>,
+        from: String,
+    },
     Log,
     /// Keeps messages in memory; used by tests to read magic links.
     Memory(Arc<Mutex<Vec<Mail>>>),

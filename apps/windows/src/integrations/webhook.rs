@@ -72,7 +72,11 @@ pub fn endpoint(text: &str) -> Option<String> {
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host_port = authority.rsplit('@').next().unwrap_or_default();
-    let host = if host_port.starts_with('[') { host_port.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host_port.split(':').next().unwrap_or_default() };
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().unwrap_or_default().trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
     (!host.is_empty()).then(|| text.to_string())
 }
 
@@ -169,7 +173,10 @@ mod tests {
     fn signs_like_rfc_4231() {
         // RFC 4231 test cases 2 and 6 (a key longer than a block).
         assert_eq!(signature(b"what do ya want for nothing?", "Jefe"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-        let hex: String = hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First").iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hex, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
     }
 
@@ -208,7 +215,9 @@ mod tests {
         };
         let text = String::from_utf8(body("meeting.finished", "t", data(&meeting))).unwrap();
         assert!(text.contains(r#""action_items":[{"done":false,"due":null,"owner":"Ana","task":"Ship"}]"#), "{text}");
-        assert!(text.contains(r#""calendar_event_id":null"#) && text.contains(r#""transcript_md":null"#) && text.contains(r#""ended_at":2"#));
+        assert!(
+            text.contains(r#""calendar_event_id":null"#) && text.contains(r#""transcript_md":null"#) && text.contains(r#""ended_at":2"#)
+        );
     }
 
     #[test]

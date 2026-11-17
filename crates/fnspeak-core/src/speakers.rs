@@ -171,7 +171,15 @@ impl VoiceLabeller {
     }
 
     pub fn with_config(embedder: Box<dyn VoiceEmbedder>, config: LabellerConfig) -> Self {
-        VoiceLabeller { embedder, config, clusters: Vec::new(), last: None, heard: Vec::new(), second: SecondPassConfig::default(), diagnostics: None }
+        VoiceLabeller {
+            embedder,
+            config,
+            clusters: Vec::new(),
+            last: None,
+            heard: Vec::new(),
+            second: SecondPassConfig::default(),
+            diagnostics: None,
+        }
     }
 
     /// Use these settings for the pass after the meeting.
@@ -218,7 +226,8 @@ impl SpeakerLabeller for VoiceLabeller {
         let long_enough = audio.len() as u64 * 1000 >= self.config.min_fingerprint_ms as u64 * SAMPLE_RATE as u64;
         let fingerprint =
             if fingerprinted(audio.len(), self.config.min_fingerprint_ms) { self.embedder.embed(audio).and_then(normalized) } else { None };
-        let windows = window_starts(audio.len()).map(|at| self.embedder.embed(&audio[at..at + samples(WINDOW_MS)]).and_then(normalized)).collect();
+        let windows =
+            window_starts(audio.len()).map(|at| self.embedder.embed(&audio[at..at + samples(WINDOW_MS)]).and_then(normalized)).collect();
         let duration_ms = (audio.len() as u64 * 1000 / SAMPLE_RATE as u64) as u32;
         // The live label only trusts a fingerprint from a long enough utterance.
         let embedding = fingerprint.clone().filter(|_| long_enough);
@@ -314,7 +323,15 @@ impl Diagnostics {
         }
     }
 
-    fn turn(&mut self, started_ms: i64, duration_ms: u64, decision: &str, voice: Option<usize>, scores: &[f32], embedding: Option<Vec<f32>>) {
+    fn turn(
+        &mut self,
+        started_ms: i64,
+        duration_ms: u64,
+        decision: &str,
+        voice: Option<usize>,
+        scores: &[f32],
+        embedding: Option<Vec<f32>>,
+    ) {
         let label = voice.map(speaker_label).unwrap_or_else(|| "others".into());
         self.append(&format!("{}\t{started_ms}\t{duration_ms}\t{decision}\t{label}\t{}\n", self.turns, row(scores)));
         if let Some(embedding) = embedding.filter(|_| self.fingerprints.len() < DIAGNOSTICS_MAX_COMPARED) {
@@ -399,7 +416,18 @@ pub struct SecondPassConfig {
 
 impl Default for SecondPassConfig {
     fn default() -> Self {
-        SecondPassConfig { cut: 0.5, seed_ms: 3000, min_group_ms: 20_000, min_group_share: 0.03, min_group_floor_ms: 6000, max_voices: None, uninvited_share: 0.06, min_run_ms: 1000, margin: 0.1, max_seeds: 1000 }
+        SecondPassConfig {
+            cut: 0.5,
+            seed_ms: 3000,
+            min_group_ms: 20_000,
+            min_group_share: 0.03,
+            min_group_floor_ms: 6000,
+            max_voices: None,
+            uninvited_share: 0.06,
+            min_run_ms: 1000,
+            margin: 0.1,
+            max_seeds: 1000,
+        }
     }
 }
 
@@ -454,10 +482,12 @@ pub fn second_pass(heard: &[Heard], config: &SecondPassConfig) -> Option<Relabel
     }
 
     let vectors: Vec<&[f32]> = seeds.iter().filter_map(|&i| print(i)).collect();
-    let mut groups: Vec<Vec<usize>> = cluster(&vectors, config.cut).into_iter().map(|g| g.into_iter().map(|at| seeds[at]).collect()).collect();
+    let mut groups: Vec<Vec<usize>> =
+        cluster(&vectors, config.cut).into_iter().map(|g| g.into_iter().map(|at| seeds[at]).collect()).collect();
     let spoken = |g: &Vec<usize>| g.iter().map(|&i| heard[i].duration_ms as u64).sum::<u64>();
     let all: u64 = groups.iter().map(spoken).sum();
-    let least = (config.min_group_ms as u64).min(((config.min_group_share as f64 * all as f64) as u64).max(config.min_group_floor_ms as u64));
+    let least =
+        (config.min_group_ms as u64).min(((config.min_group_share as f64 * all as f64) as u64).max(config.min_group_floor_ms as u64));
     if groups.iter().any(|g| spoken(g) >= least) {
         groups.retain(|g| spoken(g) >= least);
     } else {
@@ -519,8 +549,7 @@ pub fn second_pass(heard: &[Heard], config: &SecondPassConfig) -> Option<Relabel
         next = *label;
     }
 
-    let mut spans: Vec<Vec<Span>> =
-        heard.iter().zip(&labels).map(|(h, own)| stretches(h, own.unwrap_or(0), &unit, dims, config)).collect();
+    let mut spans: Vec<Vec<Span>> = heard.iter().zip(&labels).map(|(h, own)| stretches(h, own.unwrap_or(0), &unit, dims, config)).collect();
 
     // Number the voices in the order they first speak, dropping any that
     // ended up with nothing.
@@ -667,7 +696,8 @@ fn stretches(heard: &Heard, own: usize, voices: &[Vec<f32>], dims: usize, config
             let score: f32 = window.iter().zip(voice).map(|(x, y)| x * y).sum();
             for (step, vote) in votes[from..to].iter_mut().enumerate() {
                 // A raised cosine: the middle of a window counts most.
-                let weight = if width > 2 { 0.5 - 0.5 * (std::f32::consts::TAU * (step + 1) as f32 / (width + 1) as f32).cos() } else { 1.0 };
+                let weight =
+                    if width > 2 { 0.5 - 0.5 * (std::f32::consts::TAU * (step + 1) as f32 / (width + 1) as f32).cos() } else { 1.0 };
                 *vote += score * weight;
             }
         }
@@ -684,7 +714,11 @@ fn stretches(heard: &Heard, own: usize, voices: &[Vec<f32>], dims: usize, config
                     (best, leader) = (votes[step], voice);
                 }
             }
-            if best - votes[own][step] > config.margin * best.max(1e-6) { leader } else { own }
+            if best - votes[own][step] > config.margin * best.max(1e-6) {
+                leader
+            } else {
+                own
+            }
         })
         .collect();
 
@@ -843,7 +877,11 @@ const MIN_MODEL_BYTES: u64 = 1_000_000;
 ///
 /// `far_side_people` is how many people are expected on the far side, when
 /// the meeting's invite says. The pass after the meeting won't find more.
-pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>, far_side_people: Option<usize>) -> Option<Box<dyn SpeakerLabeller>> {
+pub fn voice_labeller(
+    model: Option<&Path>,
+    diagnostics: Option<PathBuf>,
+    far_side_people: Option<usize>,
+) -> Option<Box<dyn SpeakerLabeller>> {
     #[cfg(feature = "parakeet")]
     {
         let model = model?;
@@ -1022,7 +1060,8 @@ mod tests {
             heard.push(said(CAT, cat_ms, 0.0));
             heard
         };
-        let voices = |heard: &[Heard], max_voices| second_pass(heard, &SecondPassConfig { max_voices, ..Default::default() }).unwrap().voices.len();
+        let voices =
+            |heard: &[Heard], max_voices| second_pass(heard, &SecondPassConfig { max_voices, ..Default::default() }).unwrap().voices.len();
         // Seven seconds of a third voice: someone, unless only two were invited.
         let scrap = meeting(7000);
         assert_eq!(voices(&scrap, None), 3);
@@ -1073,7 +1112,15 @@ mod tests {
     #[test]
     fn words_go_with_the_voice_that_was_speaking() {
         let word = |w: &str, start: f32| TimedWord { word: w.into(), start };
-        let words = [word("so", 0.1), word("we", 0.4), word("ship", 0.8), word("friday", 1.3), word("yes", 2.6), word("agreed", 3.1), word("good", 5.2)];
+        let words = [
+            word("so", 0.1),
+            word("we", 0.4),
+            word("ship", 0.8),
+            word("friday", 1.3),
+            word("yes", 2.6),
+            word("agreed", 3.1),
+            word("good", 5.2),
+        ];
         let spans = [
             Span { from_ms: 0, to_ms: 2000, voice: 0 },
             Span { from_ms: 2000, to_ms: 4000, voice: 1 },
@@ -1119,12 +1166,10 @@ mod tests {
         asked.lock().unwrap().clear();
         l.label(&utterance(ANA, 6000), 0);
         assert_eq!(*asked.lock().unwrap(), [vec![96_000], vec![24_000; 7]].concat());
-        assert_eq!(l.heard.iter().map(|h| (h.duration_ms, h.fingerprint.is_some(), h.windows.len())).collect::<Vec<_>>(), [
-            (700, false, 0),
-            (1000, true, 0),
-            (2000, true, 0),
-            (6000, true, 7)
-        ]);
+        assert_eq!(
+            l.heard.iter().map(|h| (h.duration_ms, h.fingerprint.is_some(), h.windows.len())).collect::<Vec<_>>(),
+            [(700, false, 0), (1000, true, 0), (2000, true, 0), (6000, true, 7)]
+        );
         // One answer per utterance, in order.
         let relabelling = l.second_pass().unwrap();
         assert_eq!(relabelling.spans.len(), 4);
@@ -1236,7 +1281,8 @@ mod tests {
             panic!("set FNSPEAK_SPEAKER_MODEL and FNSPEAK_SPEAKER_CLIPS");
         };
         let piece_ms: Option<usize> = std::env::var("FNSPEAK_SPEAKER_CLIP_MS").ok().and_then(|v| v.parse().ok());
-        let mut files: Vec<_> = std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+        let mut files: Vec<_> =
+            std::fs::read_dir(&clips).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
         files.sort();
 
         // (speaker, clip name, audio)
@@ -1261,23 +1307,39 @@ mod tests {
         let started = std::time::Instant::now();
         let embeddings: Vec<Vec<f32>> = turns.iter().map(|t| embedder.embed(&t.2).and_then(normalized).expect("embedding")).collect();
         let seconds: f32 = turns.iter().map(|t| t.2.len() as f32 / SAMPLE_RATE as f32).sum();
-        println!("{} turns, {seconds:.0} s of audio, fingerprinted in {:?} (model load included), {} dims", turns.len(), started.elapsed(), embeddings[0].len());
+        println!(
+            "{} turns, {seconds:.0} s of audio, fingerprinted in {:?} (model load included), {} dims",
+            turns.len(),
+            started.elapsed(),
+            embeddings[0].len()
+        );
 
         let (mut same, mut different) = (Vec::new(), Vec::new());
         for i in 0..turns.len() {
             for j in i + 1..turns.len() {
                 let score = cosine(&embeddings[i], &embeddings[j]);
-                if turns[i].0 == turns[j].0 { same.push(score) } else { different.push(score) }
+                if turns[i].0 == turns[j].0 {
+                    same.push(score)
+                } else {
+                    different.push(score)
+                }
             }
         }
         let range = |v: &mut Vec<f32>| {
             v.sort_by(f32::total_cmp);
-            if v.is_empty() { "none".to_string() } else { format!("min {:.2}  median {:.2}  max {:.2}  (n={})", v[0], v[v.len() / 2], v[v.len() - 1], v.len()) }
+            if v.is_empty() {
+                "none".to_string()
+            } else {
+                format!("min {:.2}  median {:.2}  max {:.2}  (n={})", v[0], v[v.len() / 2], v[v.len() - 1], v.len())
+            }
         };
         println!("same speaker:      {}", range(&mut same));
         println!("different speaker: {}", range(&mut different));
-        println!("below threshold {SPEAKER_MATCH_THRESHOLD} among same: {}, at or above among different: {}",
-            same.iter().filter(|s| **s < SPEAKER_MATCH_THRESHOLD).count(), different.iter().filter(|s| **s >= SPEAKER_MATCH_THRESHOLD).count());
+        println!(
+            "below threshold {SPEAKER_MATCH_THRESHOLD} among same: {}, at or above among different: {}",
+            same.iter().filter(|s| **s < SPEAKER_MATCH_THRESHOLD).count(),
+            different.iter().filter(|s| **s >= SPEAKER_MATCH_THRESHOLD).count()
+        );
 
         // Take turns round-robin across speakers, the way a conversation goes.
         let mut by_speaker: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
@@ -1287,7 +1349,9 @@ mod tests {
         let longest = by_speaker.values().map(Vec::len).max().unwrap();
         let order: Vec<usize> = (0..longest).flat_map(|n| by_speaker.values().filter_map(move |v| v.get(n).copied())).collect();
 
-        let mut labeller = voice_labeller(Some(Path::new(&model)), std::env::var("FNSPEAK_SPEAKER_DIAGNOSTICS").ok().map(PathBuf::from), None).expect("the model file should be accepted");
+        let mut labeller =
+            voice_labeller(Some(Path::new(&model)), std::env::var("FNSPEAK_SPEAKER_DIAGNOSTICS").ok().map(PathBuf::from), None)
+                .expect("the model file should be accepted");
         let mut seen: std::collections::BTreeMap<&str, std::collections::BTreeMap<String, usize>> = Default::default();
         for i in order {
             let label = labeller.label(&turns[i].2, 0).unwrap_or_else(|| "others".into());
@@ -1312,7 +1376,11 @@ mod tests {
             let len = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
             let body = &bytes[at + 8..(at + 8 + len).min(bytes.len())];
             if &bytes[at..at + 4] == b"fmt " {
-                let (channels, rate, bits) = (u16::from_le_bytes([body[2], body[3]]), u32::from_le_bytes(body[4..8].try_into().unwrap()), u16::from_le_bytes([body[14], body[15]]));
+                let (channels, rate, bits) = (
+                    u16::from_le_bytes([body[2], body[3]]),
+                    u32::from_le_bytes(body[4..8].try_into().unwrap()),
+                    u16::from_le_bytes([body[14], body[15]]),
+                );
                 assert_eq!((channels, rate, bits), (1, SAMPLE_RATE, 16), "{} must be 16 kHz mono 16-bit", path.display());
             }
             if &bytes[at..at + 4] == b"data" {

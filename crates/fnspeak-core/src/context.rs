@@ -102,7 +102,12 @@ mod tests {
         let slack = DictationContext { app_id: "com.tinyspeck.slackmacgap".into(), ..Default::default() };
         assert_eq!(slack.style(), Style::Casual);
         assert_eq!(DictationContext { style: Some(Style::Prose), ..slack.clone() }.style(), Style::Prose);
-        let browser = DictationContext { app_id: "com.google.Chrome".into(), url: Some("https://github.com/".into()), style: Some(Style::Casual), ..Default::default() };
+        let browser = DictationContext {
+            app_id: "com.google.Chrome".into(),
+            url: Some("https://github.com/".into()),
+            style: Some(Style::Casual),
+            ..Default::default()
+        };
         assert_eq!(browser.style(), Style::Casual);
     }
 

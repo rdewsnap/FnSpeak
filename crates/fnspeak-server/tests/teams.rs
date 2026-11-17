@@ -16,8 +16,7 @@ async fn create_team_invite_and_accept() {
     assert_eq!(status, StatusCode::OK);
     let members = team["members"].as_array().unwrap();
     assert_eq!(members.len(), 2);
-    let roles: Vec<(&str, &str)> =
-        members.iter().map(|m| (m["email"].as_str().unwrap(), m["role"].as_str().unwrap())).collect();
+    let roles: Vec<(&str, &str)> = members.iter().map(|m| (m["email"].as_str().unwrap(), m["role"].as_str().unwrap())).collect();
     assert!(roles.contains(&("owner@example.com", "owner")));
     assert!(roles.contains(&("member@example.com", "member")));
 
@@ -25,18 +24,15 @@ async fn create_team_invite_and_accept() {
     assert_eq!(teams["teams"].as_array().unwrap().len(), 2, "personal team plus the new one");
 
     // Members can't invite.
-    let (status, _) =
-        app.post(&format!("/v1/teams/{team_id}/invites"), &member, json!({ "email": "x@example.com" })).await;
+    let (status, _) = app.post(&format!("/v1/teams/{team_id}/invites"), &member, json!({ "email": "x@example.com" })).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // The owner can promote them, after which they can.
     let member_id = members.iter().find(|m| m["role"] == "member").unwrap()["user_id"].as_str().unwrap();
-    let (status, _) = app
-        .call("PATCH", &format!("/v1/teams/{team_id}/members/{member_id}"), Some(&owner), Some(json!({ "role": "admin" })))
-        .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) =
-        app.post(&format!("/v1/teams/{team_id}/invites"), &member, json!({ "email": "x@example.com" })).await;
+        app.call("PATCH", &format!("/v1/teams/{team_id}/members/{member_id}"), Some(&owner), Some(json!({ "role": "admin" }))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app.post(&format!("/v1/teams/{team_id}/invites"), &member, json!({ "email": "x@example.com" })).await;
     assert_eq!(status, StatusCode::CREATED);
 }
 
@@ -76,9 +72,8 @@ async fn outsiders_cant_see_a_team_and_personal_teams_cant_invite() {
 
     let (_, me) = app.get("/v1/me", &a).await;
     let personal = me["teams"].as_array().unwrap().iter().find(|t| t["personal"] == Value::Bool(true)).unwrap();
-    let (status, _) = app
-        .post(&format!("/v1/teams/{}/invites", personal["id"].as_str().unwrap()), &a, json!({ "email": "b@example.com" }))
-        .await;
+    let (status, _) =
+        app.post(&format!("/v1/teams/{}/invites", personal["id"].as_str().unwrap()), &a, json!({ "email": "b@example.com" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 

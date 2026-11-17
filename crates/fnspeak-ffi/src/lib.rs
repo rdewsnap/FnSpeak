@@ -5,18 +5,18 @@
 //! `uniffi-bindgen` (see `scripts/build-mac.sh`). The Windows app is Rust and
 //! uses this crate directly as a library.
 
-use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
 use fnspeak_core::apps::AppKnowledge;
+use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
 use fnspeak_core::context::Style;
 use fnspeak_core::history::History;
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
 use fnspeak_core::notes::{self, NotesStore};
+use fnspeak_core::pipeline::DictationSession;
 use fnspeak_core::snippets::{self, SnippetError, SnippetSource, SnippetStore};
 use fnspeak_core::stt::{FixedTranscript, SttEngine};
 use fnspeak_core::summary;
 use fnspeak_core::tier::HardwareInfo;
 use fnspeak_core::vocab::{self, VocabIndex, WordPacks};
-use fnspeak_core::pipeline::DictationSession;
 use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -89,10 +89,14 @@ pub enum SpeechEngine {
 pub enum CloudProvider {
     Anthropic,
     /// Groq, OpenRouter, OpenAI, Ollama, LM Studio.
-    OpenAiCompatible { base_url: String },
+    OpenAiCompatible {
+        base_url: String,
+    },
     /// A FnSpeak server's API root (`…/v1`), with the account token as
     /// the key. Cleanup and meeting summaries both run on the server.
-    FnSpeak { base_url: String },
+    FnSpeak {
+        base_url: String,
+    },
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -426,8 +430,12 @@ pub enum WordPackCell {
     /// The pack doesn't apply to that platform: show a dash.
     NotApplicable,
     /// Nobody has chosen; the pack's own default.
-    Default { enabled: bool },
-    Chosen { enabled: bool },
+    Default {
+        enabled: bool,
+    },
+    Chosen {
+        enabled: bool,
+    },
 }
 
 impl From<vocab::pack_choices::Cell> for WordPackCell {
@@ -476,7 +484,15 @@ impl WordPackMatrix {
             .iter()
             .map(|p| {
                 let [macos, ios, windows] = matrix.row(p).map(WordPackCell::from);
-                WordPackRow { id: p.id.clone(), title: p.title.clone(), summary: p.description.clone(), entries: p.entries.len() as u32, macos, ios, windows }
+                WordPackRow {
+                    id: p.id.clone(),
+                    title: p.title.clone(),
+                    summary: p.description.clone(),
+                    entries: p.entries.len() as u32,
+                    macos,
+                    ios,
+                    windows,
+                }
             })
             .collect())
     }
@@ -536,7 +552,12 @@ pub fn detect_hardware() -> Hardware {
 }
 
 #[uniffi::export]
-pub fn recommended_mode_for(total_memory_gb: f64, apple_silicon: bool, gpu_memory_gb: Option<f64>, measured_tokens_per_sec: Option<f64>) -> Mode {
+pub fn recommended_mode_for(
+    total_memory_gb: f64,
+    apple_silicon: bool,
+    gpu_memory_gb: Option<f64>,
+    measured_tokens_per_sec: Option<f64>,
+) -> Mode {
     HardwareInfo { total_memory_gb, apple_silicon, gpu_memory_gb, measured_tokens_per_sec }.default_cleanup_mode().into()
 }
 
@@ -823,14 +844,7 @@ impl FnSpeakEngine {
     pub fn terms(&self) -> Result<Vec<Term>, FnSpeakError> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let terms = p.vocab.terms(None).map_err(storage_err)?;
-        Ok(terms
-            .into_iter()
-            .map(|t| Term {
-                text: t.text,
-                source: source_name(t.source),
-                hits: t.hits,
-            })
-            .collect())
+        Ok(terms.into_iter().map(|t| Term { text: t.text, source: source_name(t.source), hits: t.hits }).collect())
     }
 
     /// The user edited inserted text: learn the corrected spelling.
@@ -906,7 +920,14 @@ impl FnSpeakEngine {
         let entries = h.search(query.as_deref().unwrap_or(""), limit as usize).map_err(storage_err)?;
         Ok(entries
             .into_iter()
-            .map(|e| HistoryEntry { id: e.id, created_at: e.created_at, app_id: e.app_id, raw: e.raw, text: e.text, spoken_ms: e.duration_ms })
+            .map(|e| HistoryEntry {
+                id: e.id,
+                created_at: e.created_at,
+                app_id: e.app_id,
+                raw: e.raw,
+                text: e.text,
+                spoken_ms: e.duration_ms,
+            })
             .collect())
     }
 
@@ -1213,7 +1234,15 @@ pub struct Segment {
 
 impl From<notes::Segment> for Segment {
     fn from(s: notes::Segment) -> Self {
-        Segment { id: s.id, meeting_id: s.meeting_id, started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, raw: s.raw, text: s.text }
+        Segment {
+            id: s.id,
+            meeting_id: s.meeting_id,
+            started_ms: s.started_ms,
+            ended_ms: s.ended_ms,
+            speaker: s.speaker,
+            raw: s.raw,
+            text: s.text,
+        }
     }
 }
 
@@ -1374,7 +1403,12 @@ impl FnSpeakEngine {
     }
 
     /// Start recording a meeting. Fails if one is already being recorded.
-    pub fn start_meeting(&self, title: String, calendar_event_id: Option<String>, participants: Vec<String>) -> Result<Meeting, FnSpeakError> {
+    pub fn start_meeting(
+        &self,
+        title: String,
+        calendar_event_id: Option<String>,
+        participants: Vec<String>,
+    ) -> Result<Meeting, FnSpeakError> {
         let mut current = self.meeting.lock().unwrap_or_else(|e| e.into_inner());
         if current.is_some() {
             return Err(FnSpeakError::Meeting("a meeting is already being recorded".into()));
@@ -1388,7 +1422,14 @@ impl FnSpeakEngine {
         // The invite lists everyone but the user: that many voices at most.
         let invited = Some(participants.len()).filter(|&n| n > 0);
         let labeller = fnspeak_core::speakers::voice_labeller(self.speaker_model.as_deref(), Some(diagnostics), invited);
-        *current = Some(MeetingSession::start(meeting.id, self.notes.clone(), Box::new(transcriber), labeller, Some(listener), VadConfig::default()));
+        *current = Some(MeetingSession::start(
+            meeting.id,
+            self.notes.clone(),
+            Box::new(transcriber),
+            labeller,
+            Some(listener),
+            VadConfig::default(),
+        ));
         Ok(Meeting::new(meeting, vec![]))
     }
 
@@ -1404,7 +1445,12 @@ impl FnSpeakEngine {
     /// until done. If summarizing fails the transcript is still saved and
     /// the meeting stays in Processing; retry with `summarize_meeting`.
     pub fn finish_meeting(&self) -> Result<Meeting, FnSpeakError> {
-        let session = self.meeting.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| FnSpeakError::Meeting("no meeting is being recorded".into()))?;
+        let session = self
+            .meeting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| FnSpeakError::Meeting("no meeting is being recorded".into()))?;
         let id = session.meeting_id();
         session.finish();
         self.store().finish_meeting(id).map_err(storage_err)?;
@@ -1439,7 +1485,10 @@ impl FnSpeakEngine {
             // Better no summary than the cleanup model's guess at one.
             SummaryModel::Missing => None,
         };
-        let without_model = if summarizer.is_none() && llm.is_none() && matches!(*self.summary_model.lock().unwrap_or_else(|e| e.into_inner()), SummaryModel::Missing) {
+        let without_model = if summarizer.is_none()
+            && llm.is_none()
+            && matches!(*self.summary_model.lock().unwrap_or_else(|e| e.into_inner()), SummaryModel::Missing)
+        {
             summary::NEEDS_GENERAL_MODEL_SUMMARY
         } else {
             summary::NO_MODEL_SUMMARY
@@ -1526,7 +1575,14 @@ impl FnSpeakEngine {
         } else {
             note.title
         };
-        notes::NoteDraft { title, body_md: note.body_md, source: note.source.into(), meeting_id: note.meeting_id, tags: note.tags, pinned: note.pinned }
+        notes::NoteDraft {
+            title,
+            body_md: note.body_md,
+            source: note.source.into(),
+            meeting_id: note.meeting_id,
+            tags: note.tags,
+            pinned: note.pinned,
+        }
     }
 }
 
@@ -1574,13 +1630,13 @@ fn source_name(s: vocab::Source) -> String {
 fn build_stt(speech: &SpeechEngine) -> Result<Box<dyn SttEngine>, FnSpeakError> {
     match speech {
         #[cfg(feature = "whisper")]
-        SpeechEngine::Whisper { model_path } => Ok(Box::new(
-            fnspeak_core::stt::WhisperEngine::load(fnspeak_core::stt::WhisperConfig::new(model_path)).map_err(setup_err)?,
-        )),
+        SpeechEngine::Whisper { model_path } => {
+            Ok(Box::new(fnspeak_core::stt::WhisperEngine::load(fnspeak_core::stt::WhisperConfig::new(model_path)).map_err(setup_err)?))
+        }
         #[cfg(feature = "parakeet")]
-        SpeechEngine::Parakeet { model_dir } => Ok(Box::new(
-            fnspeak_core::stt::ParakeetEngine::load(fnspeak_core::stt::ParakeetConfig::new(model_dir)).map_err(setup_err)?,
-        )),
+        SpeechEngine::Parakeet { model_dir } => {
+            Ok(Box::new(fnspeak_core::stt::ParakeetEngine::load(fnspeak_core::stt::ParakeetConfig::new(model_dir)).map_err(setup_err)?))
+        }
         #[allow(unreachable_patterns)]
         other => Err(FnSpeakError::Setup(format!("{other:?} isn't compiled into this build"))),
     }
@@ -1599,7 +1655,11 @@ fn summary_model(mode: CleanupMode, local: Option<&LocalModel>) -> SummaryModel 
     }
 }
 
-fn build_cleaner(mode: CleanupMode, local: Option<&LocalModel>, cloud: Option<&CloudConfig>) -> Result<Option<Box<dyn Cleaner>>, FnSpeakError> {
+fn build_cleaner(
+    mode: CleanupMode,
+    local: Option<&LocalModel>,
+    cloud: Option<&CloudConfig>,
+) -> Result<Option<Box<dyn Cleaner>>, FnSpeakError> {
     match mode {
         CleanupMode::Raw | CleanupMode::FilterOnly => Ok(None),
         CleanupMode::Local => {
@@ -1616,7 +1676,11 @@ fn build_cleaner(mode: CleanupMode, local: Option<&LocalModel>, cloud: Option<&C
         CleanupMode::Cloud => {
             let cloud = cloud.ok_or_else(|| FnSpeakError::Setup("cloud mode needs a provider".into()))?;
             if let CloudProvider::FnSpeak { base_url } = &cloud.provider {
-                let token = cloud.api_key.clone().filter(|k| !k.is_empty()).ok_or_else(|| FnSpeakError::Setup("sign in to use the FnSpeak server".into()))?;
+                let token = cloud
+                    .api_key
+                    .clone()
+                    .filter(|k| !k.is_empty())
+                    .ok_or_else(|| FnSpeakError::Setup("sign in to use the FnSpeak server".into()))?;
                 return Ok(Some(Box::new(FnSpeakCleaner::new(base_url.clone(), token).map_err(setup_err)?)));
             }
             let make = |model: &str| -> Result<Box<dyn Cleaner>, FnSpeakError> {

@@ -16,8 +16,8 @@ use super::items::{self, Failure, Local, MeetingWrite, NoteWrite, Remote, Run};
 use super::state::{Item, LocalActionItem, LocalMeeting, LocalNote, LocalSegment, SyncState};
 use super::word_packs;
 use crate::account::client::Client;
-use crate::account::shapes::{Changes, MeetingUpload, NoteUpload, PushResult, RemoteMeeting, RemoteNote, TeamSnippet};
 use crate::account::session;
+use crate::account::shapes::{Changes, MeetingUpload, NoteUpload, PushResult, RemoteMeeting, RemoteNote, TeamSnippet};
 use crate::account::text::ServerError;
 use crate::config::Settings;
 use crate::engine::{Job, Worker};
@@ -74,7 +74,9 @@ pub struct Runner {
 impl Runner {
     pub fn spawn(worker: Worker, report: impl Fn(Report) + Send + 'static) -> Runner {
         let (tx, rx) = channel();
-        let _ = std::thread::Builder::new().name("sync".into()).spawn(move || Thread { worker, applied_glossary: None, applied_snippets: None, store: None, status: SyncStatus::default() }.run(rx, report));
+        let _ = std::thread::Builder::new().name("sync".into()).spawn(move || {
+            Thread { worker, applied_glossary: None, applied_snippets: None, store: None, status: SyncStatus::default() }.run(rx, report)
+        });
         Runner { tx }
     }
 
@@ -294,7 +296,15 @@ impl Thread {
         }
         let input: Vec<fnspeak_ffi::TeamSnippetInput> = remote
             .iter()
-            .map(|s| fnspeak_ffi::TeamSnippetInput { id: s.id.clone(), trigger: s.trigger.clone(), text: s.text.clone(), team_id: s.team_id.clone(), team_name: s.team_name.clone(), can_edit: s.can_edit, updated_at: s.updated_at })
+            .map(|s| fnspeak_ffi::TeamSnippetInput {
+                id: s.id.clone(),
+                trigger: s.trigger.clone(),
+                text: s.text.clone(),
+                team_id: s.team_id.clone(),
+                team_name: s.team_name.clone(),
+                can_edit: s.can_edit,
+                updated_at: s.updated_at,
+            })
             .collect();
         self.engine(|tx| Job::ReplaceTeamSnippets(input, tx)).map_err(Failure::Store)?;
         log::info!("Sync: {} team snippets", remote.len());
@@ -355,7 +365,17 @@ struct StoreLocal<'a> {
 }
 
 fn local_note(n: fnspeak_core::notes::Note) -> LocalNote {
-    LocalNote { id: n.id, created_at: n.created_at, updated_at: n.updated_at, title: n.title, body_md: n.body_md, source: n.source.as_str().into(), meeting_id: n.meeting_id, tags: n.tags, pinned: n.pinned }
+    LocalNote {
+        id: n.id,
+        created_at: n.created_at,
+        updated_at: n.updated_at,
+        title: n.title,
+        body_md: n.body_md,
+        source: n.source.as_str().into(),
+        meeting_id: n.meeting_id,
+        tags: n.tags,
+        pinned: n.pinned,
+    }
 }
 
 fn local_meeting(m: fnspeak_core::notes::Meeting) -> LocalMeeting {
@@ -367,7 +387,11 @@ fn local_meeting(m: fnspeak_core::notes::Meeting) -> LocalMeeting {
         participants: m.participants,
         status: m.status.as_str().into(),
         summary_md: m.summary_md,
-        action_items: m.action_items.into_iter().map(|a| LocalActionItem { owner: a.owner, task: a.task, due: a.due, done: a.done }).collect(),
+        action_items: m
+            .action_items
+            .into_iter()
+            .map(|a| LocalActionItem { owner: a.owner, task: a.task, due: a.due, done: a.done })
+            .collect(),
         transcript_md: m.raw_transcript_md,
     }
 }
@@ -380,10 +404,22 @@ impl Local for StoreLocal<'_> {
         Ok(self.store.meetings(100_000).into_iter().map(local_meeting).collect())
     }
     fn segments(&mut self, id: i64) -> Result<Option<Vec<LocalSegment>>, String> {
-        Ok(self.store.meeting(id).map(|(_, segments)| segments.into_iter().map(|s| LocalSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text }).collect()))
+        Ok(self.store.meeting(id).map(|(_, segments)| {
+            segments
+                .into_iter()
+                .map(|s| LocalSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text })
+                .collect()
+        }))
     }
     fn put_note(&mut self, id: Option<i64>, note: &NoteWrite, created_at: i64, updated_at: i64) -> Result<LocalNote, String> {
-        let draft = NoteDraft { title: note.title.clone(), body_md: note.body_md.clone(), source: NoteSource::parse(&note.source), meeting_id: note.meeting_id, tags: note.tags.clone(), pinned: note.pinned };
+        let draft = NoteDraft {
+            title: note.title.clone(),
+            body_md: note.body_md.clone(),
+            source: NoteSource::parse(&note.source),
+            meeting_id: note.meeting_id,
+            tags: note.tags.clone(),
+            pinned: note.pinned,
+        };
         self.store.put_synced_note(id, &draft, created_at, updated_at, self.export_folder).map(local_note)
     }
     fn put_meeting(&mut self, id: Option<i64>, m: &MeetingWrite) -> Result<LocalMeeting, String> {
@@ -394,9 +430,17 @@ impl Local for StoreLocal<'_> {
             participants: m.participants.clone(),
             status: MeetingStatus::parse(&m.status),
             summary_md: m.summary_md.clone(),
-            action_items: m.action_items.iter().map(|a| ActionItem { owner: a.owner.clone(), task: a.task.clone(), due: a.due.clone(), done: a.done }).collect(),
+            action_items: m
+                .action_items
+                .iter()
+                .map(|a| ActionItem { owner: a.owner.clone(), task: a.task.clone(), due: a.due.clone(), done: a.done })
+                .collect(),
             raw_transcript_md: m.transcript_md.clone(),
-            segments: m.segments.iter().map(|s| SegmentImport { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker.clone(), text: s.text.clone() }).collect(),
+            segments: m
+                .segments
+                .iter()
+                .map(|s| SegmentImport { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker.clone(), text: s.text.clone() })
+                .collect(),
         };
         self.store.put_synced_meeting(id, &import).map(local_meeting)
     }

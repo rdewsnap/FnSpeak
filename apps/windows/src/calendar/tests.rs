@@ -228,7 +228,12 @@ fn outlook() -> Source {
 }
 
 fn on(source: &Source, day: &str) -> Vec<String> {
-    let mut list: Vec<String> = source.events.iter().filter(|e| !e.all_day && e.start.format("%Y-%m-%d").to_string() == day).map(|e| format!("{} {}", e.start.format("%H:%M"), e.title)).collect();
+    let mut list: Vec<String> = source
+        .events
+        .iter()
+        .filter(|e| !e.all_day && e.start.format("%Y-%m-%d").to_string() == day)
+        .map(|e| format!("{} {}", e.start.format("%H:%M"), e.title))
+        .collect();
     list.sort();
     list
 }
@@ -238,7 +243,10 @@ fn google_feed_events_land_at_the_right_times() {
     let g = google();
     assert_eq!(g.owners, ["sam@example.com"]);
     // 9:30 Pacific is 17:30 UTC in November (and 16:30 before the change).
-    assert_eq!(on(&g, "2026-11-17"), ["17:30 Daily standup", "18:00 Design review", "20:00 Lunch", "21:00 Old sync", "22:00 Board call", "22:00 Optional talk"]);
+    assert_eq!(
+        on(&g, "2026-11-17"),
+        ["17:30 Daily standup", "18:00 Design review", "20:00 Lunch", "21:00 Old sync", "22:00 Board call", "22:00 Optional talk"]
+    );
     assert_eq!(on(&g, "2026-10-30"), ["16:30 Daily standup"]);
     // EXDATE takes out the 18th; the 19th moved to 11:00.
     assert_eq!(on(&g, "2026-11-18"), Vec::<String>::new());
@@ -296,7 +304,10 @@ fn upcoming_leaves_out_free_cancelled_declined_and_all_day() {
     assert_eq!(titles, ["Daily standup", "Design review", "Weekly planning", "Board call"]);
     assert_eq!(list[0].join_url.as_deref(), Some("https://meet.google.com/abc-defg-hij"));
     assert_eq!(list[1].join_url.as_deref(), Some("https://us02web.zoom.us/j/8123456789?pwd=abc123"));
-    assert_eq!(list[2].join_url.as_deref(), Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZmQ5%40thread.v2/0?context=%7b%22Tid%22%3a%22a1%22%7d"));
+    assert_eq!(
+        list[2].join_url.as_deref(),
+        Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZmQ5%40thread.v2/0?context=%7b%22Tid%22%3a%22a1%22%7d")
+    );
     assert_eq!(list[2].service(), Some("Teams"));
     assert_eq!(list[1].id, format!("review456@google.com@{}", utc("2026-11-17 18:00").timestamp()));
     // Three at most by default.
@@ -321,7 +332,10 @@ fn finds_join_links_like_the_mac() {
     assert_eq!(find_join_link(["See https://zoom.us/pricing for plans"]), None);
     assert_eq!(find_join_link(["Dial in: https://acme.zoom.us/j/123456789."]).as_deref(), Some("https://acme.zoom.us/j/123456789"));
     assert_eq!(find_join_link(["", "<https://meet.google.com/xyz-abcd-efg>"]).as_deref(), Some("https://meet.google.com/xyz-abcd-efg"));
-    assert_eq!(find_join_link(["https://example.com/agenda", "https://acme.webex.com/meet/sam"]).as_deref(), Some("https://acme.webex.com/meet/sam"));
+    assert_eq!(
+        find_join_link(["https://example.com/agenda", "https://acme.webex.com/meet/sam"]).as_deref(),
+        Some("https://acme.webex.com/meet/sam")
+    );
     assert_eq!(join_service("https://teams.live.com/meet/1"), Some("Teams"));
     assert_eq!(join_service("https://example.com"), None);
 }
@@ -344,7 +358,12 @@ fn owners_come_from_the_calendar_name_or_googles_address() {
 
 #[test]
 fn junk_and_half_files_dont_panic() {
-    for text in ["", "not a calendar", "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:2026\nEND:VEVENT", "BEGIN:VEVENT\nDTSTART:20261117T100000Z\nRRULE:FREQ=DAILY;COUNT=x\nSUMMARY:x"] {
+    for text in [
+        "",
+        "not a calendar",
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:2026\nEND:VEVENT",
+        "BEGIN:VEVENT\nDTSTART:20261117T100000Z\nRRULE:FREQ=DAILY;COUNT=x\nSUMMARY:x",
+    ] {
         let feed = ics::parse(text, utc("2026-11-01 00:00"), utc("2026-12-01 00:00"));
         assert!(feed.events.len() <= 1, "{text}");
     }

@@ -103,7 +103,11 @@ impl PhoneLink {
         let generation = self.generation;
         let events = self.post.clone();
         let requests = self.post.clone();
-        self.listener = Some(Listener::start(key, move |event| events(Notice::Event(generation, event)), Arc::new(move |request, respond| requests(Notice::Request(request, respond)))));
+        self.listener = Some(Listener::start(
+            key,
+            move |event| events(Notice::Event(generation, event)),
+            Arc::new(move |request, respond| requests(Notice::Request(request, respond))),
+        ));
     }
 
     fn stop(&mut self) {

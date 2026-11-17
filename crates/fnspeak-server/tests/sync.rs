@@ -33,8 +33,7 @@ async fn team_member_sees_shared_note_but_not_private_one() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "applied");
     assert_eq!(body["current"]["visibility"], "team");
-    let (status, _) =
-        app.put(&format!("/v1/notes/{private_id}"), &owner, note(&private_id, "Diary", "pgvector is scary", 2_000)).await;
+    let (status, _) = app.put(&format!("/v1/notes/{private_id}"), &owner, note(&private_id, "Diary", "pgvector is scary", 2_000)).await;
     assert_eq!(status, StatusCode::OK);
 
     let (_, list) = app.get("/v1/notes", &member).await;
@@ -52,8 +51,7 @@ async fn team_member_sees_shared_note_but_not_private_one() {
     assert_eq!(hits["results"].as_array().unwrap().len(), 2);
 
     // Members can read but not overwrite.
-    let (status, _) =
-        app.put(&format!("/v1/notes/{shared_id}"), &member, note(&shared_id, "Hijacked", "", 9_000)).await;
+    let (status, _) = app.put(&format!("/v1/notes/{shared_id}"), &member, note(&shared_id, "Hijacked", "", 9_000)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // Sharing with a team you're not on is refused.

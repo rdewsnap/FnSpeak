@@ -38,7 +38,12 @@ enum Phase {
 enum Update {
     Me(Me),
     Plan(Option<Plan>),
-    Team { id: String, detail: TeamDetail, invites: Option<Vec<Invite>>, glossary: Vec<GlossaryTerm> },
+    Team {
+        id: String,
+        detail: TeamDetail,
+        invites: Option<Vec<Invite>>,
+        glossary: Vec<GlossaryTerm>,
+    },
     Providers(bool),
     Phase(Phase),
     SignedIn(Box<SignedIn>),
@@ -275,7 +280,10 @@ fn request_link(app: &mut App, email: String) {
     let settings = app.settings.clone();
     run(app, false, move |_| {
         session::request_link(&settings, &email).map_err(|e| ServerError::Rejected { status: 0, message: e })?;
-        Ok(vec![Update::Phase(Phase::WaitingForLink(email)), Update::Notice("Check your email and click the link. It signs you in here.".into())])
+        Ok(vec![
+            Update::Phase(Phase::WaitingForLink(email)),
+            Update::Notice("Check your email and click the link. It signs you in here.".into()),
+        ])
     });
 }
 
@@ -392,7 +400,8 @@ fn open_plan_action(app: &mut App, id: String) {
     run(app, false, move |client| {
         let url = client.plan_link(&id)?;
         // A web page and nothing else: never a file or another app's link.
-        let local = ["http://localhost", "http://127.0.0.1"].iter().any(|p| url.starts_with(&format!("{p}/")) || url.starts_with(&format!("{p}:")));
+        let local =
+            ["http://localhost", "http://127.0.0.1"].iter().any(|p| url.starts_with(&format!("{p}/")) || url.starts_with(&format!("{p}:")));
         if !url.starts_with("https://") && !local {
             return Err(ServerError::UnexpectedResponse);
         }
@@ -436,7 +445,11 @@ fn accept_invite(app: &mut App, pasted: String) {
     run(app, false, move |client| {
         let accepted = client.accept_invite(&token)?;
         let me = client.me()?;
-        let notice = if accepted.joined { format!("You joined {}.", accepted.team.name) } else { format!("You're already on {}.", accepted.team.name) };
+        let notice = if accepted.joined {
+            format!("You joined {}.", accepted.team.name)
+        } else {
+            format!("You're already on {}.", accepted.team.name)
+        };
         let mut updates = vec![Update::Me(me)];
         if let Ok(team) = load_team(client, &accepted.team.id) {
             updates.push(team);
@@ -503,7 +516,11 @@ fn add_terms(app: &mut App, typed: String, team: Team) {
     }
     run(app, false, move |client| {
         client.add_glossary_terms(&terms, &team.id)?;
-        let notice = if terms.len() == 1 { format!("Added {} to {}'s glossary.", terms[0], team.name) } else { format!("Added {} terms to {}'s glossary.", terms.len(), team.name) };
+        let notice = if terms.len() == 1 {
+            format!("Added {} to {}'s glossary.", terms[0], team.name)
+        } else {
+            format!("Added {} terms to {}'s glossary.", terms.len(), team.name)
+        };
         Ok(vec![load_team(client, &team.id)?, Update::Notice(notice), Update::SyncNow])
     });
 }
@@ -511,7 +528,11 @@ fn add_terms(app: &mut App, typed: String, team: Team) {
 fn remove_term(app: &mut App, term: GlossaryTerm, team: Team) {
     run(app, false, move |client| {
         client.remove_glossary_term(&term.id, &team.id)?;
-        Ok(vec![load_team(client, &team.id)?, Update::Notice(format!("Removed {} from {}'s glossary.", term.term, team.name)), Update::SyncNow])
+        Ok(vec![
+            load_team(client, &team.id)?,
+            Update::Notice(format!("Removed {} from {}'s glossary.", term.term, team.name)),
+            Update::SyncNow,
+        ])
     });
 }
 
@@ -641,28 +662,36 @@ fn self_hosted(app: &mut App, ui: &mut egui::Ui) {
     kit::section(ui, None, |rows| {
         rows.row(|ui| {
             let open = app.account.own_server.unwrap_or(false);
-            let shown = egui::CollapsingHeader::new(RichText::new("Use a self-hosted server").font(fonts::body())).id_salt("self-hosted").open(Some(open)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                ui.horizontal(|ui| {
-                    let response = kit::field(ui, &mut app.account.server_field, "https://fnspeak.example.com", 360.0);
-                    let typed = text::normalize(&app.account.server_field);
-                    let usable = typed.is_some() && typed != text::normalize(&app.settings.server_url);
-                    let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (kit::button_kind(ui, "Use", Kind::Secondary, Size::Regular, usable).clicked() || (submitted && usable)) && usable {
-                        let field = app.account.server_field.clone();
-                        use_server(app, &field);
-                        if let Some(url) = text::normalize(&field) {
-                            app.account.server_field = url;
+            let shown = egui::CollapsingHeader::new(RichText::new("Use a self-hosted server").font(fonts::body()))
+                .id_salt("self-hosted")
+                .open(Some(open))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    ui.horizontal(|ui| {
+                        let response = kit::field(ui, &mut app.account.server_field, "https://fnspeak.example.com", 360.0);
+                        let typed = text::normalize(&app.account.server_field);
+                        let usable = typed.is_some() && typed != text::normalize(&app.settings.server_url);
+                        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (kit::button_kind(ui, "Use", Kind::Secondary, Size::Regular, usable).clicked() || (submitted && usable))
+                            && usable
+                        {
+                            let field = app.account.server_field.clone();
+                            use_server(app, &field);
+                            if let Some(url) = text::normalize(&field) {
+                                app.account.server_field = url;
+                            }
                         }
+                    });
+                    kit::note(
+                        ui,
+                        "For people who run their own copy of fnspeak-server, for example with Docker. Changing the server signs you out.",
+                    );
+                    if !text::uses_cloud(&app.settings.server_url) && kit::button(ui, "Go back to FnSpeak Cloud").clicked() {
+                        use_server(app, CLOUD_URL);
+                        app.account.server_field.clear();
+                        app.account.own_server = Some(false);
                     }
                 });
-                kit::note(ui, "For people who run their own copy of fnspeak-server, for example with Docker. Changing the server signs you out.");
-                if !text::uses_cloud(&app.settings.server_url) && kit::button(ui, "Go back to FnSpeak Cloud").clicked() {
-                    use_server(app, CLOUD_URL);
-                    app.account.server_field.clear();
-                    app.account.own_server = Some(false);
-                }
-            });
             if shown.header_response.clicked() {
                 app.account.own_server = Some(!open);
             }
@@ -710,7 +739,9 @@ fn sign_in(app: &mut App, ui: &mut egui::Ui) {
                     let response = kit::field(ui, &mut app.account.email, "you@example.com", 300.0);
                     let ready = app.account.email.contains('@');
                     let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (kit::button_kind(ui, "Email me a sign-in link", Kind::Secondary, Size::Regular, ready).clicked() || submitted) && ready {
+                    if (kit::button_kind(ui, "Email me a sign-in link", Kind::Secondary, Size::Regular, ready).clicked() || submitted)
+                        && ready
+                    {
                         let email = app.account.email.clone();
                         request_link(app, email);
                     }
@@ -932,13 +963,17 @@ fn team_detail(app: &mut App, rows: &mut kit::Rows, team: &Team, my_id: Option<&
                         caption(ui, "you");
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let confirming = app.account.leaving.as_ref().is_some_and(|l| l.member.user_id == member.user_id && l.team.id == team.id);
+                        let confirming =
+                            app.account.leaving.as_ref().is_some_and(|l| l.member.user_id == member.user_id && l.team.id == team.id);
                         if is_me {
                             // The last owner can't leave; the server says so if they try.
                             if !confirming && kit::button_kind(ui, "Leave", Kind::Destructive, Size::Small, true).clicked() {
                                 app.account.leaving = Some(Pending { member: member.clone(), team: team.clone() });
                             }
-                        } else if (team.role == "owner" || (team.role == "admin" && member.role == "member")) && !confirming && kit::button_kind(ui, "Remove", Kind::Destructive, Size::Small, true).clicked() {
+                        } else if (team.role == "owner" || (team.role == "admin" && member.role == "member"))
+                            && !confirming
+                            && kit::button_kind(ui, "Remove", Kind::Destructive, Size::Small, true).clicked()
+                        {
                             app.account.leaving = Some(Pending { member: member.clone(), team: team.clone() });
                         }
                         if team.role == "owner" && !is_me {
@@ -959,9 +994,17 @@ fn team_detail(app: &mut App, rows: &mut kit::Rows, team: &Team, my_id: Option<&
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(indent);
                         let (question, why, verb) = if is_me {
-                            (format!("Leave {}?", team.name), "You'll stop getting this team's glossary and snippets. Someone on the team can invite you back.", "Leave")
+                            (
+                                format!("Leave {}?", team.name),
+                                "You'll stop getting this team's glossary and snippets. Someone on the team can invite you back.",
+                                "Leave",
+                            )
                         } else {
-                            (format!("Remove {} from {}?", member.email, team.name), "They'll stop getting this team's glossary and snippets. You can invite them back.", "Remove")
+                            (
+                                format!("Remove {} from {}?", member.email, team.name),
+                                "They'll stop getting this team's glossary and snippets. You can invite them back.",
+                                "Remove",
+                            )
                         };
                         kit::medium(ui, &question);
                         kit::note(ui, why);

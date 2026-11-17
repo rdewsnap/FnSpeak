@@ -95,10 +95,7 @@ pub async fn create(State(state): State<AppState>, user: AuthUser, Json(req): Js
             "INSERT INTO teams (id, name, personal, created_by, created_at) VALUES ($1, $2, 0, $3, $4)",
             args![&id, name, &user.user_id, now],
         )
-        .push(
-            "INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ($1, $2, 'owner', $3)",
-            args![&id, &user.user_id, now],
-        );
+        .push("INSERT INTO memberships (team_id, user_id, role, created_at) VALUES ($1, $2, 'owner', $3)", args![&id, &user.user_id, now]);
     state.db.transaction(batch.0).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id, "name": name, "personal": false, "role": "owner" }))))
 }
@@ -254,10 +251,8 @@ pub async fn revoke_invite(
     Path((team_id, invite_id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
     require(&state.db, &team_id, &user.user_id, Role::Admin).await?;
-    let n = state
-        .db
-        .execute("DELETE FROM invites WHERE id = $1 AND team_id = $2 AND accepted_at IS NULL", args![invite_id, &team_id])
-        .await?;
+    let n =
+        state.db.execute("DELETE FROM invites WHERE id = $1 AND team_id = $2 AND accepted_at IS NULL", args![invite_id, &team_id]).await?;
     if n == 0 {
         return Err(ApiError::NotFound);
     }
@@ -298,11 +293,7 @@ pub async fn show_invite(State(state): State<AppState>, Path(token): Path<String
 
 /// `POST /v1/invites/{token}/accept`: join the team. The caller must be
 /// signed in with the address the invite was sent to.
-pub async fn accept_invite(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Path(token): Path<String>,
-) -> ApiResult<Json<Value>> {
+pub async fn accept_invite(State(state): State<AppState>, user: AuthUser, Path(token): Path<String>) -> ApiResult<Json<Value>> {
     let r = find_invite(&state, &token).await?;
     let (invite_id, team_id, team_name, email, role) = (r.text(0), r.text(1), r.text(2), r.text(3), r.text(4));
     if r.opt_int(6).is_some() || r.int(5) <= now_ms() {
@@ -339,10 +330,7 @@ pub struct RoleChange {
 }
 
 async fn owner_count(db: &Db, team_id: &str) -> ApiResult<i64> {
-    Ok(db
-        .query_one("SELECT COUNT(*) FROM memberships WHERE team_id = $1 AND role = 'owner'", args![team_id])
-        .await?
-        .int(0))
+    Ok(db.query_one("SELECT COUNT(*) FROM memberships WHERE team_id = $1 AND role = 'owner'", args![team_id]).await?.int(0))
 }
 
 /// `PATCH /v1/teams/{id}/members/{user_id}`: change a member's role (owners only).
@@ -360,10 +348,7 @@ pub async fn set_role(
     }
     state
         .db
-        .execute(
-            "UPDATE memberships SET role = $1 WHERE team_id = $2 AND user_id = $3",
-            args![new_role.as_str(), &team_id, &member_id],
-        )
+        .execute("UPDATE memberships SET role = $1 WHERE team_id = $2 AND user_id = $3", args![new_role.as_str(), &team_id, &member_id])
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -386,9 +371,6 @@ pub async fn remove_member(
     if their_role == Role::Owner && owner_count(&state.db, &team_id).await? <= 1 {
         return Err(ApiError::bad("a team needs at least one owner; make someone else owner first"));
     }
-    state
-        .db
-        .execute("DELETE FROM memberships WHERE team_id = $1 AND user_id = $2", args![&team_id, &member_id])
-        .await?;
+    state.db.execute("DELETE FROM memberships WHERE team_id = $1 AND user_id = $2", args![&team_id, &member_id]).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -107,7 +107,6 @@ pub fn transcript_line(started_ms: i64, speaker: &str, text: &str) -> String {
     format!("[{}] {}: {}", timestamp(started_ms), speaker_name(speaker), text)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,7 +144,10 @@ mod tests {
     #[test]
     fn tells_a_written_summary_from_the_placeholder() {
         assert_eq!(written_summary(Some("## Summary\n- yes")), Some("## Summary\n- yes"));
-        assert_eq!(written_summary(Some("_Summaries need a cleanup model. Switch to Local or Cloud mode to summarize this meeting._")), None);
+        assert_eq!(
+            written_summary(Some("_Summaries need a cleanup model. Switch to Local or Cloud mode to summarize this meeting._")),
+            None
+        );
         assert_eq!(written_summary(Some("  ")), None);
         assert_eq!(written_summary(None), None);
     }
@@ -164,7 +166,6 @@ mod tests {
         assert_eq!(minutes(0, 12 * 60 + 30), 13);
         assert_eq!(minutes_text(1), "1 minute");
         assert_eq!(minutes_text(4), "4 minutes");
-
     }
 
     #[test]

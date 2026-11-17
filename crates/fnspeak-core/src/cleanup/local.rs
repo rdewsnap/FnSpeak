@@ -87,10 +87,8 @@ impl LlamaServer {
             .map_err(|e| CleanupError::Load(format!("couldn't start llama-server: {e}")))?;
 
         let base_url = format!("http://127.0.0.1:{port}");
-        let health = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|e| CleanupError::Load(e.to_string()))?;
+        let health =
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)).build().map_err(|e| CleanupError::Load(e.to_string()))?;
         let started = Instant::now();
         loop {
             if let Ok(Some(status)) = child.try_wait() {

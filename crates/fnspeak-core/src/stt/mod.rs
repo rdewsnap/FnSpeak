@@ -88,10 +88,8 @@ const SOUND_FRAMES: usize = 8;
 /// clip's quietest frames, so steady noise never counts however long it
 /// lasts, and speech only has to rise above it.
 pub fn is_silent(audio: &[f32]) -> bool {
-    let mut levels: Vec<f32> = audio
-        .chunks(FRAME_SAMPLES)
-        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
-        .collect();
+    let mut levels: Vec<f32> =
+        audio.chunks(FRAME_SAMPLES).map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()).collect();
     if levels.len() < SOUND_FRAMES {
         return true;
     }
@@ -128,10 +126,8 @@ const RAISE_LIMIT: f32 = 100.0;
 /// click or the start sound doesn't pass for the voice.
 #[cfg_attr(not(feature = "parakeet"), allow(dead_code))]
 pub(crate) fn raise_quiet(audio: &[f32]) -> std::borrow::Cow<'_, [f32]> {
-    let mut levels: Vec<f32> = audio
-        .chunks(FRAME_SAMPLES)
-        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
-        .collect();
+    let mut levels: Vec<f32> =
+        audio.chunks(FRAME_SAMPLES).map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()).collect();
     levels.sort_by(|a, b| b.total_cmp(a));
     let loud = levels.get(SOUND_FRAMES - 1).copied().unwrap_or(0.0);
     if loud <= 0.0 || loud >= QUIET_RMS {
@@ -173,8 +169,25 @@ pub fn sanitize(text: &str, audio_seconds: f32) -> String {
 /// brackets.
 fn strip_sound_notes(text: &str) -> String {
     const SOUNDS: &[&str] = &[
-        "music", "laugh", "applause", "sigh", "cough", "silence", "inaudible", "noise", "beep", "click", "typing", "breath",
-        "clears throat", "static", "blank", "crosstalk", "sniff", "gasp", "chuckl",
+        "music",
+        "laugh",
+        "applause",
+        "sigh",
+        "cough",
+        "silence",
+        "inaudible",
+        "noise",
+        "beep",
+        "click",
+        "typing",
+        "breath",
+        "clears throat",
+        "static",
+        "blank",
+        "crosstalk",
+        "sniff",
+        "gasp",
+        "chuckl",
     ];
     if !text.contains(['*', '[', '(']) {
         return text.to_string();
@@ -297,12 +310,14 @@ mod tests {
     #[test]
     fn sound_notes_are_dropped_and_speech_is_kept() {
         assert_eq!(sanitize("*sad music* Eventually it's going to be Ed.", 9.0), "Eventually it's going to be Ed.");
-        assert_eq!(sanitize("and automatically create *makes a lot of money* portal accounts", 9.0), "and automatically create portal accounts");
+        assert_eq!(
+            sanitize("and automatically create *makes a lot of money* portal accounts", 9.0),
+            "and automatically create portal accounts"
+        );
         assert_eq!(sanitize("[BLANK_AUDIO]", 9.0), "");
         assert_eq!(sanitize("Yes. (laughs) I know. [music]", 9.0), "Yes. I know.");
         for said in ["Send it (the long one) to Sam.", "Rate it 4 * 5 * 6.", "See section [3] and item [a1].", "Two times * three."] {
             assert_eq!(sanitize(said, 9.0), said);
         }
     }
-
 }

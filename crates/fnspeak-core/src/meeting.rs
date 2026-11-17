@@ -179,7 +179,15 @@ pub struct Segmenter {
 impl Segmenter {
     pub fn new(config: VadConfig) -> Self {
         let frame_len = config.samples(config.frame_ms).max(1);
-        Segmenter { config, frame_len, partial: Vec::new(), position: 0, recent_rms: VecDeque::new(), pre_roll: VecDeque::new(), current: None }
+        Segmenter {
+            config,
+            frame_len,
+            partial: Vec::new(),
+            position: 0,
+            recent_rms: VecDeque::new(),
+            pre_roll: VecDeque::new(),
+            current: None,
+        }
     }
 
     /// Take more audio; returns any utterances it completed.
@@ -208,8 +216,7 @@ impl Segmenter {
         let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
         // Until the window fills, the floor could be the speaker's own voice.
         let window = (NOISE_WINDOW_MS / self.config.frame_ms) as usize;
-        let noise_floor =
-            if self.recent_rms.len() >= window { self.recent_rms.iter().copied().fold(f32::INFINITY, f32::min) } else { 0.0 };
+        let noise_floor = if self.recent_rms.len() >= window { self.recent_rms.iter().copied().fold(f32::INFINITY, f32::min) } else { 0.0 };
         let speech = rms > self.config.min_rms.max(noise_floor * 3.0);
         self.recent_rms.push_back(rms);
         if self.recent_rms.len() > window {
@@ -258,8 +265,7 @@ impl Segmenter {
         let mut cur = self.current.take()?;
         let window = (2000 / self.config.frame_ms as usize).min(cur.frames.len() - 1);
         let first = cur.frames.len() - window;
-        let cut_frame =
-            (first..cur.frames.len()).min_by(|&a, &b| cur.frames[a].0.total_cmp(&cur.frames[b].0)).unwrap_or(cur.frames.len());
+        let cut_frame = (first..cur.frames.len()).min_by(|&a, &b| cur.frames[a].0.total_cmp(&cur.frames[b].0)).unwrap_or(cur.frames.len());
         // Frames line up with the audio's end, not its start (pre-roll comes first).
         let offset = cur.audio.len() - cur.frames.len() * self.frame_len;
         let cut = offset + cut_frame * self.frame_len;
@@ -268,12 +274,8 @@ impl Segmenter {
         let rest_frames = cur.frames.split_off(cut_frame);
         if rest_frames.iter().any(|f| f.1) {
             let trailing_silence = rest_frames.iter().rev().take_while(|f| !f.1).count();
-            self.current = Some(Current {
-                start_sample: cur.start_sample + cut as u64,
-                audio: rest_audio,
-                frames: rest_frames,
-                trailing_silence,
-            });
+            self.current =
+                Some(Current { start_sample: cur.start_sample + cut as u64, audio: rest_audio, frames: rest_frames, trailing_silence });
         } else {
             let keep = self.config.samples(self.config.pre_roll_ms);
             self.pre_roll = rest_audio[rest_audio.len().saturating_sub(keep)..].iter().copied().collect();
@@ -337,7 +339,8 @@ impl MeetingSession {
         let worker = thread::Builder::new()
             .name(format!("meeting-{meeting_id}"))
             .spawn(move || {
-                Worker { meeting_id, store, transcriber, labeller, listener, labelled: Vec::new(), report: SessionReport::default() }.run(rx, config)
+                Worker { meeting_id, store, transcriber, labeller, listener, labelled: Vec::new(), report: SessionReport::default() }
+                    .run(rx, config)
             })
             .expect("spawn meeting worker");
         MeetingSession { meeting_id, tx, worker: Some(worker) }
@@ -700,7 +703,11 @@ mod tests {
         }
         fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
             let (raw, text) = self.transcribe(audio)?;
-            let words = if self.timed { raw.split(' ').enumerate().map(|(i, w)| TimedWord { word: w.into(), start: i as f32 * 0.25 }).collect() } else { Vec::new() };
+            let words = if self.timed {
+                raw.split(' ').enumerate().map(|(i, w)| TimedWord { word: w.into(), start: i as f32 * 0.25 }).collect()
+            } else {
+                Vec::new()
+            };
             Ok((raw, text, words))
         }
         fn refilter(&mut self, raw: &str) -> String {
@@ -733,8 +740,14 @@ mod tests {
     fn tidied(timed: bool) -> (SessionReport, Vec<Segment>, String) {
         let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
         let meeting = store.lock().unwrap().start_meeting("Standup", None, &[]).unwrap();
-        let session =
-            MeetingSession::start(meeting.id, store.clone(), Box::new(FourWords { timed }), Some(Box::new(ThinksAgain(0))), None, VadConfig::default());
+        let session = MeetingSession::start(
+            meeting.id,
+            store.clone(),
+            Box::new(FourWords { timed }),
+            Some(Box::new(ThinksAgain(0))),
+            None,
+            VadConfig::default(),
+        );
         let turn = concat(&[tone(1000), silence(1000)]);
         session.feed(AudioSource::System, turn.clone());
         session.feed(AudioSource::Mic, turn.clone());

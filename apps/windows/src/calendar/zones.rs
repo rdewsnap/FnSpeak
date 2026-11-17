@@ -207,7 +207,11 @@ pub fn in_zone(tz: &Tz, local: NaiveDateTime) -> DateTime<Utc> {
 pub fn local(local: NaiveDateTime) -> DateTime<Utc> {
     match chrono::Local.from_local_datetime(&local) {
         LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.with_timezone(&Utc),
-        LocalResult::None => chrono::Local.from_local_datetime(&(local + chrono::Duration::hours(1))).earliest().map(|t| t.with_timezone(&Utc)).unwrap_or_else(|| DateTime::from_naive_utc_and_offset(local, Utc)),
+        LocalResult::None => chrono::Local
+            .from_local_datetime(&(local + chrono::Duration::hours(1)))
+            .earliest()
+            .map(|t| t.with_timezone(&Utc))
+            .unwrap_or_else(|| DateTime::from_naive_utc_and_offset(local, Utc)),
     }
 }
 

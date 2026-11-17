@@ -71,9 +71,8 @@ impl History {
     }
 
     pub fn recent(&self, limit: usize) -> rusqlite::Result<Vec<Entry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, created_at, app_id, raw, text, mode, duration_ms FROM dictations ORDER BY id DESC LIMIT ?1",
-        )?;
+        let mut stmt =
+            self.conn.prepare("SELECT id, created_at, app_id, raw, text, mode, duration_ms FROM dictations ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map([limit as i64], row_to_entry)?;
         rows.collect()
     }

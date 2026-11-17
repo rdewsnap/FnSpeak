@@ -9,9 +9,9 @@
 //! pins a different libsqlite3-sys than fnspeak-core, and Cargo only
 //! allows one per workspace.
 
-mod sqlite;
 #[cfg(feature = "postgres")]
 mod postgres;
+mod sqlite;
 
 use std::sync::Arc;
 
@@ -34,8 +34,7 @@ impl DbError {
     pub fn is_unique_violation(&self) -> bool {
         match self {
             DbError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => {
-                e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-                    || e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE || e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
             }
             #[cfg(feature = "postgres")]
             DbError::Postgres(sqlx::Error::Database(e)) => e.code().as_deref() == Some("23505"),
@@ -184,9 +183,7 @@ impl Db {
             }
             #[cfg(not(feature = "postgres"))]
             {
-                return Err(DbError::Other(
-                    "this build has no Postgres support; rebuild with --features postgres".into(),
-                ));
+                return Err(DbError::Other("this build has no Postgres support; rebuild with --features postgres".into()));
             }
         } else if let Some(path) = url.strip_prefix("sqlite://").or_else(|| url.strip_prefix("sqlite:")) {
             Inner::Sqlite(sqlite::Sqlite::open(path).await?)
@@ -222,9 +219,7 @@ impl Db {
     }
 
     pub async fn query_one(&self, sql: &str, args: Vec<Value>) -> DbResult<Row> {
-        self.query_opt(sql, args)
-            .await?
-            .ok_or_else(|| DbError::Other("query returned no rows".into()))
+        self.query_opt(sql, args).await?.ok_or_else(|| DbError::Other("query returned no rows".into()))
     }
 
     /// Run statements in one transaction; returns rows changed per statement.
@@ -249,10 +244,7 @@ impl Batch {
 }
 
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 pub fn new_id() -> String {

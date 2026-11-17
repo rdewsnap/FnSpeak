@@ -169,7 +169,8 @@ impl WhisperEngine {
             let mut at = 0;
             for word in piece.split_whitespace() {
                 at += piece[at..].find(word).unwrap_or(0);
-                words.push(TimedWord { word: word.to_string(), start: from + (to - from).max(0.0) * at as f32 / piece.len().max(1) as f32 });
+                words
+                    .push(TimedWord { word: word.to_string(), start: from + (to - from).max(0.0) * at as f32 / piece.len().max(1) as f32 });
                 at += word.len();
             }
             text.push_str(&piece);

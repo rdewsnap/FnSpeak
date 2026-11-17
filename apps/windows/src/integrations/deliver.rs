@@ -37,7 +37,11 @@ fn meeting_data(meeting: &Meeting) -> MeetingData {
         participants: meeting.participants.clone(),
         calendar_event_id: meeting.calendar_event_id.clone(),
         summary_md: meeting.summary_md.clone(),
-        action_items: meeting.action_items.iter().map(|a| ActionItemData { task: a.task.clone(), owner: a.owner.clone(), due: a.due.clone(), done: a.done }).collect(),
+        action_items: meeting
+            .action_items
+            .iter()
+            .map(|a| ActionItemData { task: a.task.clone(), owner: a.owner.clone(), due: a.due.clone(), done: a.done })
+            .collect(),
         transcript_md: meeting.raw_transcript_md.clone(),
     }
 }

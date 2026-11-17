@@ -42,8 +42,8 @@ use anyhow::{bail, Context as _, Result};
 use clap::Parser;
 use fnspeak_core::meeting::{Segmenter, VadConfig};
 use fnspeak_core::speakers::{
-    cosine, fingerprinted, split_words, window_starts, LabellerConfig, SecondPassConfig, SherpaEmbedder, Span, SpeakerLabeller, VoiceEmbedder, VoiceLabeller,
-    MAX_SPEAKERS, MIN_FINGERPRINT_MS, NEW_VOICE_MS, SECOND_PASS_MIN_MS, SPEAKER_MATCH_THRESHOLD, WINDOW_MS,
+    cosine, fingerprinted, split_words, window_starts, LabellerConfig, SecondPassConfig, SherpaEmbedder, Span, SpeakerLabeller,
+    VoiceEmbedder, VoiceLabeller, MAX_SPEAKERS, MIN_FINGERPRINT_MS, NEW_VOICE_MS, SECOND_PASS_MIN_MS, SPEAKER_MATCH_THRESHOLD, WINDOW_MS,
 };
 use fnspeak_core::stt::{is_silent, sanitize, ParakeetConfig, ParakeetEngine, SttEngine, SttHints, TimedWord, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
@@ -260,7 +260,8 @@ fn main() -> Result<()> {
     for &min_fingerprint_ms in &minimums {
         for &threshold in &thresholds {
             let config = LabellerConfig { threshold, min_fingerprint_ms, ..base };
-            let scores: Vec<Score> = recordings.iter().map(|r| run(r, config, SecondPassConfig::default(), None).map(|o| o.live)).collect::<Result<_>>()?;
+            let scores: Vec<Score> =
+                recordings.iter().map(|r| run(r, config, SecondPassConfig::default(), None).map(|o| o.live)).collect::<Result<_>>()?;
             let der: Vec<f64> = scores.iter().map(Score::der).collect();
             let wrong: Vec<f64> = scores.iter().map(Score::wrong).collect();
             let floor: Vec<f64> = scores.iter().map(|s| s.floor).collect();
@@ -588,7 +589,10 @@ fn timed(utt: &Utt) -> Vec<TimedWord> {
 /// The spans as the app would store them: only where words fall, and one
 /// label for the whole utterance when the speech model gave no word times.
 fn by_words(utt: &Utt, spans: &[Span]) -> Vec<Span> {
-    split_words(&timed(utt), spans).into_iter().map(|piece| Span { from_ms: piece.from_ms, to_ms: piece.to_ms, voice: piece.voice }).collect()
+    split_words(&timed(utt), spans)
+        .into_iter()
+        .map(|piece| Span { from_ms: piece.from_ms, to_ms: piece.to_ms, voice: piece.voice })
+        .collect()
 }
 
 fn frames_of(start: u64, len: u64, frames: usize) -> std::ops::Range<usize> {
@@ -825,7 +829,8 @@ fn print_report(recordings: &[Recording], outcomes: &[Outcome], config: Labeller
 /// How utterances that are nearly all one person score against each other,
 /// by length. The threshold has to sit between "same" and "different".
 fn print_pairs(recordings: &[Recording]) {
-    let bands: [(&str, f64, f64); 4] = [("under 1.5 s", 0.0, 1.5), ("1.5 to 3 s", 1.5, 3.0), ("3 to 8 s", 3.0, 8.0), ("8 s and up", 8.0, f64::INFINITY)];
+    let bands: [(&str, f64, f64); 4] =
+        [("under 1.5 s", 0.0, 1.5), ("1.5 to 3 s", 1.5, 3.0), ("3 to 8 s", 3.0, 8.0), ("8 s and up", 8.0, f64::INFINITY)];
     let mut same = vec![Vec::new(); bands.len()];
     let mut different = vec![Vec::new(); bands.len()];
     for recording in recordings {
@@ -853,7 +858,11 @@ fn print_pairs(recordings: &[Recording]) {
                 // The shorter of the two decides the band.
                 let band = a.1.min(b.1);
                 let score = cosine(a.2, b.2);
-                if a.0 == b.0 { same[band].push(score) } else { different[band].push(score) }
+                if a.0 == b.0 {
+                    same[band].push(score)
+                } else {
+                    different[band].push(score)
+                }
             }
         }
     }

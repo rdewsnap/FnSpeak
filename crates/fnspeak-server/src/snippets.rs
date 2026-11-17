@@ -86,10 +86,8 @@ fn taken() -> ApiError {
 }
 
 async fn fetch(db: &Db, user_id: &str, snippet_id: &str) -> ApiResult<Value> {
-    let row = db
-        .query_opt(&format!("SELECT {COLS} {FROM} WHERE s.id = $2"), args![user_id, snippet_id])
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let row =
+        db.query_opt(&format!("SELECT {COLS} {FROM} WHERE s.id = $2"), args![user_id, snippet_id]).await?.ok_or(ApiError::NotFound)?;
     snippet_json(&row, user_id)
 }
 
@@ -98,10 +96,7 @@ pub async fn list(State(state): State<AppState>, user: AuthUser, Path(team_id): 
     role_in(&state.db, &team_id, &user.user_id).await?;
     let rows = state
         .db
-        .query(
-            &format!("SELECT {COLS} {FROM} WHERE s.team_id = $2 ORDER BY s.phrase_key, s.id"),
-            args![&user.user_id, &team_id],
-        )
+        .query(&format!("SELECT {COLS} {FROM} WHERE s.team_id = $2 ORDER BY s.phrase_key, s.id"), args![&user.user_id, &team_id])
         .await?;
     let snippets = rows.iter().map(|r| snippet_json(r, &user.user_id)).collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(json!({ "snippets": snippets })))
@@ -110,10 +105,7 @@ pub async fn list(State(state): State<AppState>, user: AuthUser, Path(team_id): 
 /// `GET /v1/snippets`: snippets from every team the caller is on, which is
 /// what the app pulls.
 pub async fn mine(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json<Value>> {
-    let rows = state
-        .db
-        .query(&format!("SELECT {COLS} {FROM} ORDER BY s.phrase_key, s.id"), args![&user.user_id])
-        .await?;
+    let rows = state.db.query(&format!("SELECT {COLS} {FROM} ORDER BY s.phrase_key, s.id"), args![&user.user_id]).await?;
     let snippets = rows.iter().map(|r| snippet_json(r, &user.user_id)).collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(json!({ "snippets": snippets })))
 }

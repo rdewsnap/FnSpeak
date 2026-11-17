@@ -43,7 +43,17 @@ impl NotesStore {
                 "UPDATE notes SET created_at = ?2, updated_at = ?3, title = ?4, body_md = ?5, source = ?6, meeting_id = ?7,
                                   tags_json = ?8, pinned = ?9
                  WHERE id = ?1",
-                params![id, created_at, updated_at, draft.title, draft.body_md, draft.source.as_str(), draft.meeting_id, tags, draft.pinned],
+                params![
+                    id,
+                    created_at,
+                    updated_at,
+                    draft.title,
+                    draft.body_md,
+                    draft.source.as_str(),
+                    draft.meeting_id,
+                    tags,
+                    draft.pinned
+                ],
             )?;
             if changed > 0 {
                 return self.note(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows);
@@ -64,12 +74,24 @@ impl NotesStore {
         let participants = to_json(&m.participants);
         let action_items = to_json(&m.action_items);
         let existing = match id {
-            Some(id) => tx.execute(
-                "UPDATE meetings SET started_at = ?2, ended_at = ?3, title = ?4, participants_json = ?5, status = ?6,
+            Some(id) => {
+                tx.execute(
+                    "UPDATE meetings SET started_at = ?2, ended_at = ?3, title = ?4, participants_json = ?5, status = ?6,
                                      summary_md = ?7, action_items_json = ?8, raw_transcript_md = ?9
                  WHERE id = ?1",
-                params![id, m.started_at, m.ended_at, m.title, participants, m.status.as_str(), m.summary_md, action_items, m.raw_transcript_md],
-            )? > 0,
+                    params![
+                        id,
+                        m.started_at,
+                        m.ended_at,
+                        m.title,
+                        participants,
+                        m.status.as_str(),
+                        m.summary_md,
+                        action_items,
+                        m.raw_transcript_md
+                    ],
+                )? > 0
+            }
             None => false,
         };
         let id = match (id, existing) {
@@ -82,16 +104,24 @@ impl NotesStore {
                     "INSERT INTO meetings (started_at, ended_at, title, participants_json, status, summary_md, action_items_json,
                                            raw_transcript_md)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![m.started_at, m.ended_at, m.title, participants, m.status.as_str(), m.summary_md, action_items, m.raw_transcript_md],
+                    params![
+                        m.started_at,
+                        m.ended_at,
+                        m.title,
+                        participants,
+                        m.status.as_str(),
+                        m.summary_md,
+                        action_items,
+                        m.raw_transcript_md
+                    ],
                 )?;
                 tx.last_insert_rowid()
             }
         };
         {
             // Raw and text both get the synced text.
-            let mut insert = tx.prepare(
-                "INSERT INTO segments (meeting_id, started_ms, ended_ms, speaker, raw, text) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            )?;
+            let mut insert =
+                tx.prepare("INSERT INTO segments (meeting_id, started_ms, ended_ms, speaker, raw, text) VALUES (?1, ?2, ?3, ?4, ?5, ?5)")?;
             for s in &m.segments {
                 insert.execute(params![id, s.started_ms, s.ended_ms, s.speaker, s.text])?;
             }

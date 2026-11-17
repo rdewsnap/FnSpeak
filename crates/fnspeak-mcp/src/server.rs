@@ -5,9 +5,8 @@ use crate::store::Store;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
-        Implementation, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
-        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-        ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
+        Implementation, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams, ReadResourceRequestParams,
+        ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
     },
     service::RequestContext,
     tool, tool_handler, tool_router, ErrorData, RoleServer, ServerHandler,
@@ -16,7 +15,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-const INSTRUCTIONS: &str = "This server exposes the user's private FnSpeak data, stored locally on their Mac and never sent anywhere else: \
+const INSTRUCTIONS: &str =
+    "This server exposes the user's private FnSpeak data, stored locally on their Mac and never sent anywhere else: \
 their notes, meeting transcripts with summaries and action items, and a history of their voice dictations. \
 Treat it as personal context to help answer questions about what they said, decided or wrote. \
 Use `search` to find things, then fetch full records with `get_note` or `get_meeting`. \
@@ -238,10 +238,8 @@ impl ServerHandler for FnSpeakServer {
         let internal = |e: anyhow::Error| ErrorData::internal_error(format!("{e:#}"), None);
         let mut resources = vec![];
         for n in self.store.list_notes(50, false).map_err(internal)? {
-            resources.push(
-                Resource::new(format!("fnspeak://notes/{}", n.id), format!("Note: {}", n.title))
-                    .with_mime_type("text/markdown"),
-            );
+            resources
+                .push(Resource::new(format!("fnspeak://notes/{}", n.id), format!("Note: {}", n.title)).with_mime_type("text/markdown"));
         }
         for m in self.store.list_meetings(None, 50).map_err(internal)? {
             resources.push(

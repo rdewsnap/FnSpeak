@@ -25,7 +25,9 @@ pub enum Link {
     OpenMeeting(i64),
     /// The browser handing back a sign-in. The token is only there for an
     /// emailed link.
-    SignIn { token: Option<String> },
+    SignIn {
+        token: Option<String>,
+    },
     /// A pairing code's fields, in order.
     Pair(Vec<(String, String)>),
 }
@@ -167,7 +169,10 @@ mod tests {
         assert!(!signin.is_command());
         assert_eq!(parse("fnspeak://signin"), Some(Link::SignIn { token: None }));
         let pair = parse("fnspeak://pair?name=Ryan%27s%20iPhone&port=7070&key=abc-_").unwrap();
-        assert_eq!(pair, Link::Pair(vec![("name".into(), "Ryan's iPhone".into()), ("port".into(), "7070".into()), ("key".into(), "abc-_".into())]));
+        assert_eq!(
+            pair,
+            Link::Pair(vec![("name".into(), "Ryan's iPhone".into()), ("port".into(), "7070".into()), ("key".into(), "abc-_".into())])
+        );
         assert!(!pair.is_command());
         assert!(Link::Dictate.is_command());
     }

@@ -21,7 +21,9 @@ use crate::ipc::{self, MeetingState};
 use crate::meetings::text;
 use crate::request::Request;
 use chrono::{Local, TimeZone};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
+};
 use fnspeak_core::notes::{ActionItem, HitKind, Meeting, MeetingStatus, Segment};
 use std::time::{Duration, Instant};
 
@@ -72,7 +74,18 @@ struct Detail {
 impl Detail {
     fn new(meeting: Meeting, segments: Vec<Segment>) -> Detail {
         let notes = meeting.notes_md.clone().unwrap_or_default();
-        Detail { title: meeting.title.clone(), summarized_notes: notes.clone(), notes, meeting, segments, notes_dirty: false, edited: Instant::now(), read: Instant::now(), participants: None, summarizing: false }
+        Detail {
+            title: meeting.title.clone(),
+            summarized_notes: notes.clone(),
+            notes,
+            meeting,
+            segments,
+            notes_dirty: false,
+            edited: Instant::now(),
+            read: Instant::now(),
+            participants: None,
+            summarizing: false,
+        }
     }
 }
 
@@ -136,7 +149,9 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
     let detail = Rect::from_min_max(egui::pos2(area.left() + LIST_WIDTH + 1.0, area.top()), area.max);
     ui.painter().vline(list.right() + 0.5, area.y_range(), Stroke::new(1.0, p().line));
     ui.scope_builder(UiBuilder::new().max_rect(list).layout(Layout::top_down(Align::Min)), |ui| list_column(app, ui, &mut actions));
-    ui.scope_builder(UiBuilder::new().max_rect(detail).layout(Layout::top_down(Align::Min)), |ui| detail_column(app, ui, &state, &mut actions));
+    ui.scope_builder(UiBuilder::new().max_rect(detail).layout(Layout::top_down(Align::Min)), |ui| {
+        detail_column(app, ui, &state, &mut actions)
+    });
     ui.advance_cursor_after_rect(area);
     confirm_delete(app, ui.ctx(), &mut actions);
 
@@ -200,7 +215,6 @@ fn reload(app: &mut App, state: &MeetingState) {
         }
     }
 }
-
 
 fn search(app: &mut App) {
     let Some(store) = app.data.notes() else { return };
@@ -357,40 +371,51 @@ fn file_name(meeting: &Meeting) -> String {
 fn header(app: &App, ui: &mut egui::Ui, state: &MeetingState, actions: &mut Vec<Action>) {
     let busy = !state.phase.is_empty() && state.phase != "idle";
     let running = app.status.is_some();
-    egui::Frame::new().inner_margin(egui::Margin { left: super::theme::GUTTER as i8, right: 52, top: super::theme::PANEL_INSET as i8, bottom: 12 }).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Meetings").font(fonts::title()).color(p().text));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if busy { "Show meeting" } else { "Start meeting" };
-                let button = kit::button_kind(ui, label, Kind::Primary, Size::Regular, running);
-                let tip = if !running {
-                    "FnSpeak isn't running."
-                } else if busy {
-                    "Show the meeting being recorded"
-                } else {
-                    "Start recording a meeting"
-                };
-                if button.on_hover_text(tip).clicked() {
-                    actions.push(Action::Start);
-                }
+    egui::Frame::new()
+        .inner_margin(egui::Margin { left: super::theme::GUTTER as i8, right: 52, top: super::theme::PANEL_INSET as i8, bottom: 12 })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Meetings").font(fonts::title()).color(p().text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let label = if busy { "Show meeting" } else { "Start meeting" };
+                    let button = kit::button_kind(ui, label, Kind::Primary, Size::Regular, running);
+                    let tip = if !running {
+                        "FnSpeak isn't running."
+                    } else if busy {
+                        "Show the meeting being recorded"
+                    } else {
+                        "Start recording a meeting"
+                    };
+                    if button.on_hover_text(tip).clicked() {
+                        actions.push(Action::Start);
+                    }
+                });
             });
         });
-    });
 }
 
 fn list_column(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pal = p();
     egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 8 }).show(ui, |ui| {
-        egui::Frame::new().fill(alpha(pal.text, 0.06)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
-                let width = ui.available_width() - if app.meetings_page.query.is_empty() { 0.0 } else { 30.0 };
-                ui.add(egui::TextEdit::singleline(&mut app.meetings_page.query).hint_text("Search meetings").frame(egui::Frame::NONE).desired_width(width));
-                if !app.meetings_page.query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
-                    app.meetings_page.query.clear();
-                }
+        egui::Frame::new()
+            .fill(alpha(pal.text, 0.06))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
+                    let width = ui.available_width() - if app.meetings_page.query.is_empty() { 0.0 } else { 30.0 };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.meetings_page.query)
+                            .hint_text("Search meetings")
+                            .frame(egui::Frame::NONE)
+                            .desired_width(width),
+                    );
+                    if !app.meetings_page.query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
+                        app.meetings_page.query.clear();
+                    }
+                });
             });
-        });
     });
     egui::ScrollArea::vertical().id_salt("meetings-list").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 12 }).show(ui, |ui| {
@@ -468,8 +493,14 @@ fn meeting_row(ui: &mut egui::Ui, meeting: &Meeting, snippet: Option<&String>, s
     let inner = width - 20.0;
     let recording = meeting.status == MeetingStatus::Recording;
     let dot = if recording { 12.0 } else { 0.0 };
-    let title = super::notes::galley(ui, super::notes::plain(if meeting.title.is_empty() { "Meeting" } else { &meeting.title }, fonts::medium(), pal.text), inner - dot, 1);
-    let detail = super::notes::galley(ui, super::notes::plain(&row_detail(meeting, snippet.is_some()), fonts::caption(), pal.text_soft), inner, 1);
+    let title = super::notes::galley(
+        ui,
+        super::notes::plain(if meeting.title.is_empty() { "Meeting" } else { &meeting.title }, fonts::medium(), pal.text),
+        inner - dot,
+        1,
+    );
+    let detail =
+        super::notes::galley(ui, super::notes::plain(&row_detail(meeting, snippet.is_some()), fonts::caption(), pal.text_soft), inner, 1);
     let snippet = snippet.map(|s| super::notes::galley(ui, super::notes::snippet_job(s, pal.text_soft), inner, 2));
     let height = 7.0 + title.size().y + 2.0 + detail.size().y + snippet.as_ref().map(|s| 2.0 + s.size().y).unwrap_or(0.0) + 7.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
@@ -518,7 +549,9 @@ fn detail_column(app: &mut App, ui: &mut egui::Ui, state: &MeetingState, actions
         });
     });
     ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, p().line));
-    ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(Vec2::new(16.0, 0.0))).layout(Layout::left_to_right(Align::Center)), |ui| action_bar(app, ui, state, actions));
+    ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(Vec2::new(16.0, 0.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+        action_bar(app, ui, state, actions)
+    });
     ui.advance_cursor_after_rect(area);
 }
 
@@ -535,7 +568,14 @@ fn detail_body(app: &mut App, ui: &mut egui::Ui, needs_model: bool, actions: &mu
     // Header: the title (click to rename), when, and who.
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
-        let title = ui.add(egui::TextEdit::singleline(&mut detail.title).font(FontId::new(20.0, fonts::semibold())).frame(egui::Frame::NONE).desired_width(f32::INFINITY)).on_hover_text("Click to rename");
+        let title = ui
+            .add(
+                egui::TextEdit::singleline(&mut detail.title)
+                    .font(FontId::new(20.0, fonts::semibold()))
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("Click to rename");
         if title.lost_focus() {
             actions.push(Action::Rename);
         }
@@ -552,7 +592,11 @@ fn detail_body(app: &mut App, ui: &mut egui::Ui, needs_model: bool, actions: &mu
         None if needs_model => general_model_notice(app, ui),
         Some(md) => group(ui, "Summary", icon::TEXT, |ui| summary(ui, md, !meeting.action_items.is_empty())),
         None => {
-            let words = if meeting.status == MeetingStatus::Processing { "No summary yet. The transcript is saved; try summarizing again." } else { "This meeting has no summary." };
+            let words = if meeting.status == MeetingStatus::Processing {
+                "No summary yet. The transcript is saved; try summarizing again."
+            } else {
+                "This meeting has no summary."
+            };
             if meeting.status != MeetingStatus::Recording && banner_with_action(ui, words, "Summarize", !summarizing) {
                 actions.push(Action::Summarize);
             }
@@ -593,7 +637,14 @@ fn detail_body(app: &mut App, ui: &mut egui::Ui, needs_model: bool, actions: &mu
                 Some(md) => {
                     ui.add(egui::Label::new(RichText::new(md).font(fonts::body())).wrap().selectable(true));
                 }
-                None => kit::soft(ui, if detail.meeting.status == MeetingStatus::Recording { "The transcript appears here as people speak." } else { "Nothing was transcribed." }),
+                None => kit::soft(
+                    ui,
+                    if detail.meeting.status == MeetingStatus::Recording {
+                        "The transcript appears here as people speak."
+                    } else {
+                        "Nothing was transcribed."
+                    },
+                ),
             }
         } else {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -603,7 +654,6 @@ fn detail_body(app: &mut App, ui: &mut egui::Ui, needs_model: bool, actions: &mu
         }
     });
 }
-
 
 /// "Monday, November 16, 2026 at 9:30 AM · 12 minutes".
 fn subtitle(meeting: &Meeting) -> String {
@@ -639,13 +689,17 @@ fn participants(ui: &mut egui::Ui, detail: &mut Detail, actions: &mut Vec<Action
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for name in &detail.meeting.participants {
-            egui::Frame::new().fill(alpha(pal.text_soft, 0.15)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    kit::glyph(ui, icon::PERSON, 9.0, pal.text_soft);
-                    ui.label(RichText::new(name).font(fonts::support()).color(pal.text));
+            egui::Frame::new()
+                .fill(alpha(pal.text_soft, 0.15))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        kit::glyph(ui, icon::PERSON, 9.0, pal.text_soft);
+                        ui.label(RichText::new(name).font(fonts::support()).color(pal.text));
+                    });
                 });
-            });
         }
         let label = if detail.meeting.participants.is_empty() { "Add participants" } else { "Edit" };
         if kit::text_link(ui, label).clicked() {
@@ -669,29 +723,37 @@ fn group(ui: &mut egui::Ui, title: &str, glyph: &str, add: impl FnOnce(&mut egui
 }
 
 fn banner(ui: &mut egui::Ui, text: &str, tint: Color32, glyph: &str) {
-    egui::Frame::new().fill(alpha(tint, 0.12)).corner_radius(CornerRadius::same(radius::SMALL + 2)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            kit::glyph(ui, glyph, 12.0, tint);
-            kit::body(ui, text);
+    egui::Frame::new()
+        .fill(alpha(tint, 0.12))
+        .corner_radius(CornerRadius::same(radius::SMALL + 2))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                kit::glyph(ui, glyph, 12.0, tint);
+                kit::body(ui, text);
+            });
         });
-    });
 }
 
 /// A note with a button, for a meeting without a summary. True when clicked.
 fn banner_with_action(ui: &mut egui::Ui, text: &str, action: &str, enabled: bool) -> bool {
     let pal = p();
     let mut clicked = false;
-    egui::Frame::new().fill(alpha(pal.accent, 0.10)).corner_radius(CornerRadius::same(radius::SMALL + 2)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            kit::glyph(ui, icon::INFO, 12.0, pal.accent);
-            kit::body(ui, text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                clicked = kit::button_kind(ui, action, Kind::Secondary, Size::Small, enabled).clicked();
+    egui::Frame::new()
+        .fill(alpha(pal.accent, 0.10))
+        .corner_radius(CornerRadius::same(radius::SMALL + 2))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                kit::glyph(ui, icon::INFO, 12.0, pal.accent);
+                kit::body(ui, text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    clicked = kit::button_kind(ui, action, Kind::Secondary, Size::Small, enabled).clicked();
+                });
             });
         });
-    });
     clicked
 }
 
@@ -704,7 +766,6 @@ pub(super) fn summary_needs_model(app: &App) -> bool {
     let Some(model) = crate::paths::cleanup_model(&app.settings.cleanup_model) else { return false };
     crate::paths::is_fine_tune(&model) && crate::paths::summary_model(Some(&model)).is_none()
 }
-
 
 fn action_bar(app: &mut App, ui: &mut egui::Ui, state: &MeetingState, actions: &mut Vec<Action>) {
     let pal = p();
@@ -726,7 +787,10 @@ fn action_bar(app: &mut App, ui: &mut egui::Ui, state: &MeetingState, actions: &
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let recording = state.id == Some(meeting.id);
-        if kit::icon_button(ui, icon::DELETE, if recording { "Finish the meeting before deleting it" } else { "Delete this meeting" }).clicked() && !recording {
+        if kit::icon_button(ui, icon::DELETE, if recording { "Finish the meeting before deleting it" } else { "Delete this meeting" })
+            .clicked()
+            && !recording
+        {
             app.meetings_page.confirm_delete = true;
         }
         let can_summarize = !detail.summarizing && !recording && meeting.status != MeetingStatus::Recording;
@@ -744,7 +808,11 @@ fn transcript_text(meeting: &Meeting, segments: &[Segment]) -> String {
     if let Some(md) = meeting.raw_transcript_md.as_deref().filter(|m| !m.is_empty()) {
         return md.to_string();
     }
-    segments.iter().map(|s| text::transcript_line(s.started_ms, &s.speaker, if s.text.is_empty() { &s.raw } else { &s.text })).collect::<Vec<_>>().join("\n")
+    segments
+        .iter()
+        .map(|s| text::transcript_line(s.started_ms, &s.speaker, if s.text.is_empty() { &s.raw } else { &s.text }))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// "Delete “title”?" with what goes and what stays.
@@ -798,11 +866,23 @@ pub(super) fn segment_row(ui: &mut egui::Ui, segment: &Segment) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(46.0, 18.0), Sense::hover());
-        ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, text::timestamp(segment.started_ms), FontId::new(11.0, FontFamily::Monospace), pal.text_faint);
+        ui.painter().text(
+            rect.right_center(),
+            Align2::RIGHT_CENTER,
+            text::timestamp(segment.started_ms),
+            FontId::new(11.0, FontFamily::Monospace),
+            pal.text_faint,
+        );
         let (rect, _) = ui.allocate_exact_size(Vec2::new(74.0, 18.0), Sense::hover());
         let name = text::speaker_name(&segment.speaker);
         let clipped: String = if name.chars().count() > 11 { format!("{}…", name.chars().take(10).collect::<String>()) } else { name };
-        ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, clipped, FontId::new(12.5, fonts::semibold()), speaker_color(&segment.speaker));
+        ui.painter().text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            clipped,
+            FontId::new(12.5, fonts::semibold()),
+            speaker_color(&segment.speaker),
+        );
         let words = if segment.text.is_empty() { &segment.raw } else { &segment.text };
         ui.add(egui::Label::new(RichText::new(words).font(fonts::body()).color(pal.text)).wrap().selectable(true));
     });
@@ -835,7 +915,8 @@ pub(super) fn action_items(ui: &mut egui::Ui, items: &[ActionItem]) -> Option<(u
                     task = task.strikethrough();
                 }
                 ui.add(egui::Label::new(task).wrap());
-                let detail: Vec<String> = [item.owner.clone(), item.due.as_ref().map(|d| format!("due {d}"))].into_iter().flatten().collect();
+                let detail: Vec<String> =
+                    [item.owner.clone(), item.due.as_ref().map(|d| format!("due {d}"))].into_iter().flatten().collect();
                 if !detail.is_empty() {
                     ui.label(RichText::new(detail.join(" · ")).font(fonts::caption()).color(pal.text_soft));
                 }
@@ -851,10 +932,14 @@ const NEEDS_MODEL: &str = "Summaries need the general model. The one on this PC 
 /// Shown where a summary would be when only the general model can write
 /// it: what's missing, and its download.
 fn general_model_notice(app: &mut App, ui: &mut egui::Ui) {
-    egui::Frame::new().fill(alpha(p().accent, 0.10)).corner_radius(CornerRadius::same(radius::SMALL + 2)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 8.0;
-        kit::body(ui, NEEDS_MODEL);
-        model_download_row(app, ui, Item::General, "Writes meeting summaries.");
-    });
+    egui::Frame::new()
+        .fill(alpha(p().accent, 0.10))
+        .corner_radius(CornerRadius::same(radius::SMALL + 2))
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            kit::body(ui, NEEDS_MODEL);
+            model_download_row(app, ui, Item::General, "Writes meeting summaries.");
+        });
 }

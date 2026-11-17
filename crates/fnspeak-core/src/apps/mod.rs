@@ -203,8 +203,26 @@ pub struct AppKnowledge {
 /// to that table, so one of these turning up as a tool or a misheard phrase
 /// means the file has its lists below its tables.
 const LIST_KEYS: &[&str] = &[
-    "apps", "app_prefixes", "sites", "titles", "inside", "include", "vocabulary", "hints", "flags", "quote_after", "extensions", "dotfiles",
-    "tlds", "channels", "mentions", "functions", "rules", "name", "id", "style",
+    "apps",
+    "app_prefixes",
+    "sites",
+    "titles",
+    "inside",
+    "include",
+    "vocabulary",
+    "hints",
+    "flags",
+    "quote_after",
+    "extensions",
+    "dotfiles",
+    "tlds",
+    "channels",
+    "mentions",
+    "functions",
+    "rules",
+    "name",
+    "id",
+    "style",
 ];
 
 /// Read one family file. `fallback_id` names it when it has no `id`.
@@ -300,9 +318,9 @@ impl AppKnowledge {
         let app = ctx.app_id.to_lowercase();
         let base = (!app.is_empty())
             .then(|| {
-                self.families
-                    .iter()
-                    .find(|f| f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase())))
+                self.families.iter().find(|f| {
+                    f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase()))
+                })
             })
             .flatten();
         let mut found: Vec<&Family> = Vec::new();
@@ -313,7 +331,9 @@ impl AppKnowledge {
             if let Some(base) = base {
                 let inside = |f: &Family| if f.inside.is_empty() { base.id == BROWSERS } else { f.inside.contains(&base.id) };
                 found.extend(
-                    self.families.iter().find(|f| f.id != base.id && inside(f) && f.titles.iter().any(|t| ctx.window_title.contains(t.as_str()))),
+                    self.families
+                        .iter()
+                        .find(|f| f.id != base.id && inside(f) && f.titles.iter().any(|t| ctx.window_title.contains(t.as_str()))),
                 );
             }
         }
@@ -352,7 +372,8 @@ impl AppKnowledge {
             }
         }
 
-        let mut p = Profile { name: order.first().filter(|f| f.id != COMMON).map(|f| f.name.clone()).unwrap_or_default(), ..Default::default() };
+        let mut p =
+            Profile { name: order.first().filter(|f| f.id != COMMON).map(|f| f.name.clone()).unwrap_or_default(), ..Default::default() };
         let mut seen_symbols: HashSet<(String, String)> = HashSet::new();
         for f in order {
             p.ids.push(f.id.clone());
@@ -366,7 +387,8 @@ impl AppKnowledge {
             }
             for command in &f.slash.commands {
                 let name = command.trim_start_matches('/');
-                let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+                let words: Vec<String> =
+                    name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
                 if !words.is_empty() && !p.slash.iter().any(|c| c.words == words) {
                     p.slash.push(SlashCommand { words, write: format!("/{name}"), position: f.slash.position });
                 }
@@ -403,7 +425,8 @@ impl AppKnowledge {
             for symbol in &f.symbol {
                 // The first family to define a spoken form for a rule keeps
                 // it; an empty `write` there switches it off.
-                let fresh: Vec<String> = symbol.say.iter().filter(|say| seen_symbols.insert((symbol.rule.clone(), say.to_lowercase()))).cloned().collect();
+                let fresh: Vec<String> =
+                    symbol.say.iter().filter(|say| seen_symbols.insert((symbol.rule.clone(), say.to_lowercase()))).cloned().collect();
                 if !fresh.is_empty() && !symbol.write.is_empty() {
                     p.symbols.push(Symbol { say: fresh, ..symbol.clone() });
                 }
@@ -590,7 +613,8 @@ mod tests {
             "id = \"agents\"\nvocabulary = [\"Corvane\"]\n[slash]\ncommands = [\"/ship-it\"]\n[[symbol]]\nsay = [\"dash dash\"]\nwrite = \"\"\nrule = \"long_flag\"\n",
         )
         .unwrap();
-        std::fs::write(dir.path().join("mine.toml"), "name = \"Mine\"\napps = [\"com.apple.Terminal\"]\nvocabulary = [\"zellij\"]\n").unwrap();
+        std::fs::write(dir.path().join("mine.toml"), "name = \"Mine\"\napps = [\"com.apple.Terminal\"]\nvocabulary = [\"zellij\"]\n")
+            .unwrap();
         std::fs::write(dir.path().join("broken.toml"), "apps = \"not a list\"\n").unwrap();
         let k = AppKnowledge::with_user_dir(dir.path());
         assert_eq!(k.errors.len(), 1);

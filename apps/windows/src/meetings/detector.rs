@@ -9,12 +9,15 @@
 
 use super::detect::{self, Window};
 use crate::win;
+use windows::core::Interface;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
-use windows::Win32::Media::Audio::{eCapture, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
+use windows::Win32::Media::Audio::{
+    eCapture, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
-use windows::core::Interface;
 
 /// One look at the screen and the microphone.
 #[derive(Clone, Copy, Debug, Default)]
@@ -68,7 +71,6 @@ fn windows() -> Vec<Window> {
         })
         .collect()
 }
-
 
 /// Processes with an active audio session on any capture device.
 fn capturing_processes() -> Vec<u32> {

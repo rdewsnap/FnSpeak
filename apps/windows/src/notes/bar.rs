@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::time::Instant;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -131,7 +133,22 @@ struct Fonts {
 impl Fonts {
     fn new(scale: f32) -> Fonts {
         let make = |px: f32, weight: i32, face: PCWSTR| unsafe {
-            CreateFontW(-(px * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
+            CreateFontW(
+                -(px * scale).round() as i32,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                face,
+            )
         };
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
         let fluent = std::path::Path::new(&windir).join("Fonts").join("SegoeIcons.ttf").exists();
@@ -217,7 +234,21 @@ impl NotesBar {
             };
             RegisterClassW(&class);
             // Owned by the tray's window: no taskbar button, no Alt+Tab entry.
-            CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("FnSpeakNotesBar"), w!("FnSpeak notes bar"), WS_POPUP | WS_CLIPCHILDREN, 0, 0, 520, 64, Some(owner), None, Some(instance.into()), None).unwrap_or_default()
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                w!("FnSpeakNotesBar"),
+                w!("FnSpeak notes bar"),
+                WS_POPUP | WS_CLIPCHILDREN,
+                0,
+                0,
+                520,
+                64,
+                Some(owner),
+                None,
+                Some(instance.into()),
+                None,
+            )
+            .unwrap_or_default()
         };
         let edit = unsafe {
             let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -241,7 +272,12 @@ impl NotesBar {
             let previous = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize);
             EDIT_PROC.store(previous, Ordering::Relaxed);
             let round: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &round as *const _ as *const _,
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
         }
         let colors = Colors::new(true);
         let mut bar = Box::new(NotesBar {
@@ -414,7 +450,12 @@ impl NotesBar {
             SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(self.fonts.field.0 as usize)), Some(LPARAM(1)));
             SendMessageW(self.edit, EM_SETMARGINS, Some(WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize)), Some(LPARAM(0)));
             let border = self.colors.border;
-            let _ = DwmSetWindowAttribute(self.window, DWMWA_BORDER_COLOR, &border as *const _ as *const _, std::mem::size_of::<COLORREF>() as u32);
+            let _ = DwmSetWindowAttribute(
+                self.window,
+                DWMWA_BORDER_COLOR,
+                &border as *const _ as *const _,
+                std::mem::size_of::<COLORREF>() as u32,
+            );
         }
     }
 
@@ -502,7 +543,10 @@ impl NotesBar {
         };
         self.anchor_bottom = position == "pillBottom";
         let margin = self.s(8.0);
-        (x.clamp(area.left + margin, (area.right - width - margin).max(area.left + margin)), y.clamp(area.top + margin, (area.bottom - height - margin).max(area.top + margin)))
+        (
+            x.clamp(area.left + margin, (area.right - width - margin).max(area.left + margin)),
+            y.clamp(area.top + margin, (area.bottom - height - margin).max(area.top + margin)),
+        )
     }
 
     /// Windows only lets the app that was just used take the foreground.
@@ -593,7 +637,14 @@ impl NotesBar {
         let searching = self.query().is_some();
         // The leading icon.
         let icon = RECT { left: self.s(14.0), top, right: self.s(34.0), bottom: top + self.s(22.0) };
-        self.label(dc, self.fonts.icons, if searching { ICON_SEARCH } else { ICON_NOTE }, icon, c.soft, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        self.label(
+            dc,
+            self.fonts.icons,
+            if searching { ICON_SEARCH } else { ICON_NOTE },
+            icon,
+            c.soft,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
         // Saving, Saved, or the microphone.
         let trail = RECT { left: width - self.s(14.0) - self.s(58.0), top, right: width - self.s(14.0), bottom: top + self.s(22.0) };
         self.mic = RECT::default();
@@ -636,7 +687,14 @@ impl NotesBar {
         if self.hits.is_empty() {
             let empty = self.query().is_some_and(|q| !q.is_empty());
             let row = RECT { left: left + self.s(10.0), top, right, bottom: top + self.s(28.0) };
-            self.label(dc, self.fonts.small, if empty { "No matches" } else { "Type to search notes and meetings" }, row, c.soft, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            self.label(
+                dc,
+                self.fonts.small,
+                if empty { "No matches" } else { "Type to search notes and meetings" },
+                row,
+                c.soft,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
             return top + self.s(28.0) + self.s(6.0);
         }
         let mut y = top;
@@ -662,12 +720,22 @@ impl NotesBar {
                 HitKind::Segment => ICON_QUOTE,
             };
             let text_left = row.left + self.s(32.0);
-            let icon = RECT { left: row.left + self.s(8.0), top: row.top + self.s(5.0), right: text_left - self.s(6.0), bottom: row.top + self.s(21.0) };
+            let icon = RECT {
+                left: row.left + self.s(8.0),
+                top: row.top + self.s(5.0),
+                right: text_left - self.s(6.0),
+                bottom: row.top + self.s(21.0),
+            };
             self.label(dc, self.fonts.small_icons, glyph, icon, c.soft, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             let title = if hit.title.is_empty() { "Untitled" } else { &hit.title };
-            let title_rect = RECT { left: text_left, top: row.top + self.s(4.0), right: row.right - self.s(10.0), bottom: row.top + self.s(21.0) };
+            let title_rect =
+                RECT { left: text_left, top: row.top + self.s(4.0), right: row.right - self.s(10.0), bottom: row.top + self.s(21.0) };
             self.label(dc, self.fonts.title, title, title_rect, c.text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            self.draw_snippet(dc, &hit.snippet, RECT { left: text_left, top: row.top + self.s(21.0), right: row.right - self.s(10.0), bottom: row.bottom - self.s(3.0) });
+            self.draw_snippet(
+                dc,
+                &hit.snippet,
+                RECT { left: text_left, top: row.top + self.s(21.0), right: row.right - self.s(10.0), bottom: row.bottom - self.s(3.0) },
+            );
             self.hit_rects.push(row);
             y += self.s(40.0);
         }

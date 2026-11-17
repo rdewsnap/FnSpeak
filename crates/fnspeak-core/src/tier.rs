@@ -58,7 +58,11 @@ impl HardwareInfo {
         } else {
             self.gpu_memory_gb.is_some_and(|g| g >= 6.0) && self.total_memory_gb >= 15.5
         };
-        if capable { Tier::Capable } else { Tier::Weak }
+        if capable {
+            Tier::Capable
+        } else {
+            Tier::Weak
+        }
     }
 
     pub fn default_cleanup_mode(&self) -> CleanupMode {

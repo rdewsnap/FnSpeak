@@ -41,25 +41,67 @@ pub struct Applied {
 /// Words that mark prose. A command line has none of them, and none of
 /// them can be a flag, a tag or a name.
 const STOP: &[&str] = &[
-    "a", "an", "the", "this", "that", "these", "those", "is", "are", "was", "were", "be", "been", "it", "its", "i", "we", "you", "he", "she",
-    "they", "me", "my", "our", "your", "their", "should", "can", "could", "will", "would", "do", "does", "did", "and", "but", "or", "because",
-    "so", "of", "for", "with", "about", "when", "if", "then", "there", "here", "not", "just", "also", "very", "really", "please", "to", "in",
-    "on", "at", "from", "by", "as", "what", "which", "who", "how", "why", "some", "any", "no", "every", "each", "have", "has", "had",
+    "a", "an", "the", "this", "that", "these", "those", "is", "are", "was", "were", "be", "been", "it", "its", "i", "we", "you", "he",
+    "she", "they", "me", "my", "our", "your", "their", "should", "can", "could", "will", "would", "do", "does", "did", "and", "but", "or",
+    "because", "so", "of", "for", "with", "about", "when", "if", "then", "there", "here", "not", "just", "also", "very", "really",
+    "please", "to", "in", "on", "at", "from", "by", "as", "what", "which", "who", "how", "why", "some", "any", "no", "every", "each",
+    "have", "has", "had",
 ];
 
 /// Before "hashtag" or "underscore" these make it the thing itself, not a
 /// symbol to type: "the hashtag", "an underscore".
-const DETERMINERS: &[&str] =
-    &["a", "an", "the", "this", "that", "which", "what", "any", "no", "every", "each", "one", "another", "single", "double", "leading", "trailing"];
+const DETERMINERS: &[&str] = &[
+    "a", "an", "the", "this", "that", "which", "what", "any", "no", "every", "each", "one", "another", "single", "double", "leading",
+    "trailing",
+];
 
 const CALENDAR: &[&str] = &[
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june",
-    "july", "august", "september", "october", "november", "december", "christmas", "easter", "thanksgiving",
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "christmas",
+    "easter",
+    "thanksgiving",
 ];
 
 const NUMBERS: &[&str] = &[
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
-    "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
 ];
 
 #[derive(Clone, Debug)]
@@ -190,11 +232,10 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         _ => return None,
     };
     let rest = &toks[start..];
-    let known = p.slash.iter().find(|c| {
-        position_ok(c.position, ctx)
-            && c.words.len() <= rest.len()
-            && c.words.iter().zip(rest).all(|(w, t)| t.low() == *w)
-    });
+    let known = p
+        .slash
+        .iter()
+        .find(|c| position_ok(c.position, ctx) && c.words.len() <= rest.len() && c.words.iter().zip(rest).all(|(w, t)| t.low() == *w));
     if let Some(c) = known {
         return Some(finish(&c.write, start + c.words.len()));
     }
@@ -230,7 +271,9 @@ fn long_flag(toks: &[Tok], i: usize, p: &Profile) -> Option<(usize, String)> {
                 break;
             }
             let Some((m, _)) = said_any(toks, i + used, &short) else { break };
-            let Some(next) = toks.get(i + used + m).filter(|t| t.is_alphabetic() && t.word.chars().count() > 2 && !t.is_stop()) else { break };
+            let Some(next) = toks.get(i + used + m).filter(|t| t.is_alphabetic() && t.word.chars().count() > 2 && !t.is_stop()) else {
+                break;
+            };
             flag.push('-');
             flag.push_str(&next.low());
             used += m + 1;
@@ -262,7 +305,8 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
     }
     let subcommands = p.tools.get(&toks[0].low())?;
     let (long, short, symbols) = (p.spoken("long_flag"), p.spoken("short_flag"), p.spoken("command_line"));
-    let symbol_at = |i: usize| said_any(toks, i, &long).or_else(|| said_any(toks, i, &short)).or_else(|| said_any(toks, i, &symbols)).map(|(n, _)| n);
+    let symbol_at =
+        |i: usize| said_any(toks, i, &long).or_else(|| said_any(toks, i, &short)).or_else(|| said_any(toks, i, &symbols)).map(|(n, _)| n);
     // "dash m" or "dash dash message": what follows is free text.
     let quoted_at = |i: usize| -> bool {
         let short_one = said_any(toks, i, &short).and_then(|(n, s)| toks.get(i + n).map(|t| format!("{}{}", s.write, t.word)));
@@ -301,11 +345,8 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
         i += 1;
     }
     let subcommand = toks.get(1).is_some_and(|t| subcommands.contains(&t.low()));
-    let is_command = if subcommands.is_empty() {
-        has_symbol
-    } else {
-        (subcommand && (has_symbol || toks.len() <= 5)) || symbol_at(1).is_some()
-    };
+    let is_command =
+        if subcommands.is_empty() { has_symbol } else { (subcommand && (has_symbol || toks.len() <= 5)) || symbol_at(1).is_some() };
     if !is_command {
         return None;
     }
@@ -403,7 +444,9 @@ fn cell_ref(toks: &[Tok], i: usize) -> Option<(usize, String)> {
 /// A reference, or two joined by "through", "to" or "colon".
 fn cell_range(toks: &[Tok], i: usize) -> Option<(usize, String)> {
     let (used, from) = cell_ref(toks, i)?;
-    let joiner = toks.get(i + used).is_some_and(|t| toks[i + used - 1].trail.is_empty() && matches!(t.low().as_str(), "through" | "thru" | "to" | "colon"));
+    let joiner = toks
+        .get(i + used)
+        .is_some_and(|t| toks[i + used - 1].trail.is_empty() && matches!(t.low().as_str(), "through" | "thru" | "to" | "colon"));
     if joiner {
         if let Some((more, to)) = cell_ref(toks, i + used + 1) {
             return Some((used + 1 + more, format!("{from}:{to}")));
@@ -458,8 +501,17 @@ impl Out {
 /// The word-by-word rules. `None` when none of them fired.
 fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
     let forms = |rule: &str| p.spoken(rule);
-    let (short, join, mention, prefix, tag, channel, numbered, hex, wrap) =
-        (forms("short_flag"), forms("join"), forms("mention"), forms("prefix"), forms("tag"), forms("channel"), forms("number"), forms("hex"), forms("wrap"));
+    let (short, join, mention, prefix, tag, channel, numbered, hex, wrap) = (
+        forms("short_flag"),
+        forms("join"),
+        forms("mention"),
+        forms("prefix"),
+        forms("tag"),
+        forms("channel"),
+        forms("number"),
+        forms("hex"),
+        forms("wrap"),
+    );
     let dot = |i: usize| toks.get(i).is_some_and(|t| t.low() == "dot" && t.trail.is_empty());
     let sentence_start = |i: usize| i == 0 || toks[i - 1].ends_sentence();
     let prev_low = |i: usize| if i == 0 { String::new() } else { toks[i - 1].low() };
@@ -467,7 +519,12 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
     // "example dot com", "main dot rs", "api dot example dot co dot uk":
     // labels joined by "dot", ending in one from `endings`.
     let dotted = |i: usize, endings: &dyn Fn(&str) -> bool| -> Option<(usize, String)> {
-        let first = toks.get(i).filter(|t| t.trail.is_empty() && !t.is_stop() && !t.word.is_empty() && t.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')))?;
+        let first = toks.get(i).filter(|t| {
+            t.trail.is_empty()
+                && !t.is_stop()
+                && !t.word.is_empty()
+                && t.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })?;
         let mut labels = vec![first.word.clone()];
         let mut best = None;
         let mut j = i + 1;
@@ -504,7 +561,8 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
             let expected = i == 0
                 || toks[i - 1].trail.ends_with(':')
                 || matches!(prev_low(i).as_str(), "at" | "to" | "is" | "email" | "address" | "cc" | "bcc" | "from" | "contact");
-            let name_ok = !tok.word.is_empty() && !tok.is_stop() && tok.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
+            let name_ok =
+                !tok.word.is_empty() && !tok.is_stop() && tok.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-'));
             // The speech model often joins the domain itself: "sam at example.com".
             let joined = toks.get(i + 2).filter(|t| {
                 let mut labels = t.word.rsplit('.');
@@ -527,7 +585,9 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
         if p.has("files") && low == "dot" && tok.trail.is_empty() {
             // ".env.local" is said "dot env dot local".
             let hit = p.dotfiles.iter().find(|(words, _)| {
-                words.iter().enumerate().all(|(k, w)| dot(i + 2 * k) && toks.get(i + 2 * k + 1).is_some_and(|t| t.low() == *w && (k + 1 == words.len() || t.trail.is_empty())))
+                words.iter().enumerate().all(|(k, w)| {
+                    dot(i + 2 * k) && toks.get(i + 2 * k + 1).is_some_and(|t| t.low() == *w && (k + 1 == words.len() || t.trail.is_empty()))
+                })
             });
             if let Some((words, name)) = hit {
                 let used = words.len() * 2;
@@ -553,7 +613,12 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
 
         // "dash m": one letter, and not one that's a word.
         if let Some((n, symbol)) = said_any(toks, i, &short) {
-            let letter = toks.get(i + n).filter(|t| toks[i + n - 1].trail.is_empty() && t.word.chars().count() == 1 && t.is_alphabetic() && !matches!(t.low().as_str(), "a" | "i"));
+            let letter = toks.get(i + n).filter(|t| {
+                toks[i + n - 1].trail.is_empty()
+                    && t.word.chars().count() == 1
+                    && t.is_alphabetic()
+                    && !matches!(t.low().as_str(), "a" | "i")
+            });
             if let Some(letter) = letter {
                 out.wrote(format!("{}{}", symbol.write, letter.word), tok, letter);
                 i += n + 1;
@@ -566,7 +631,9 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
             let mut name = tok.word.clone();
             let mut j = i + 1;
             while let Some((n, symbol)) = said_any(toks, j, &join) {
-                let Some(next) = toks.get(j + n).filter(|t| toks[j + n - 1].trail.is_empty() && t.is_alphanumeric() && !t.is_stop()) else { break };
+                let Some(next) = toks.get(j + n).filter(|t| toks[j + n - 1].trail.is_empty() && t.is_alphanumeric() && !t.is_stop()) else {
+                    break;
+                };
                 if matches!(next.low().as_str(), "character" | "characters" | "instead" | "sign" | "symbol" | "key" | "prefix") {
                     break;
                 }
@@ -585,7 +652,11 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
         }
 
         // "ENG dash 123"
-        if p.has("issue_key") && tok.trail.is_empty() && (2..=6).contains(&tok.word.len()) && tok.word.chars().all(|c| c.is_ascii_uppercase()) {
+        if p.has("issue_key")
+            && tok.trail.is_empty()
+            && (2..=6).contains(&tok.word.len())
+            && tok.word.chars().all(|c| c.is_ascii_uppercase())
+        {
             let dash = toks.get(i + 1).is_some_and(|t| t.trail.is_empty() && matches!(t.low().as_str(), "dash" | "hyphen"));
             if let Some(n) = toks.get(i + 2).filter(|t| dash && t.word.chars().all(|c| c.is_ascii_digit()) && !t.word.is_empty()) {
                 out.wrote(format!("{}-{}", tok.word, n.word), tok, n);
@@ -598,7 +669,10 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
         if let Some((n, symbol)) = said_any(toks, i, &mention).filter(|(n, _)| sentence_start(i) && toks[i + n - 1].trail.is_empty()) {
             if let Some(next) = toks.get(i + n) {
                 let special = p.mentions.contains(&next.low());
-                let name = next.is_alphabetic() && looks_like_name(&next.word) && !is_common_phrase(&next.word) && !CALENDAR.contains(&next.low().as_str());
+                let name = next.is_alphabetic()
+                    && looks_like_name(&next.word)
+                    && !is_common_phrase(&next.word)
+                    && !CALENDAR.contains(&next.low().as_str());
                 if special || name {
                     let who = if special { next.low() } else { next.word.clone() };
                     out.wrote(format!("{}{who}", symbol.write), tok, next);
@@ -628,7 +702,10 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
 
         // "pound 123"
         if let Some((n, symbol)) = said_any(toks, i, &numbered) {
-            if let Some(next) = toks.get(i + n).filter(|t| toks[i + n - 1].trail.is_empty() && !t.word.is_empty() && t.word.chars().all(|c| c.is_ascii_digit())) {
+            if let Some(next) = toks
+                .get(i + n)
+                .filter(|t| toks[i + n - 1].trail.is_empty() && !t.word.is_empty() && t.word.chars().all(|c| c.is_ascii_digit()))
+            {
                 out.wrote(format!("{}{}", symbol.write, next.word), tok, next);
                 i += n + 1;
                 continue;
@@ -697,7 +774,11 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
         }
 
         // "16 pixels"
-        if p.has("units") && tok.trail.is_empty() && tok.word.chars().next().is_some_and(|c| c.is_ascii_digit()) && tok.word.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        if p.has("units")
+            && tok.trail.is_empty()
+            && tok.word.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && tok.word.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
             if let Some((next, unit)) = toks.get(i + 1).and_then(|t| p.units.get(&t.low()).map(|u| (t, u))) {
                 out.wrote(format!("{}{unit}", tok.word), tok, next);
                 i += 2;

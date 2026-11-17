@@ -9,9 +9,21 @@
 pub enum Block {
     Heading(usize, String),
     /// `line` is where the task is in the text, for ticking it.
-    Task { done: bool, text: String, line: usize, indent: usize },
-    Bullet { text: String, indent: usize },
-    Numbered { number: String, text: String, indent: usize },
+    Task {
+        done: bool,
+        text: String,
+        line: usize,
+        indent: usize,
+    },
+    Bullet {
+        text: String,
+        indent: usize,
+    },
+    Numbered {
+        number: String,
+        text: String,
+        indent: usize,
+    },
     Quote(String),
     Code(String),
     Paragraph(String),
@@ -180,8 +192,18 @@ mod tests {
     fn reads_inline_styles() {
         let plain = |t: &str| Span { text: t.into(), ..Default::default() };
         assert_eq!(inline("a **bold** b"), vec![plain("a "), Span { text: "bold".into(), bold: true, ..Default::default() }, plain(" b")]);
-        assert_eq!(inline("*it* `x*y`"), vec![Span { text: "it".into(), italic: true, ..Default::default() }, plain(" "), Span { text: "x*y".into(), code: true, ..Default::default() }]);
-        assert_eq!(inline("see [docs](https://x.y) now"), vec![plain("see "), Span { text: "docs".into(), link: Some("https://x.y".into()), ..Default::default() }, plain(" now")]);
+        assert_eq!(
+            inline("*it* `x*y`"),
+            vec![
+                Span { text: "it".into(), italic: true, ..Default::default() },
+                plain(" "),
+                Span { text: "x*y".into(), code: true, ..Default::default() }
+            ]
+        );
+        assert_eq!(
+            inline("see [docs](https://x.y) now"),
+            vec![plain("see "), Span { text: "docs".into(), link: Some("https://x.y".into()), ..Default::default() }, plain(" now")]
+        );
         // Lone markers stay as they are.
         assert_eq!(inline("2 * 3 ** 4 [x]"), vec![plain("2 * 3 ** 4 [x]")]);
         assert_eq!(inline("snake_case"), vec![plain("snake_case")]);

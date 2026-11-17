@@ -46,7 +46,8 @@ pub fn new_id() -> String {
 pub fn normalize(text: &str) -> Result<String, &'static str> {
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
-    let url = if let Some(rest) = lower.strip_prefix("webcal://").map(|_| &text[9..]) { format!("https://{rest}") } else { text.to_string() };
+    let url =
+        if let Some(rest) = lower.strip_prefix("webcal://").map(|_| &text[9..]) { format!("https://{rest}") } else { text.to_string() };
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("https://") && url.len() > 12 {
         return Ok(url);
@@ -106,7 +107,10 @@ pub fn fetch(url: &str) -> Result<(Source, String), String> {
     })?;
     let status = response.status();
     if status.as_u16() == 404 || status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(format!("The calendar said the address is no longer valid (HTTP {}). Copy its private address again.", status.as_u16()));
+        return Err(format!(
+            "The calendar said the address is no longer valid (HTTP {}). Copy its private address again.",
+            status.as_u16()
+        ));
     }
     if !status.is_success() {
         return Err(format!("The calendar answered HTTP {}.", status.as_u16()));
@@ -144,7 +148,11 @@ impl Runner {
                         let started = std::time::Instant::now();
                         let result = fetch(&url);
                         match &result {
-                            Ok((source, _)) => log::info!("Calendar {id}: {} events in the next and last month ({} ms)", source.events.len(), started.elapsed().as_millis()),
+                            Ok((source, _)) => log::info!(
+                                "Calendar {id}: {} events in the next and last month ({} ms)",
+                                source.events.len(),
+                                started.elapsed().as_millis()
+                            ),
                             Err(e) => log::warn!("Calendar {id}: {e}"),
                         }
                         Fetched { id, result, at: now().timestamp() }
@@ -168,7 +176,10 @@ mod tests {
 
     #[test]
     fn takes_https_and_webcal_and_only_local_http() {
-        assert_eq!(normalize(" webcal://p01-caldav.icloud.com/published/2/abc "), Ok("https://p01-caldav.icloud.com/published/2/abc".into()));
+        assert_eq!(
+            normalize(" webcal://p01-caldav.icloud.com/published/2/abc "),
+            Ok("https://p01-caldav.icloud.com/published/2/abc".into())
+        );
         assert_eq!(normalize("WEBCAL://x.example.com/a.ics"), Ok("https://x.example.com/a.ics".into()));
         assert!(normalize("https://calendar.google.com/calendar/ical/a/private-b/basic.ics").is_ok());
         assert!(normalize("http://127.0.0.1:8123/work.ics").is_ok());

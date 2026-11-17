@@ -14,9 +14,9 @@ use axum::response::{IntoResponse, Response};
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ListResourceTemplatesResult, ListResourcesResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceTemplate, ServerCapabilities, ServerConfig,
+    CallToolResult, ContentBlock, Implementation, ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -44,15 +44,8 @@ const MEETING_URI: &str = "fnspeak://meetings/";
 pub fn service(state: AppState) -> StreamableHttpService<FnSpeakMcp, NeverSessionManager> {
     let mut hosts = vec![host_of(&state.config.base_url), "localhost".into(), "127.0.0.1".into()];
     hosts.dedup();
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_allowed_hosts(hosts);
-    StreamableHttpService::new(
-        move || Ok(FnSpeakMcp { state: state.clone() }),
-        Arc::new(NeverSessionManager::default()),
-        config,
-    )
+    let config = StreamableHttpServerConfig::default().with_legacy_session_mode(false).with_json_response(true).with_allowed_hosts(hosts);
+    StreamableHttpService::new(move || Ok(FnSpeakMcp { state: state.clone() }), Arc::new(NeverSessionManager::default()), config)
 }
 
 /// Middleware for `/mcp`: resolve the bearer token or answer 401.
@@ -78,11 +71,7 @@ pub struct FnSpeakMcp {
 }
 
 fn caller(parts: &Parts) -> Result<AuthUser, McpError> {
-    parts
-        .extensions
-        .get::<AuthUser>()
-        .cloned()
-        .ok_or_else(|| McpError::invalid_request("not authenticated", None))
+    parts.extensions.get::<AuthUser>().cloned().ok_or_else(|| McpError::invalid_request("not authenticated", None))
 }
 
 fn caller_from(ctx: &RequestContext<RoleServer>) -> Result<AuthUser, McpError> {
@@ -95,9 +84,7 @@ fn internal(e: ApiError) -> McpError {
 }
 
 fn json_result(v: Value) -> Result<CallToolResult, McpError> {
-    Ok(CallToolResult::success(vec![ContentBlock::text(
-        serde_json::to_string_pretty(&v).unwrap_or_default(),
-    )]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&v).unwrap_or_default())]))
 }
 
 fn not_found(what: &str) -> Result<CallToolResult, McpError> {
@@ -105,10 +92,7 @@ fn not_found(what: &str) -> Result<CallToolResult, McpError> {
 }
 
 pub fn iso(ms: i64) -> String {
-    OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
-        .ok()
-        .and_then(|t| t.format(&Rfc3339).ok())
-        .unwrap_or_default()
+    OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
 }
 
 /// Accepts Unix milliseconds, an RFC 3339 timestamp or a `YYYY-MM-DD` date.
@@ -208,16 +192,16 @@ pub struct CreateNoteArgs {
 
 #[tool_router]
 impl FnSpeakMcp {
-    #[tool(description = "Full-text search across the user's FnSpeak notes and meetings (titles, note bodies, summaries and transcripts), including items teammates shared with them. Returns ids, titles and matching snippets.")]
+    #[tool(
+        description = "Full-text search across the user's FnSpeak notes and meetings (titles, note bodies, summaries and transcripts), including items teammates shared with them. Returns ids, titles and matching snippets."
+    )]
     async fn search_notes(
         &self,
         Parameters(args): Parameters<SearchArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let user = caller(&parts)?;
-        let hits = store::search(&self.state.db, &user.user_id, &args.query, args.limit.unwrap_or(10).min(50))
-            .await
-            .map_err(internal)?;
+        let hits = store::search(&self.state.db, &user.user_id, &args.query, args.limit.unwrap_or(10).min(50)).await.map_err(internal)?;
         let results: Vec<Value> = hits
             .iter()
             .map(|h| {
@@ -230,11 +214,7 @@ impl FnSpeakMcp {
     }
 
     #[tool(description = "Get one FnSpeak note by id, with its full Markdown body.")]
-    async fn get_note(
-        &self,
-        Parameters(args): Parameters<IdArgs>,
-        Extension(parts): Extension<Parts>,
-    ) -> Result<CallToolResult, McpError> {
+    async fn get_note(&self, Parameters(args): Parameters<IdArgs>, Extension(parts): Extension<Parts>) -> Result<CallToolResult, McpError> {
         let user = caller(&parts)?;
         match store::get_note(&self.state.db, &user.user_id, &args.id).await.map_err(internal)? {
             Some(n) if !n.deleted => json_result(note_json(&n)),
@@ -260,9 +240,8 @@ impl FnSpeakMcp {
             },
             None => None,
         };
-        let meetings = store::list_meetings(&self.state.db, &user.user_id, since, args.limit.unwrap_or(20).min(100))
-            .await
-            .map_err(internal)?;
+        let meetings =
+            store::list_meetings(&self.state.db, &user.user_id, since, args.limit.unwrap_or(20).min(100)).await.map_err(internal)?;
         json_result(json!({ "meetings": meetings.iter().map(meeting_json).collect::<Vec<_>>() }))
     }
 
@@ -366,10 +345,7 @@ impl ServerHandler for FnSpeakMcp {
         let meetings = store::list_meetings(db, &user.user_id, None, 50).await.map_err(internal)?;
         let resources = notes
             .iter()
-            .map(|n| {
-                Resource::new(format!("{NOTE_URI}{}", n.id), title_or(&n.title, "Untitled note"))
-                    .with_mime_type("text/markdown")
-            })
+            .map(|n| Resource::new(format!("{NOTE_URI}{}", n.id), title_or(&n.title, "Untitled note")).with_mime_type("text/markdown"))
             .chain(meetings.iter().map(|m| {
                 Resource::new(format!("{MEETING_URI}{}", m.id), title_or(&m.title, "Untitled meeting"))
                     .with_description(format!("Meeting on {}", iso(m.started_at)))
@@ -415,7 +391,11 @@ impl ServerHandler for FnSpeakMcp {
 }
 
 fn title_or(title: &str, fallback: &str) -> String {
-    if title.trim().is_empty() { fallback.to_string() } else { title.to_string() }
+    if title.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        title.to_string()
+    }
 }
 
 fn note_markdown(n: &Note) -> String {
@@ -427,8 +407,7 @@ fn meeting_markdown(m: &Meeting) -> String {
     let _ = writeln!(out, "Started: {}", iso(m.started_at));
     if let Value::Array(people) = parse_list(&m.participants_json) {
         if !people.is_empty() {
-            let names: Vec<String> =
-                people.iter().map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string())).collect();
+            let names: Vec<String> = people.iter().map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string())).collect();
             let _ = writeln!(out, "Participants: {}", names.join(", "));
         }
     }

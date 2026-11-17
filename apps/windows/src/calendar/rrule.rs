@@ -63,7 +63,18 @@ impl Rule {
     /// An RRULE's value. `until` turns its UNTIL (a DATE, a floating
     /// DATE-TIME or one in UTC) into a bound.
     pub fn parse(value: &str) -> Option<Rule> {
-        let mut rule = Rule { freq: Freq::Daily, interval: 1, count: None, until: None, by_day: vec![], by_month_day: vec![], by_month: vec![], by_set_pos: vec![], week_start: Weekday::Mon, unsupported: false };
+        let mut rule = Rule {
+            freq: Freq::Daily,
+            interval: 1,
+            count: None,
+            until: None,
+            by_day: vec![],
+            by_month_day: vec![],
+            by_month: vec![],
+            by_set_pos: vec![],
+            week_start: Weekday::Mon,
+            unsupported: false,
+        };
         let mut freq = None;
         for part in value.split(';').filter(|p| !p.is_empty()) {
             let (key, val) = part.split_once('=')?;
@@ -111,7 +122,13 @@ impl Rule {
     /// Every occurrence counts towards COUNT, even those before `from`, which
     /// aren't returned. `to_utc` places a wall-clock time in UTC, for an
     /// UNTIL given in UTC.
-    pub fn expand(&self, start: NaiveDateTime, from: NaiveDateTime, to: NaiveDateTime, to_utc: impl Fn(NaiveDateTime) -> NaiveDateTime) -> Vec<NaiveDateTime> {
+    pub fn expand(
+        &self,
+        start: NaiveDateTime,
+        from: NaiveDateTime,
+        to: NaiveDateTime,
+        to_utc: impl Fn(NaiveDateTime) -> NaiveDateTime,
+    ) -> Vec<NaiveDateTime> {
         let mut out = Vec::new();
         if self.unsupported {
             if start >= from && start <= to {
@@ -134,10 +151,14 @@ impl Rule {
             let mut candidates: Vec<NaiveDateTime> = days.into_iter().map(|d| d.and_time(time)).collect();
             if !self.by_set_pos.is_empty() {
                 let n = candidates.len() as i32;
-                let mut picked: Vec<NaiveDateTime> = self.by_set_pos.iter().filter_map(|&p| {
-                    let i = if p > 0 { p - 1 } else { n + p };
-                    (0..n).contains(&i).then(|| candidates[i as usize])
-                }).collect();
+                let mut picked: Vec<NaiveDateTime> = self
+                    .by_set_pos
+                    .iter()
+                    .filter_map(|&p| {
+                        let i = if p > 0 { p - 1 } else { n + p };
+                        (0..n).contains(&i).then(|| candidates[i as usize])
+                    })
+                    .collect();
                 picked.sort();
                 picked.dedup();
                 candidates = picked;
@@ -224,7 +245,13 @@ impl Rule {
     fn days_in_month(&self, first: NaiveDate, start: NaiveDate) -> Vec<NaiveDate> {
         let days: Vec<NaiveDate> = first.iter_days().take_while(|d| d.month() == first.month()).collect();
         if !self.by_month_day.is_empty() {
-            return days.into_iter().filter(|d| self.by_month_day.iter().any(|m| month_day_matches(*d, *m)) && (self.by_day.is_empty() || self.by_day.iter().any(|(_, w)| *w == d.weekday()))).collect();
+            return days
+                .into_iter()
+                .filter(|d| {
+                    self.by_month_day.iter().any(|m| month_day_matches(*d, *m))
+                        && (self.by_day.is_empty() || self.by_day.iter().any(|(_, w)| *w == d.weekday()))
+                })
+                .collect();
         }
         if !self.by_day.is_empty() {
             return pick_weekdays(&days, &self.by_day);
@@ -288,19 +315,40 @@ mod tests {
     }
 
     fn run(rule: &str, start: &str, from: &str, to: &str) -> Vec<String> {
-        Rule::parse(rule).unwrap().expand(t(start), t(from), t(to), |x| x).iter().map(|d| d.format("%Y-%m-%d %a %H:%M").to_string()).collect()
+        Rule::parse(rule)
+            .unwrap()
+            .expand(t(start), t(from), t(to), |x| x)
+            .iter()
+            .map(|d| d.format("%Y-%m-%d %a %H:%M").to_string())
+            .collect()
     }
 
     #[test]
     fn daily_with_count_and_interval() {
-        assert_eq!(run("FREQ=DAILY;COUNT=3", "2026-11-16 09:00", "2026-01-01 00:00", "2027-01-01 00:00"), ["2026-11-16 Mon 09:00", "2026-11-17 Tue 09:00", "2026-11-18 Wed 09:00"]);
-        assert_eq!(run("FREQ=DAILY;INTERVAL=2", "2026-11-16 09:00", "2026-11-17 00:00", "2026-11-21 00:00"), ["2026-11-18 Wed 09:00", "2026-11-20 Fri 09:00"]);
+        assert_eq!(
+            run("FREQ=DAILY;COUNT=3", "2026-11-16 09:00", "2026-01-01 00:00", "2027-01-01 00:00"),
+            ["2026-11-16 Mon 09:00", "2026-11-17 Tue 09:00", "2026-11-18 Wed 09:00"]
+        );
+        assert_eq!(
+            run("FREQ=DAILY;INTERVAL=2", "2026-11-16 09:00", "2026-11-17 00:00", "2026-11-21 00:00"),
+            ["2026-11-18 Wed 09:00", "2026-11-20 Fri 09:00"]
+        );
     }
 
     #[test]
     fn weekly_on_weekdays_until_a_date() {
         let got = run("FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20261127T235959Z", "2026-11-16 10:30", "2026-11-01 00:00", "2027-01-01 00:00");
-        assert_eq!(got, ["2026-11-16 Mon 10:30", "2026-11-18 Wed 10:30", "2026-11-20 Fri 10:30", "2026-11-23 Mon 10:30", "2026-11-25 Wed 10:30", "2026-11-27 Fri 10:30"]);
+        assert_eq!(
+            got,
+            [
+                "2026-11-16 Mon 10:30",
+                "2026-11-18 Wed 10:30",
+                "2026-11-20 Fri 10:30",
+                "2026-11-23 Mon 10:30",
+                "2026-11-25 Wed 10:30",
+                "2026-11-27 Fri 10:30"
+            ]
+        );
     }
 
     #[test]
@@ -314,28 +362,52 @@ mod tests {
 
     #[test]
     fn monthly_by_ordinal_weekday_and_last_day() {
-        assert_eq!(run("FREQ=MONTHLY;BYDAY=2TU;COUNT=3", "2026-11-10 15:00", "2026-01-01 00:00", "2028-01-01 00:00"), ["2026-11-10 Tue 15:00", "2026-12-08 Tue 15:00", "2027-01-12 Tue 15:00"]);
-        assert_eq!(run("FREQ=MONTHLY;BYDAY=-1FR;COUNT=2", "2026-11-27 16:00", "2026-01-01 00:00", "2028-01-01 00:00"), ["2026-11-27 Fri 16:00", "2026-12-25 Fri 16:00"]);
-        assert_eq!(run("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3", "2026-11-30 08:00", "2026-01-01 00:00", "2028-01-01 00:00"), ["2026-11-30 Mon 08:00", "2026-12-31 Thu 08:00", "2027-01-31 Sun 08:00"]);
+        assert_eq!(
+            run("FREQ=MONTHLY;BYDAY=2TU;COUNT=3", "2026-11-10 15:00", "2026-01-01 00:00", "2028-01-01 00:00"),
+            ["2026-11-10 Tue 15:00", "2026-12-08 Tue 15:00", "2027-01-12 Tue 15:00"]
+        );
+        assert_eq!(
+            run("FREQ=MONTHLY;BYDAY=-1FR;COUNT=2", "2026-11-27 16:00", "2026-01-01 00:00", "2028-01-01 00:00"),
+            ["2026-11-27 Fri 16:00", "2026-12-25 Fri 16:00"]
+        );
+        assert_eq!(
+            run("FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3", "2026-11-30 08:00", "2026-01-01 00:00", "2028-01-01 00:00"),
+            ["2026-11-30 Mon 08:00", "2026-12-31 Thu 08:00", "2027-01-31 Sun 08:00"]
+        );
         // The 31st skips months without one.
-        assert_eq!(run("FREQ=MONTHLY;COUNT=3", "2026-10-31 08:00", "2026-01-01 00:00", "2028-01-01 00:00"), ["2026-10-31 Sat 08:00", "2026-12-31 Thu 08:00", "2027-01-31 Sun 08:00"]);
+        assert_eq!(
+            run("FREQ=MONTHLY;COUNT=3", "2026-10-31 08:00", "2026-01-01 00:00", "2028-01-01 00:00"),
+            ["2026-10-31 Sat 08:00", "2026-12-31 Thu 08:00", "2027-01-31 Sun 08:00"]
+        );
     }
 
     #[test]
     fn last_weekday_of_the_month_with_bysetpos() {
         // Outlook's "last weekday of every month".
-        assert_eq!(run("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3", "2026-11-30 17:00", "2026-01-01 00:00", "2028-01-01 00:00"), ["2026-11-30 Mon 17:00", "2026-12-31 Thu 17:00", "2027-01-29 Fri 17:00"]);
+        assert_eq!(
+            run("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=3", "2026-11-30 17:00", "2026-01-01 00:00", "2028-01-01 00:00"),
+            ["2026-11-30 Mon 17:00", "2026-12-31 Thu 17:00", "2027-01-29 Fri 17:00"]
+        );
     }
 
     #[test]
     fn yearly_by_month_and_day() {
-        assert_eq!(run("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=2", "2026-11-26 12:00", "2026-01-01 00:00", "2030-01-01 00:00"), ["2026-11-26 Thu 12:00", "2027-11-25 Thu 12:00"]);
-        assert_eq!(run("FREQ=YEARLY", "2024-02-29 09:00", "2024-01-01 00:00", "2029-01-01 00:00"), ["2024-02-29 Thu 09:00", "2028-02-29 Tue 09:00"]);
+        assert_eq!(
+            run("FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=2", "2026-11-26 12:00", "2026-01-01 00:00", "2030-01-01 00:00"),
+            ["2026-11-26 Thu 12:00", "2027-11-25 Thu 12:00"]
+        );
+        assert_eq!(
+            run("FREQ=YEARLY", "2024-02-29 09:00", "2024-01-01 00:00", "2029-01-01 00:00"),
+            ["2024-02-29 Thu 09:00", "2028-02-29 Tue 09:00"]
+        );
     }
 
     #[test]
     fn count_includes_occurrences_before_the_window() {
-        assert_eq!(run("FREQ=DAILY;COUNT=5", "2026-11-10 09:00", "2026-11-13 00:00", "2026-12-01 00:00"), ["2026-11-13 Fri 09:00", "2026-11-14 Sat 09:00"]);
+        assert_eq!(
+            run("FREQ=DAILY;COUNT=5", "2026-11-10 09:00", "2026-11-13 00:00", "2026-12-01 00:00"),
+            ["2026-11-13 Fri 09:00", "2026-11-14 Sat 09:00"]
+        );
         assert!(run("FREQ=DAILY;COUNT=2", "2026-11-10 09:00", "2026-11-13 00:00", "2026-12-01 00:00").is_empty());
     }
 
@@ -356,6 +428,9 @@ mod tests {
 
     #[test]
     fn until_as_a_date_includes_that_day() {
-        assert_eq!(run("FREQ=WEEKLY;UNTIL=20261124", "2026-11-10 09:00", "2026-01-01 00:00", "2027-01-01 00:00"), ["2026-11-10 Tue 09:00", "2026-11-17 Tue 09:00", "2026-11-24 Tue 09:00"]);
+        assert_eq!(
+            run("FREQ=WEEKLY;UNTIL=20261124", "2026-11-10 09:00", "2026-01-01 00:00", "2027-01-01 00:00"),
+            ["2026-11-10 Tue 09:00", "2026-11-17 Tue 09:00", "2026-11-24 Tue 09:00"]
+        );
     }
 }

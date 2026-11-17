@@ -77,11 +77,7 @@ pub struct MeetingQuery {
 }
 
 /// `GET /v1/meetings?since=<started_at ms>`
-pub async fn list_meetings(
-    State(state): State<AppState>,
-    user: AuthUser,
-    Query(q): Query<MeetingQuery>,
-) -> ApiResult<Json<Value>> {
+pub async fn list_meetings(State(state): State<AppState>, user: AuthUser, Query(q): Query<MeetingQuery>) -> ApiResult<Json<Value>> {
     let meetings = store::list_meetings(&state.db, &user.user_id, q.since, q.limit.unwrap_or(100)).await?;
     Ok(Json(json!({ "meetings": meetings })))
 }
@@ -99,9 +95,8 @@ pub async fn get_meeting(
     Path(id): Path<String>,
     Query(q): Query<MeetingDetail>,
 ) -> ApiResult<Json<Value>> {
-    let meeting = store::get_meeting(&state.db, &user.user_id, &id, q.include_transcript, q.include_transcript)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let meeting =
+        store::get_meeting(&state.db, &user.user_id, &id, q.include_transcript, q.include_transcript).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(json!(meeting)))
 }
 

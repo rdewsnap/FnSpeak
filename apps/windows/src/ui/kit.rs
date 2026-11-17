@@ -44,9 +44,17 @@ pub fn button_kind(ui: &mut Ui, label: &str, kind: Kind, size: Size, enabled: bo
             Kind::Destructive => (pal.critical, pal.raised, pal.line),
         };
         if enabled && response.is_pointer_button_down_on() {
-            bg = if kind == Kind::Primary { mix(bg, pal.page, 0.25) } else { mix(if bg == Color32::TRANSPARENT { pal.page } else { bg }, pal.text, 0.12) };
+            bg = if kind == Kind::Primary {
+                mix(bg, pal.page, 0.25)
+            } else {
+                mix(if bg == Color32::TRANSPARENT { pal.page } else { bg }, pal.text, 0.12)
+            };
         } else if enabled && response.hovered() {
-            bg = if kind == Kind::Primary { mix(bg, pal.page, 0.12) } else { mix(if bg == Color32::TRANSPARENT { pal.page } else { bg }, pal.text, 0.06) };
+            bg = if kind == Kind::Primary {
+                mix(bg, pal.page, 0.12)
+            } else {
+                mix(if bg == Color32::TRANSPARENT { pal.page } else { bg }, pal.text, 0.06)
+            };
         }
         let fg = if enabled { fg } else { alpha(fg, 0.4) };
         let corner = CornerRadius::same(radius::SMALL);
@@ -132,7 +140,13 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, tip: &str) -> bool {
 }
 
 /// One choice among many. Returns true when it changed.
-pub fn picker(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, value: &mut String, options: &[(String, String)], width: f32) -> bool {
+pub fn picker(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    options: &[(String, String)],
+    width: f32,
+) -> bool {
     let selected = options.iter().find(|(k, _)| k == value).map(|(_, l)| l.clone()).unwrap_or_else(|| value.clone());
     let mut changed = false;
     egui::ComboBox::from_id_salt(id).width(width).selected_text(selected).show_ui(ui, |ui| {
@@ -160,7 +174,9 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response
         .inner_margin(egui::Margin::symmetric(10, 6));
     frame
         .show(ui, |ui| {
-            ui.add(egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).desired_width(width - 20.0).font(fonts::body()))
+            ui.add(
+                egui::TextEdit::singleline(text).hint_text(hint).frame(egui::Frame::NONE).desired_width(width - 20.0).font(fonts::body()),
+            )
         })
         .inner
 }
@@ -172,7 +188,9 @@ pub fn secret_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> R
         .stroke(Stroke::new(1.0, pal.line))
         .corner_radius(CornerRadius::same(radius::SMALL))
         .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(true).frame(egui::Frame::NONE).desired_width(width - 20.0)))
+        .show(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(text).hint_text(hint).password(true).frame(egui::Frame::NONE).desired_width(width - 20.0))
+        })
         .inner
 }
 
@@ -296,10 +314,12 @@ pub fn form(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         ui.add_space(space::S);
         let width = ui.available_width().min(theme::PAGE_WIDTH + theme::GUTTER * 2.0);
         ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: theme::GUTTER as i8, right: theme::GUTTER as i8, top: 0, bottom: space::XL as i8 }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = space::XL;
-                add(ui);
-            });
+            egui::Frame::new()
+                .inner_margin(egui::Margin { left: theme::GUTTER as i8, right: theme::GUTTER as i8, top: 0, bottom: space::XL as i8 })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = space::XL;
+                    add(ui);
+                });
         });
     });
 }
@@ -316,7 +336,11 @@ impl Rows<'_> {
         let pal = p();
         if self.count > 0 {
             let (rect, _) = self.ui.allocate_exact_size(Vec2::new(self.ui.available_width(), 1.0), Sense::hover());
-            self.ui.painter().rect_filled(Rect::from_min_max(egui::pos2(rect.left() + space::L, rect.top()), rect.max), CornerRadius::ZERO, pal.line);
+            self.ui.painter().rect_filled(
+                Rect::from_min_max(egui::pos2(rect.left() + space::L, rect.top()), rect.max),
+                CornerRadius::ZERO,
+                pal.line,
+            );
         }
         self.count += 1;
         egui::Frame::new()
@@ -402,22 +426,27 @@ pub fn section(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Rows)) {
                 heading(ui, title);
             });
         }
-        egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.line)).corner_radius(CornerRadius::same(radius::MEDIUM)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut rows = Rows { ui, count: 0 };
-            add(&mut rows);
-        });
+        egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.line)).corner_radius(CornerRadius::same(radius::MEDIUM)).show(
+            ui,
+            |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut rows = Rows { ui, count: 0 };
+                add(&mut rows);
+            },
+        );
     });
 }
 
 /// A page's title and subtitle, as `Page` draws them.
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: Option<&str>) {
-    egui::Frame::new().inner_margin(egui::Margin { left: theme::GUTTER as i8, right: theme::GUTTER as i8, top: theme::PANEL_INSET as i8, bottom: 10 }).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        ui.label(egui::RichText::new(title).font(fonts::title()).color(p().text));
-        if let Some(subtitle) = subtitle {
-            ui.add(egui::Label::new(egui::RichText::new(subtitle).font(fonts::support()).color(p().text_soft)).wrap());
-        }
-    });
+    egui::Frame::new()
+        .inner_margin(egui::Margin { left: theme::GUTTER as i8, right: theme::GUTTER as i8, top: theme::PANEL_INSET as i8, bottom: 10 })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(egui::RichText::new(title).font(fonts::title()).color(p().text));
+            if let Some(subtitle) = subtitle {
+                ui.add(egui::Label::new(egui::RichText::new(subtitle).font(fonts::support()).color(p().text_soft)).wrap());
+            }
+        });
 }

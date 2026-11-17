@@ -65,20 +65,11 @@ async fn initialize_and_list_tools() {
 
     let (status, list) = rpc(&app, Some(&token), "tools/list", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    let mut names: Vec<&str> =
-        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let mut names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
     assert_eq!(
         names,
-        vec![
-            "create_note",
-            "get_meeting",
-            "get_meeting_summary",
-            "get_note",
-            "list_action_items",
-            "list_meetings",
-            "search_notes"
-        ]
+        vec!["create_note", "get_meeting", "get_meeting_summary", "get_note", "list_action_items", "list_meetings", "search_notes"]
     );
 }
 
@@ -89,27 +80,19 @@ async fn search_notes_is_scoped_to_the_token_user() {
     let shared = put_note(&app, &owner, "Launch checklist", "Rotate the billing webhook secret", Some(&team_id)).await;
     put_note(&app, &owner, "Private", "billing dispute with landlord", None).await;
 
-    let (_, resp) =
-        rpc(&app, Some(&member), "tools/call", json!({ "name": "search_notes", "arguments": { "query": "billing" } })).await;
+    let (_, resp) = rpc(&app, Some(&member), "tools/call", json!({ "name": "search_notes", "arguments": { "query": "billing" } })).await;
     let results = tool_json(&resp)["results"].as_array().unwrap().clone();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0]["id"], shared.as_str());
     assert_eq!(results[0]["uri"], format!("fnspeak://notes/{shared}"));
 
-    let (_, resp) =
-        rpc(&app, Some(&owner), "tools/call", json!({ "name": "search_notes", "arguments": { "query": "billing" } })).await;
+    let (_, resp) = rpc(&app, Some(&owner), "tools/call", json!({ "name": "search_notes", "arguments": { "query": "billing" } })).await;
     assert_eq!(tool_json(&resp)["results"].as_array().unwrap().len(), 2);
 
     let (_, resp) = rpc(&app, Some(&member), "tools/call", json!({ "name": "get_note", "arguments": { "id": shared } })).await;
     assert_eq!(tool_json(&resp)["body_md"], "Rotate the billing webhook secret");
 
-    let (_, resp) = rpc(
-        &app,
-        Some(&member),
-        "resources/read",
-        json!({ "uri": format!("fnspeak://notes/{shared}") }),
-    )
-    .await;
+    let (_, resp) = rpc(&app, Some(&member), "resources/read", json!({ "uri": format!("fnspeak://notes/{shared}") })).await;
     assert!(resp["result"]["contents"][0]["text"].as_str().unwrap().starts_with("# Launch checklist"));
 
     let (_, resp) = rpc(&app, Some(&member), "resources/list", json!({})).await;

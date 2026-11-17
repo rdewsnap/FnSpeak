@@ -141,10 +141,23 @@ pub fn setup_checklist(app: &mut App, ui: &mut egui::Ui) {
             ui.painter().rect_filled(fill, CornerRadius::same(2), pal.good);
             ui.spacing_mut().item_spacing.y = 5.0;
             for (title, finished, tab) in steps {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 18.0), if finished { Sense::hover() } else { Sense::click() });
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, 18.0), if finished { Sense::hover() } else { Sense::click() });
                 let glyph = if finished { icon::CHECK_CIRCLE } else { icon::CIRCLE };
-                ui.painter().text(egui::pos2(rect.left() + 6.0, rect.center().y), Align2::CENTER_CENTER, glyph, fonts::icon(12.0), if finished { pal.good } else { pal.text_faint });
-                ui.painter().text(egui::pos2(rect.left() + 19.0, rect.center().y), Align2::LEFT_CENTER, title, egui::FontId::new(12.0, egui::FontFamily::Proportional), if finished { pal.text_soft } else { pal.text });
+                ui.painter().text(
+                    egui::pos2(rect.left() + 6.0, rect.center().y),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    fonts::icon(12.0),
+                    if finished { pal.good } else { pal.text_faint },
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 19.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    title,
+                    egui::FontId::new(12.0, egui::FontFamily::Proportional),
+                    if finished { pal.text_soft } else { pal.text },
+                );
                 if response.clicked() {
                     app.go(tab);
                 }
@@ -250,11 +263,14 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
         if !missing.is_empty() {
             kit::card(ui, 14.0, |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
-                kit::medium(ui, match missing.len() {
-                    1 => "One download to go",
-                    2 => "Two downloads to go",
-                    _ => "Three downloads to go",
-                });
+                kit::medium(
+                    ui,
+                    match missing.len() {
+                        1 => "One download to go",
+                        2 => "Two downloads to go",
+                        _ => "Three downloads to go",
+                    },
+                );
                 for (item, note) in &missing {
                     model_download_row(app, ui, *item, note);
                 }
@@ -269,7 +285,11 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
         let stats = app.data.stats(7);
         ui.columns(3, |cols| {
             let words = stats.as_ref().map(|s| group(s.recent_words)).unwrap_or_else(|| "–".into());
-            let pace = stats.as_ref().filter(|s| s.spoken_ms > 5_000 && s.words > 0).map(|s| format!("{}", (s.words as f64 / (s.spoken_ms as f64 / 60_000.0)).round() as i64)).unwrap_or_else(|| "–".into());
+            let pace = stats
+                .as_ref()
+                .filter(|s| s.spoken_ms > 5_000 && s.words > 0)
+                .map(|s| format!("{}", (s.words as f64 / (s.spoken_ms as f64 / 60_000.0)).round() as i64))
+                .unwrap_or_else(|| "–".into());
             let saved = stats.as_ref().and_then(|s| {
                 if s.words <= 0 {
                     return None;
@@ -300,7 +320,14 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
             kit::card(ui, 6.0, |ui| {
                 if recent.is_empty() {
                     egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        kit::soft(ui, if app.engine_state() == "loading" { "Loading…" } else { "Your dictations show up here. Try one in any text field." });
+                        kit::soft(
+                            ui,
+                            if app.engine_state() == "loading" {
+                                "Loading…"
+                            } else {
+                                "Your dictations show up here. Try one in any text field."
+                            },
+                        );
                     });
                 } else {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -333,7 +360,11 @@ pub fn home(app: &mut App, ui: &mut egui::Ui) {
                 for (i, (what, prefix, keycap)) in rows.iter().enumerate() {
                     if i > 0 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left() + 14.0, rect.top()), rect.max), CornerRadius::ZERO, pal.line);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(egui::pos2(rect.left() + 14.0, rect.top()), rect.max),
+                            CornerRadius::ZERO,
+                            pal.line,
+                        );
                     }
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 0)).show(ui, |ui| {
                         ui.set_height(36.0);
@@ -415,7 +446,14 @@ fn problems(app: &mut App, ui: &mut egui::Ui, models_ok: bool) {
         ));
     }
     if app.status.is_none() {
-        items.push((icon::WARNING, pal.warning, "FnSpeak isn't running", "Dictation needs the FnSpeak tray app. Start it from the Start menu or the folder FnSpeak is in.".into(), "Start", Tab::Home));
+        items.push((
+            icon::WARNING,
+            pal.warning,
+            "FnSpeak isn't running",
+            "Dictation needs the FnSpeak tray app. Start it from the Start menu or the folder FnSpeak is in.".into(),
+            "Start",
+            Tab::Home,
+        ));
     }
     if let Some(status) = &app.status {
         if status.engine == "failed" && models_ok {
@@ -428,7 +466,14 @@ fn problems(app: &mut App, ui: &mut egui::Ui, models_ok: bool) {
         }
     }
     if app.settings.paused {
-        items.push((icon::PAUSE, pal.text_soft, "Dictation is paused", "The hotkey does nothing until you resume.".into(), "Resume", Tab::Home));
+        items.push((
+            icon::PAUSE,
+            pal.text_soft,
+            "Dictation is paused",
+            "The hotkey does nothing until you resume.".into(),
+            "Resume",
+            Tab::Home,
+        ));
     }
     for (glyph, tint, title, detail, button, tab) in items {
         kit::card(ui, 12.0, |ui| {
@@ -515,13 +560,22 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, entry: &Entry, compact: bool) -
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - actions);
                 ui.spacing_mut().item_spacing.y = 3.0;
-                let text = if compact && entry.text.chars().count() > 160 { format!("{}…", entry.text.chars().take(157).collect::<String>()) } else { entry.text.clone() };
+                let text = if compact && entry.text.chars().count() > 160 {
+                    format!("{}…", entry.text.chars().take(157).collect::<String>())
+                } else {
+                    entry.text.clone()
+                };
                 ui.add(egui::Label::new(RichText::new(text).font(fonts::body())).wrap().selectable(true));
                 if showing_raw {
                     ui.horizontal(|ui| {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(2.0, 16.0), Sense::hover());
                         ui.painter().rect_filled(rect, CornerRadius::ZERO, alpha(pal.text, 0.15));
-                        ui.add(egui::Label::new(RichText::new(entry.raw.trim()).font(fonts::support()).color(pal.text_soft)).wrap().selectable(true)).on_hover_text("What the speech model heard, before cleanup");
+                        ui.add(
+                            egui::Label::new(RichText::new(entry.raw.trim()).font(fonts::support()).color(pal.text_soft))
+                                .wrap()
+                                .selectable(true),
+                        )
+                        .on_hover_text("What the speech model heard, before cleanup");
                     });
                 }
                 let when = Local.timestamp_opt(entry.created_at, 0).single().map(|t| t.format("%-I:%M %p").to_string()).unwrap_or_default();
@@ -564,15 +618,24 @@ pub fn history(app: &mut App, ui: &mut egui::Ui) {
     let subtitle = format!("Text only, kept on this PC for {} days. Audio is never saved.", app.settings.history_days);
     kit::page_header(ui, "History", Some(&subtitle));
     egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 0, bottom: 10 }).show(ui, |ui| {
-        egui::Frame::new().fill(alpha(pal.text, 0.06)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
-                ui.add(egui::TextEdit::singleline(&mut app.pages.history_query).hint_text("Search dictations").frame(egui::Frame::NONE).desired_width(ui.available_width() - 30.0));
-                if !app.pages.history_query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
-                    app.pages.history_query.clear();
-                }
+        egui::Frame::new()
+            .fill(alpha(pal.text, 0.06))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.pages.history_query)
+                            .hint_text("Search dictations")
+                            .frame(egui::Frame::NONE)
+                            .desired_width(ui.available_width() - 30.0),
+                    );
+                    if !app.pages.history_query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
+                        app.pages.history_query.clear();
+                    }
+                });
             });
-        });
     });
     let entries = app.data.history(&app.pages.history_query, HISTORY_LIMIT);
     if entries.is_empty() {
@@ -581,7 +644,11 @@ pub fn history(app: &mut App, ui: &mut egui::Ui) {
             kit::glyph(ui, if app.pages.history_query.is_empty() { icon::WAVE } else { icon::SEARCH }, 26.0, pal.text_faint);
             if app.pages.history_query.is_empty() {
                 kit::soft(ui, "Nothing dictated yet");
-                ui.label(RichText::new(format!("Hold {} in any app and talk.", app.settings.hotkey().display_name())).font(fonts::support()).color(pal.text_faint));
+                ui.label(
+                    RichText::new(format!("Hold {} in any app and talk.", app.settings.hotkey().display_name()))
+                        .font(fonts::support())
+                        .color(pal.text_faint),
+                );
             } else {
                 kit::soft(ui, &format!("No dictations match “{}”", app.pages.history_query));
             }
@@ -606,7 +673,11 @@ pub fn history(app: &mut App, ui: &mut egui::Ui) {
                 history_row(app, ui, entry, false);
             }
             if entries.len() == HISTORY_LIMIT {
-                ui.label(RichText::new(format!("Showing the latest {HISTORY_LIMIT}. Search to find older ones.")).font(fonts::caption()).color(pal.text_faint));
+                ui.label(
+                    RichText::new(format!("Showing the latest {HISTORY_LIMIT}. Search to find older ones."))
+                        .font(fonts::caption())
+                        .color(pal.text_faint),
+                );
             }
         });
     });
@@ -614,8 +685,15 @@ pub fn history(app: &mut App, ui: &mut egui::Ui) {
 
 // ---- Vocabulary ----
 
-const SOURCES: [(&str, &str); 7] =
-    [("project", "Projects"), ("contact", "Contacts"), ("calendar", "Calendar"), ("user", "Manual"), ("correction", "Corrections"), ("learned", "Learned"), ("team", "Team")];
+const SOURCES: [(&str, &str); 7] = [
+    ("project", "Projects"),
+    ("contact", "Contacts"),
+    ("calendar", "Calendar"),
+    ("user", "Manual"),
+    ("correction", "Corrections"),
+    ("learned", "Learned"),
+    ("team", "Team"),
+];
 
 fn source_label(source: &str) -> String {
     SOURCES.iter().find(|(k, _)| *k == source).map(|(_, l)| l.to_string()).unwrap_or_else(|| source.to_string())
@@ -654,7 +732,9 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let response = kit::field(ui, &mut app.pages.new_term, "Add a name or term", width - 70.0);
             let submit = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (kit::button_kind(ui, "Add", Kind::Secondary, Size::Regular, !app.pages.new_term.trim().is_empty()).clicked() || submit) && !app.pages.new_term.trim().is_empty() {
+            if (kit::button_kind(ui, "Add", Kind::Secondary, Size::Regular, !app.pages.new_term.trim().is_empty()).clicked() || submit)
+                && !app.pages.new_term.trim().is_empty()
+            {
                 let term = app.pages.new_term.trim().to_string();
                 app.data.add_terms(&[term]);
                 app.pages.new_term.clear();
@@ -683,62 +763,83 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
         let packs = pack_rows(app);
         let pack_room = 30.0 * packs.len() as f32 + if super::account::is_signed_in(app) { 64.0 } else { 26.0 };
         let list_height = (ui.available_height() - 110.0 - pack_room).max(160.0);
-        egui::Frame::new().fill(pal.raised).stroke(egui::Stroke::new(1.0, alpha(pal.text, 0.08))).corner_radius(CornerRadius::same(radius::MEDIUM)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_height(list_height);
-            if visible.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    kit::soft(ui, if terms.is_empty() { "No terms yet. Add some, import a list, or point FnSpeak at your projects in Context." } else { "No matches." });
-                });
-                return;
-            }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut remove = None;
-                let teams = if super::account::is_signed_in(app) { app.account.shared_teams() } else { vec![] };
-                let mut to_team = None;
-                for term in &visible {
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            // TeamGlossaryMenuItems: one of yours, into a team's glossary.
-                            let label = ui.add(egui::Label::new(RichText::new(&term.text).font(fonts::body()).color(p().text)).sense(Sense::click()));
-                            if !teams.is_empty() {
-                                label.context_menu(|ui| {
-                                    for team in &teams {
-                                        if ui.button(format!("Add to {}'s glossary", team.name)).clicked() {
-                                            to_team = Some((term.text.clone(), team.clone()));
-                                            ui.close();
+        egui::Frame::new()
+            .fill(pal.raised)
+            .stroke(egui::Stroke::new(1.0, alpha(pal.text, 0.08)))
+            .corner_radius(CornerRadius::same(radius::MEDIUM))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_height(list_height);
+                if visible.is_empty() {
+                    ui.centered_and_justified(|ui| {
+                        kit::soft(
+                            ui,
+                            if terms.is_empty() {
+                                "No terms yet. Add some, import a list, or point FnSpeak at your projects in Context."
+                            } else {
+                                "No matches."
+                            },
+                        );
+                    });
+                    return;
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let mut remove = None;
+                    let teams = if super::account::is_signed_in(app) { app.account.shared_teams() } else { vec![] };
+                    let mut to_team = None;
+                    for term in &visible {
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                // TeamGlossaryMenuItems: one of yours, into a team's glossary.
+                                let label = ui.add(
+                                    egui::Label::new(RichText::new(&term.text).font(fonts::body()).color(p().text)).sense(Sense::click()),
+                                );
+                                if !teams.is_empty() {
+                                    label.context_menu(|ui| {
+                                        for team in &teams {
+                                            if ui.button(format!("Add to {}'s glossary", team.name)).clicked() {
+                                                to_team = Some((term.text.clone(), team.clone()));
+                                                ui.close();
+                                            }
                                         }
+                                    });
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if kit::icon_button(ui, icon::REMOVE, &format!("Remove {}", term.text)).clicked() {
+                                        remove = Some(term.text.clone());
+                                    }
+                                    let source = source_name(term.source);
+                                    let color = source_color(source);
+                                    let label = source_label(source);
+                                    let galley_w = ui.fonts_mut(|f| {
+                                        f.layout_no_wrap(label.clone(), egui::FontId::new(10.0, fonts::semibold()), color).size().x
+                                    });
+                                    let (rect, response) = ui.allocate_exact_size(Vec2::new(galley_w + 12.0, 16.0), Sense::hover());
+                                    ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(color, 0.15));
+                                    ui.painter().text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        label,
+                                        egui::FontId::new(10.0, fonts::semibold()),
+                                        color,
+                                    );
+                                    if source == "learned" {
+                                        response.on_hover_text("Picked up from a word you fixed after dictating");
                                     }
                                 });
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if kit::icon_button(ui, icon::REMOVE, &format!("Remove {}", term.text)).clicked() {
-                                    remove = Some(term.text.clone());
-                                }
-                                let source = source_name(term.source);
-                                let color = source_color(source);
-                                let label = source_label(source);
-                                let galley_w = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), egui::FontId::new(10.0, fonts::semibold()), color).size().x);
-                                let (rect, response) = ui.allocate_exact_size(Vec2::new(galley_w + 12.0, 16.0), Sense::hover());
-                                ui.painter().rect_filled(rect, CornerRadius::same(8), alpha(color, 0.15));
-                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, egui::FontId::new(10.0, fonts::semibold()), color);
-                                if source == "learned" {
-                                    response.on_hover_text("Picked up from a word you fixed after dictating");
-                                }
                             });
                         });
-                    });
-                }
-                if let Some(term) = remove {
-                    app.data.remove_term(&term);
-                }
-                if let Some((term, team)) = to_team {
-                    super::account::add_term(app, term, team);
-                }
+                    }
+                    if let Some(term) = remove {
+                        app.data.remove_term(&term);
+                    }
+                    if let Some((term, team)) = to_team {
+                        super::account::add_term(app, term, team);
+                    }
+                });
             });
-        });
 
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} terms", terms.len())).font(fonts::support()).color(pal.text_soft));
@@ -844,7 +945,8 @@ fn word_packs(app: &mut App, ui: &mut egui::Ui, rows: &[data::PackRow]) {
                 for (i, cell) in row.cells.iter().enumerate() {
                     column(ui, &mut |ui| match *cell {
                         Cell::NotApplicable => {
-                            ui.label(RichText::new("–").font(fonts::body()).color(pal.text_faint)).on_hover_text(format!("The {} list isn't for {}.", row.title, PLATFORM_NAMES[i]));
+                            ui.label(RichText::new("–").font(fonts::body()).color(pal.text_faint))
+                                .on_hover_text(format!("The {} list isn't for {}.", row.title, PLATFORM_NAMES[i]));
                         }
                         Cell::Default(on) | Cell::Chosen(on) => {
                             let mut on = on;
@@ -1052,11 +1154,20 @@ fn snippet_editor(app: &mut App, ui: &mut egui::Ui, draft: &mut SnippetDraft) ->
                     .corner_radius(CornerRadius::same(radius::SMALL))
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
-                        ui.add(egui::TextEdit::multiline(&mut draft.text).frame(egui::Frame::NONE).desired_rows(5).desired_width(f32::INFINITY));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut draft.text)
+                                .frame(egui::Frame::NONE)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY),
+                        );
                     });
             });
             // A team snippet's trigger is checked by the server.
-            let live_problem = if draft.trigger.trim().is_empty() || draft.team.is_some() { None } else { app.data.snippet_problem(&draft.trigger, draft.id.as_deref()) };
+            let live_problem = if draft.trigger.trim().is_empty() || draft.team.is_some() {
+                None
+            } else {
+                app.data.snippet_problem(&draft.trigger, draft.id.as_deref())
+            };
             if let Some(problem) = draft.problem.clone().or(live_problem) {
                 rows.row(|ui| kit::colored_note(ui, &problem, p().warning));
             }
@@ -1097,7 +1208,14 @@ pub fn style(app: &mut App, ui: &mut egui::Ui) {
                 rows.row(|ui| {
                     ui.horizontal(|ui| {
                         kit::glyph(ui, icon::INFO, 13.0, p().text_soft);
-                        ui.label(RichText::new(format!("Style needs a cleanup model. Yours is set to {}.", crate::config::mode_label(&app.settings.mode))).font(fonts::body()).color(p().text_soft));
+                        ui.label(
+                            RichText::new(format!(
+                                "Style needs a cleanup model. Yours is set to {}.",
+                                crate::config::mode_label(&app.settings.mode)
+                            ))
+                            .font(fonts::body())
+                            .color(p().text_soft),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if kit::button(ui, "Cleanup…").clicked() {
                                 app.go(Tab::Cleanup);

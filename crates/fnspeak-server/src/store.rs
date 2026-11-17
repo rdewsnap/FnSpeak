@@ -221,9 +221,7 @@ async fn sharing(db: &Db, user_id: &str, team_id: &Option<String>, visibility: &
     };
     match team_id {
         Some(team) => {
-            let member = db
-                .query_opt("SELECT 1 FROM memberships WHERE team_id = $1 AND user_id = $2", args![team, user_id])
-                .await?;
+            let member = db.query_opt("SELECT 1 FROM memberships WHERE team_id = $1 AND user_id = $2", args![team, user_id]).await?;
             if member.is_none() {
                 return Err(ApiError::forbidden("you can only share with teams you belong to"));
             }
@@ -369,9 +367,7 @@ pub async fn upsert_meeting(db: &Db, user_id: &str, mut m: MeetingIn) -> ApiResu
 }
 
 pub async fn get_note(db: &Db, user_id: &str, id: &str) -> ApiResult<Option<Note>> {
-    let row = db
-        .query_opt(&format!("SELECT {NOTE_COLS} FROM notes x WHERE x.id = $2 AND {VISIBLE}"), args![user_id, id])
-        .await?;
+    let row = db.query_opt(&format!("SELECT {NOTE_COLS} FROM notes x WHERE x.id = $2 AND {VISIBLE}"), args![user_id, id]).await?;
     Ok(row.as_ref().map(Note::from_row))
 }
 
@@ -388,16 +384,8 @@ pub async fn list_notes(db: &Db, user_id: &str, limit: i64, offset: i64) -> ApiR
     Ok(rows.iter().map(Note::from_row).collect())
 }
 
-pub async fn get_meeting(
-    db: &Db,
-    user_id: &str,
-    id: &str,
-    with_transcript: bool,
-    with_segments: bool,
-) -> ApiResult<Option<Meeting>> {
-    let row = db
-        .query_opt(&format!("SELECT {MEETING_COLS} FROM meetings x WHERE x.id = $2 AND {VISIBLE}"), args![user_id, id])
-        .await?;
+pub async fn get_meeting(db: &Db, user_id: &str, id: &str, with_transcript: bool, with_segments: bool) -> ApiResult<Option<Meeting>> {
+    let row = db.query_opt(&format!("SELECT {MEETING_COLS} FROM meetings x WHERE x.id = $2 AND {VISIBLE}"), args![user_id, id]).await?;
     let Some(row) = row else { return Ok(None) };
     let mut meeting = Meeting::from_row(&row, with_transcript);
     if with_segments {
@@ -422,15 +410,9 @@ pub async fn list_meetings(db: &Db, user_id: &str, since: Option<i64>, limit: i6
 
 pub async fn segments(db: &Db, meeting_id: &str) -> ApiResult<Vec<Segment>> {
     let rows = db
-        .query(
-            "SELECT started_ms, ended_ms, speaker, text FROM segments WHERE meeting_id = $1 ORDER BY position",
-            args![meeting_id],
-        )
+        .query("SELECT started_ms, ended_ms, speaker, text FROM segments WHERE meeting_id = $1 ORDER BY position", args![meeting_id])
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| Segment { started_ms: r.int(0), ended_ms: r.int(1), speaker: r.text(2), text: r.text(3) })
-        .collect())
+    Ok(rows.iter().map(|r| Segment { started_ms: r.int(0), ended_ms: r.int(1), speaker: r.text(2), text: r.text(3) }).collect())
 }
 
 pub struct Changes {

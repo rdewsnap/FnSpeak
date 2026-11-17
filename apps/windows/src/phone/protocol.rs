@@ -51,7 +51,11 @@ pub enum Header {
 pub enum Request {
     Ping,
     /// 16 kHz mono samples, ready for the engine.
-    Dictate { audio: Vec<f32>, text_before: String, app_name: String },
+    Dictate {
+        audio: Vec<f32>,
+        text_before: String,
+        app_name: String,
+    },
 }
 
 /// `{"ok":false,"error":â€¦}`.
@@ -99,7 +103,12 @@ pub fn parse(header: &Map<String, Value>) -> Result<Header, &'static str> {
             let text = header.get("text_before").and_then(Value::as_str).unwrap_or_default();
             let skip = text.chars().count().saturating_sub(MAX_TEXT_BEFORE);
             let text_before: String = text.chars().skip(skip).collect();
-            let app_name = header.get("app_name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| s.chars().take(100).collect()).unwrap_or_else(|| "iPhone".to_string());
+            let app_name = header
+                .get("app_name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(100).collect())
+                .unwrap_or_else(|| "iPhone".to_string());
             Ok(Header::Dictate { bytes: bytes as usize, rate, text_before, app_name })
         }
         _ => Err(VERSION),
@@ -159,7 +168,8 @@ pub fn samples(data: &[u8], rate: u32) -> Option<Vec<f32>> {
 
 /// The answer as it goes on the wire: a 4-byte big-endian length and the JSON.
 pub fn frame(reply: &Value) -> Vec<u8> {
-    let body = serde_json::to_vec(reply).unwrap_or_else(|_| br#"{"ok":false,"error":"Something went wrong on your PC. Try again."}"#.to_vec());
+    let body =
+        serde_json::to_vec(reply).unwrap_or_else(|_| br#"{"ok":false,"error":"Something went wrong on your PC. Try again."}"#.to_vec());
     let mut out = (body.len() as u32).to_be_bytes().to_vec();
     out.extend_from_slice(&body);
     out
@@ -242,10 +252,15 @@ mod tests {
     #[test]
     fn reads_headers_like_the_mac() {
         assert_eq!(parse(&header(json!({"v":1,"type":"ping"}))), Ok(Header::Ping));
-        let dictate = parse(&header(json!({"v":1,"type":"dictate","audio_bytes":32000,"sample_rate":48000,"encoding":"pcm_s16le","text_before":"Dear Sam,","app_name":"Mail"})));
+        let dictate = parse(&header(
+            json!({"v":1,"type":"dictate","audio_bytes":32000,"sample_rate":48000,"encoding":"pcm_s16le","text_before":"Dear Sam,","app_name":"Mail"}),
+        ));
         assert_eq!(dictate, Ok(Header::Dictate { bytes: 32000, rate: 48000, text_before: "Dear Sam,".into(), app_name: "Mail".into() }));
         // Everything but the length has a default.
-        assert_eq!(parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2}))), Ok(Header::Dictate { bytes: 2, rate: 16000, text_before: String::new(), app_name: "iPhone".into() }));
+        assert_eq!(
+            parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2}))),
+            Ok(Header::Dictate { bytes: 2, rate: 16000, text_before: String::new(), app_name: "iPhone".into() })
+        );
         // A whole number written as 1.0 is still 1, as with NSNumber.
         assert_eq!(parse(&header(json!({"v":1.0,"type":"ping"}))), Ok(Header::Ping));
     }
@@ -268,11 +283,17 @@ mod tests {
     fn trims_text_and_app_name() {
         let long = "x".repeat(MAX_TEXT_BEFORE) + "tail";
         let name = "n".repeat(150);
-        let Ok(Header::Dictate { text_before, app_name, .. }) = parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2,"text_before":long,"app_name":name}))) else { panic!() };
+        let Ok(Header::Dictate { text_before, app_name, .. }) =
+            parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2,"text_before":long,"app_name":name})))
+        else {
+            panic!()
+        };
         assert_eq!(text_before.chars().count(), MAX_TEXT_BEFORE);
         assert!(text_before.ends_with("tail"));
         assert_eq!(app_name.chars().count(), 100);
-        let Ok(Header::Dictate { app_name, .. }) = parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2,"app_name":""}))) else { panic!() };
+        let Ok(Header::Dictate { app_name, .. }) = parse(&header(json!({"v":1,"type":"dictate","audio_bytes":2,"app_name":""}))) else {
+            panic!()
+        };
         assert_eq!(app_name, "iPhone");
     }
 
@@ -282,7 +303,10 @@ mod tests {
         let mut wire = Vec::new();
         write_request(&mut wire, &json!({"v":1,"type":"dictate","audio_bytes":pcm.len(),"text_before":"hi"}), &pcm).unwrap();
         let request = read_request(&mut wire.as_slice()).unwrap().unwrap();
-        assert_eq!(request, Request::Dictate { audio: vec![0.0, 0.5, -1.0, 32767.0 / 32768.0], text_before: "hi".into(), app_name: "iPhone".into() });
+        assert_eq!(
+            request,
+            Request::Dictate { audio: vec![0.0, 0.5, -1.0, 32767.0 / 32768.0], text_before: "hi".into(), app_name: "iPhone".into() }
+        );
 
         let mut ping = Vec::new();
         write_request(&mut ping, &json!({"v":1,"type":"ping"}), &[]).unwrap();
@@ -303,7 +327,9 @@ mod tests {
 
     #[test]
     fn converts_other_rates_to_16k() {
-        let tone: Vec<u8> = (0..48_000).flat_map(|i| (((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 8000.0) as i16).to_le_bytes()).collect();
+        let tone: Vec<u8> = (0..48_000)
+            .flat_map(|i| (((i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 8000.0) as i16).to_le_bytes())
+            .collect();
         let out = samples(&tone, 48_000).unwrap();
         assert_eq!(out.len(), 16_000);
         let rms = (out[1000..15000].iter().map(|s| s * s).sum::<f32>() / 14000.0).sqrt();

@@ -93,28 +93,118 @@ pub trait Llm: Send {
 /// Words a cleanup model may introduce even though the speaker didn't say
 /// them: articles, connectives and the like that fixing grammar needs.
 const GLUE_WORDS: &[&str] = &[
-    "a", "an", "the", "and", "or", "but", "to", "of", "in", "on", "for", "with", "is", "are", "was", "were",
-    "be", "it", "that", "this", "i", "we", "you", "he", "she", "they", "s", "t", "m", "re", "ve", "ll", "d",
-    "not", "do", "does", "am", "will", "would", "can", "as", "at", "by", "so", "if", "then", "also",
+    "a", "an", "the", "and", "or", "but", "to", "of", "in", "on", "for", "with", "is", "are", "was", "were", "be", "it", "that", "this",
+    "i", "we", "you", "he", "she", "they", "s", "t", "m", "re", "ve", "ll", "d", "not", "do", "does", "am", "will", "would", "can", "as",
+    "at", "by", "so", "if", "then", "also",
 ];
 
 /// Words a cleanup model may drop without being asked: fillers, the words
 /// that open a spoken sentence, and words that become a symbol or an
 /// abbreviation once written down.
 const DROPPABLE_WORDS: &[&str] = &[
-    "um", "uh", "er", "erm", "hmm", "mm", "ah", "oh", "like", "you", "know", "mean", "sort", "kind", "kinda", "sorta",
-    "basically", "literally", "something", "whatever", "anyway", "anyways", "so", "well", "okay", "ok", "yeah", "yep",
-    "yes", "alright", "right", "now", "look", "hey", "just", "percent", "dollar", "dollars", "degree", "degrees",
-    "plus", "minus", "point", "clock", "mister", "missus", "doctor", "versus", "et", "cetera", "etcetera",
+    "um",
+    "uh",
+    "er",
+    "erm",
+    "hmm",
+    "mm",
+    "ah",
+    "oh",
+    "like",
+    "you",
+    "know",
+    "mean",
+    "sort",
+    "kind",
+    "kinda",
+    "sorta",
+    "basically",
+    "literally",
+    "something",
+    "whatever",
+    "anyway",
+    "anyways",
+    "so",
+    "well",
+    "okay",
+    "ok",
+    "yeah",
+    "yep",
+    "yes",
+    "alright",
+    "right",
+    "now",
+    "look",
+    "hey",
+    "just",
+    "percent",
+    "dollar",
+    "dollars",
+    "degree",
+    "degrees",
+    "plus",
+    "minus",
+    "point",
+    "clock",
+    "mister",
+    "missus",
+    "doctor",
+    "versus",
+    "et",
+    "cetera",
+    "etcetera",
 ];
 
 /// Spoken numbers, which come back as digits.
 const NUMBER_WORDS: &[&str] = &[
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
-    "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty",
-    "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "million", "billion", "first", "second",
-    "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth", "twentieth",
-    "thirtieth", "half", "quarter",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+    "sixth",
+    "seventh",
+    "eighth",
+    "ninth",
+    "tenth",
+    "eleventh",
+    "twelfth",
+    "twentieth",
+    "thirtieth",
+    "half",
+    "quarter",
 ];
 
 /// Words the speaker said that are missing from the output, leaving out the
@@ -194,7 +284,9 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
         let marked_words = words(token);
         let cues = MARKS.iter().filter(|(m, _)| m == mark).flat_map(|(_, cues)| cues.iter());
         let spoken = marked_words.first().zip(marked_words.last()).is_some_and(|(first, last)| {
-            cues.clone().any(|cue| input_words.windows(2).any(|pair| (pair[0] == *cue && pair[1] == *first) || (pair[0] == *last && pair[1] == *cue)))
+            cues.clone().any(|cue| {
+                input_words.windows(2).any(|pair| (pair[0] == *cue && pair[1] == *first) || (pair[0] == *last && pair[1] == *cue))
+            })
         });
         if !kept && !spoken {
             return Err(CleanupError::Rejected(format!("added a symbol that wasn't said: {token}")));
@@ -252,9 +344,7 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
 /// and the ones in `sound_alikes` (lowercase, either order) count; anything
 /// looser would let a model change words.
 pub fn guardrail_with(input: &str, output: &str, vocabulary: &[String], sound_alikes: &[(String, String)]) -> Result<(), CleanupError> {
-    let alike = |a: &str, b: &str| {
-        alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
-    };
+    let alike = |a: &str, b: &str| alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a));
     let output = output.trim();
     let input_words = words(input);
     let output_words = words(output);
@@ -347,10 +437,7 @@ pub fn trim_expanded_terms(input: &str, output: &str, vocabulary: &[String]) -> 
 }
 
 fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .collect()
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect()
 }
 
 /// Strip wrappers small models like to add despite instructions, and the

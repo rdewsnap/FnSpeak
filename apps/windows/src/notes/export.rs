@@ -75,7 +75,13 @@ pub fn remove(id: i64, folder: &Path) {
 fn files_for(id: i64, folder: &Path) -> Vec<PathBuf> {
     let suffix = format!("-{id}.md");
     std::fs::read_dir(folder)
-        .map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix))).collect())
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -133,7 +139,16 @@ mod tests {
     use super::*;
 
     fn sample<'a>(tags: &'a [String]) -> Export<'a> {
-        Export { id: 42, title: "Plan: \"Q3\" / next", body: "\n- [ ] ship it\n", created_at: 1_700_000_000, updated_at: 1_700_000_600, tags, source: "quick", pinned: true }
+        Export {
+            id: 42,
+            title: "Plan: \"Q3\" / next",
+            body: "\n- [ ] ship it\n",
+            created_at: 1_700_000_000,
+            updated_at: 1_700_000_600,
+            tags,
+            source: "quick",
+            pinned: true,
+        }
     }
 
     #[test]

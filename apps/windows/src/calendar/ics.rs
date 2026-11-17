@@ -353,7 +353,10 @@ pub fn parse(text: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Feed {
                         tz_id.clear();
                         tz = VTimezone::default();
                     }
-                    "STANDARD" | "DAYLIGHT" if stack.last().is_some_and(|s| s == "VTIMEZONE") => observance = Some(Observance { start: NaiveDateTime::default(), offset_from: 0, offset_to: 0, rule: None, dates: vec![] }),
+                    "STANDARD" | "DAYLIGHT" if stack.last().is_some_and(|s| s == "VTIMEZONE") => {
+                        observance =
+                            Some(Observance { start: NaiveDateTime::default(), offset_from: 0, offset_to: 0, rule: None, dates: vec![] })
+                    }
                     _ => {}
                 }
                 stack.push(what);
@@ -400,7 +403,9 @@ pub fn parse(text: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Feed {
                 "SUMMARY" => event.summary = unescape(&line.value).trim().to_string(),
                 "DESCRIPTION" => event.description = unescape(&line.value),
                 "LOCATION" => event.location = unescape(&line.value),
-                "URL" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" | "X-MICROSOFT-ONLINEMEETINGCONFLINK" => event.links.push(unescape(&line.value).trim().to_string()),
+                "URL" | "X-GOOGLE-CONFERENCE" | "X-MICROSOFT-SKYPETEAMSMEETINGURL" | "X-MICROSOFT-ONLINEMEETINGCONFLINK" => {
+                    event.links.push(unescape(&line.value).trim().to_string())
+                }
                 "DTSTART" => event.start = When::from_line(&line).into_iter().next(),
                 "DTEND" => event.end = When::from_line(&line).into_iter().next(),
                 "DURATION" => event.duration = parse_duration(&line.value),
@@ -472,7 +477,9 @@ fn occurrences(events: &[VEvent], zones: &Zones, from: DateTime<Utc>, to: DateTi
                 continue;
             }
             // A moved or changed occurrence replaces this one.
-            let replaced = mine.and_then(|list| list.iter().position(|(at, day, _)| *at == utc_start || (*day && at.date_naive() == utc_start.date_naive())));
+            let replaced = mine.and_then(|list| {
+                list.iter().position(|(at, day, _)| *at == utc_start || (*day && at.date_naive() == utc_start.date_naive()))
+            });
             if let (Some(i), Some(list)) = (replaced, mine) {
                 used[i] = true;
                 out.extend(single(list[i].2, zones, e, from, to));

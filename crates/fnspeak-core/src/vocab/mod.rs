@@ -210,15 +210,7 @@ impl VocabIndex {
                     continue;
                 }
                 let codes = self.dm.double_metaphone(&for_sound(&norm));
-                stmt.execute(params![
-                    term,
-                    norm,
-                    codes.primary(),
-                    codes.alternate(),
-                    source.as_str(),
-                    source.default_weight(),
-                    now
-                ])?;
+                stmt.execute(params![term, norm, codes.primary(), codes.alternate(), source.as_str(), source.default_weight(), now])?;
                 added += 1;
             }
         }
@@ -263,9 +255,8 @@ impl VocabIndex {
                     continue;
                 }
                 let codes = self.dm.double_metaphone(&for_sound(&norm));
-                let rows = lookup.query_map(params![codes.primary(), codes.alternate()], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })?;
+                let rows = lookup
+                    .query_map(params![codes.primary(), codes.alternate()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
                 for row in rows {
                     let (term, term_norm) = row?;
                     // A term that only sounds like everyday words doesn't get to
@@ -278,13 +269,7 @@ impl VocabIndex {
                         continue;
                     }
                     if let Some(score) = score_match(heard, &norm, n, &term, &term_norm) {
-                        candidates.push(Suggestion {
-                            start,
-                            end,
-                            heard: heard.to_string(),
-                            term,
-                            score,
-                        });
+                        candidates.push(Suggestion { start, end, heard: heard.to_string(), term, score });
                     }
                 }
             }
@@ -356,10 +341,7 @@ impl VocabIndex {
         let now = now();
         for (id, term) in terms {
             if contains_word(&lower, &term.to_lowercase()) {
-                self.conn.execute(
-                    "UPDATE terms SET hits = hits + 1, last_used = ?2 WHERE id = ?1",
-                    params![id, now],
-                )?;
+                self.conn.execute("UPDATE terms SET hits = hits + 1, last_used = ?2 WHERE id = ?1", params![id, now])?;
             }
         }
         Ok(())
@@ -416,21 +398,16 @@ impl VocabIndex {
              ON CONFLICT (heard, corrected) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
             params![heard, corrected, now()],
         )?;
-        let count: i64 = self.conn.query_row(
-            "SELECT count FROM corrections WHERE heard = ?1 AND corrected = ?2",
-            params![heard, corrected],
-            |r| r.get(0),
-        )?;
+        let count: i64 =
+            self.conn
+                .query_row("SELECT count FROM corrections WHERE heard = ?1 AND corrected = ?2", params![heard, corrected], |r| r.get(0))?;
         if !is_trusted(count, corrected) {
             return Ok(Some(false));
         }
         // A term the user already has from another source doesn't need a
         // learned copy.
-        let known: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)",
-            [normalize(corrected)],
-            |r| r.get(0),
-        )?;
+        let known: bool =
+            self.conn.query_row("SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)", [normalize(corrected)], |r| r.get(0))?;
         if !known {
             self.add_terms(Source::Learned, [corrected])?;
         }
@@ -498,10 +475,8 @@ impl VocabIndex {
                  ON CONFLICT (heard, corrected) DO UPDATE SET count = count + excluded.count, last_seen = excluded.last_seen",
                 params![earlier, corrected, count, now()],
             )?;
-            self.conn.execute(
-                "DELETE FROM terms WHERE normalized = ?1 AND source = ?2",
-                params![normalize(&old), Source::Learned.as_str()],
-            )?;
+            self.conn
+                .execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(&old), Source::Learned.as_str()])?;
         }
         Ok(())
     }
@@ -510,8 +485,7 @@ impl VocabIndex {
     /// Phrases made only of dictionary words are left to the phonetic matcher,
     /// which knows when not to touch them; a blanket "can" → "Kahn" would not.
     pub fn corrections(&self) -> Result<Vec<LearnedCorrection>> {
-        let mut stmt =
-            self.conn.prepare_cached("SELECT heard, corrected, count FROM corrections ORDER BY count DESC, last_seen DESC")?;
+        let mut stmt = self.conn.prepare_cached("SELECT heard, corrected, count FROM corrections ORDER BY count DESC, last_seen DESC")?;
         let rows: Vec<(String, String, i64)> =
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
         let mut out: Vec<LearnedCorrection> = Vec::new();
@@ -526,10 +500,9 @@ impl VocabIndex {
     /// Undo a learned correction, and the learned term if nothing else
     /// supports it.
     pub fn forget_correction(&mut self, heard: &str, corrected: &str) -> Result<bool> {
-        let n = self.conn.execute(
-            "DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2",
-            params![learn::heard_key(heard), corrected],
-        )?;
+        let n = self
+            .conn
+            .execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![learn::heard_key(heard), corrected])?;
         let still_used: bool =
             self.conn.query_row("SELECT EXISTS (SELECT 1 FROM corrections WHERE corrected = ?1)", [corrected], |r| r.get(0))?;
         if !still_used {
@@ -542,17 +515,10 @@ impl VocabIndex {
     }
 
     pub fn terms(&self, source: Option<Source>) -> Result<Vec<Term>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT term, source, weight, hits FROM terms WHERE ?1 IS NULL OR source = ?1 ORDER BY term",
-        )?;
+        let mut stmt = self.conn.prepare("SELECT term, source, weight, hits FROM terms WHERE ?1 IS NULL OR source = ?1 ORDER BY term")?;
         let rows = stmt.query_map([source.map(Source::as_str)], |r| {
             let src: String = r.get(1)?;
-            Ok(Term {
-                text: r.get(0)?,
-                source: parse_source(&src),
-                weight: r.get(2)?,
-                hits: r.get(3)?,
-            })
+            Ok(Term { text: r.get(0)?, source: parse_source(&src), weight: r.get(2)?, hits: r.get(3)? })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -722,8 +688,7 @@ mod tests {
 
     fn index() -> VocabIndex {
         let mut v = VocabIndex::in_memory().unwrap();
-        v.add_terms(Source::Project, ["Corvane", "Tessaly", "Marrow", "home", "Brindle Ashdown"])
-            .unwrap();
+        v.add_terms(Source::Project, ["Corvane", "Tessaly", "Marrow", "home", "Brindle Ashdown"]).unwrap();
         v.add_terms(Source::Contact, ["Priya Raman", "Siobhan"]).unwrap();
         v
     }

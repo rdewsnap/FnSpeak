@@ -74,10 +74,7 @@ pub struct SttConfig {
 // Hand-written so the API key never lands in logs.
 impl std::fmt::Debug for SttConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SttConfig")
-            .field("base_url", &self.base_url)
-            .field("model", &self.model)
-            .finish_non_exhaustive()
+        f.debug_struct("SttConfig").field("base_url", &self.base_url).field("model", &self.model).finish_non_exhaustive()
     }
 }
 
@@ -119,11 +116,7 @@ impl Config {
         let smtp = match var("FNSPEAK_SMTP_HOST") {
             Some(host) => Some(SmtpConfig {
                 host,
-                port: var("FNSPEAK_SMTP_PORT")
-                    .map(|p| p.parse())
-                    .transpose()
-                    .context("FNSPEAK_SMTP_PORT")?
-                    .unwrap_or(587),
+                port: var("FNSPEAK_SMTP_PORT").map(|p| p.parse()).transpose().context("FNSPEAK_SMTP_PORT")?.unwrap_or(587),
                 username: var("FNSPEAK_SMTP_USERNAME"),
                 password: var("FNSPEAK_SMTP_PASSWORD"),
                 from: var("FNSPEAK_SMTP_FROM").context("FNSPEAK_SMTP_FROM is required with FNSPEAK_SMTP_HOST")?,

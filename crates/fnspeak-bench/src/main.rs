@@ -152,7 +152,8 @@ fn main() -> Result<()> {
     let mut details: Vec<serde_json::Value> = Vec::new();
 
     // Other tools' output, scored as-is.
-    let external: Vec<String> = clips.iter().flat_map(|c| c.external.keys().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let external: Vec<String> =
+        clips.iter().flat_map(|c| c.external.keys().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     for name in &external {
         let mut score = Score::default();
         for clip in clips.iter() {
@@ -172,10 +173,8 @@ fn main() -> Result<()> {
 
     let cleaners = cleaner_specs(&args);
     for (source_name, mut engine) in sources {
-        let usable: Vec<&Clip> = clips
-            .iter()
-            .filter(|c| if engine.is_some() { c.audio.is_some() } else { c.transcript.is_some() })
-            .collect();
+        let usable: Vec<&Clip> =
+            clips.iter().filter(|c| if engine.is_some() { c.audio.is_some() } else { c.transcript.is_some() }).collect();
         if usable.is_empty() {
             continue;
         }

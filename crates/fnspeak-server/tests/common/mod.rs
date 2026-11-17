@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
@@ -86,12 +85,10 @@ impl TestApp {
 
     /// Sign in through the magic-link flow and return an API token.
     pub async fn sign_in(&self, email: &str) -> String {
-        let (status, _) =
-            self.call("POST", "/v1/auth/magic-link", None, Some(serde_json::json!({ "email": email }))).await;
+        let (status, _) = self.call("POST", "/v1/auth/magic-link", None, Some(serde_json::json!({ "email": email }))).await;
         assert_eq!(status, StatusCode::ACCEPTED);
         let link_token = self.last_token_for(&email.to_lowercase(), "token=");
-        let (status, body) =
-            self.call("POST", "/v1/auth/verify", None, Some(serde_json::json!({ "token": link_token }))).await;
+        let (status, body) = self.call("POST", "/v1/auth/verify", None, Some(serde_json::json!({ "token": link_token }))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["token"].as_str().unwrap().to_string()
     }

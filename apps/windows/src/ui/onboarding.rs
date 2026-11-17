@@ -70,7 +70,8 @@ fn needed(choice: &str, records_meetings: bool) -> Vec<Item> {
         // The cleanup download is a general model and writes summaries
         // itself. Only a PC that already has a cleanup-only model needs a
         // second one for them.
-        let lacks_summary_model = crate::paths::cleanup_model("").is_some_and(|m| crate::paths::is_fine_tune(&m) && crate::paths::summary_model(Some(&m)).is_none());
+        let lacks_summary_model = crate::paths::cleanup_model("")
+            .is_some_and(|m| crate::paths::is_fine_tune(&m) && crate::paths::summary_model(Some(&m)).is_none());
         if choice == "local" && lacks_summary_model {
             items.push(Item::General);
         }
@@ -252,7 +253,10 @@ fn move_by(flow: &mut Onboarding, delta: i32) {
     let index = STEPS.iter().position(|s| *s == flow.step).unwrap_or(0) as i32;
     let Some(mut next) = STEPS.get((index + delta).max(0) as usize).copied() else { return };
     // Nothing to download: skip that step in either direction.
-    if next == Step::Models && flow.shown_models.is_empty() && needed(flow.choice.as_deref().unwrap_or(""), flow.records_meetings).is_empty() {
+    if next == Step::Models
+        && flow.shown_models.is_empty()
+        && needed(flow.choice.as_deref().unwrap_or(""), flow.records_meetings).is_empty()
+    {
         let Some(beyond) = STEPS.get((index + delta * 2).max(0) as usize).copied() else { return };
         next = beyond;
     }

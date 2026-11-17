@@ -294,7 +294,8 @@ mod tests {
         assert_eq!(v.token_id, "tid");
         let d: TeamDetail = serde_json::from_str(r#"{"id":"t","name":"Acme","personal":false,"created_at":1,"role":"owner","members":[{"user_id":"u1","email":"a@x.test","role":"owner","joined_at":1}]}"#).unwrap();
         assert_eq!(d.members[0].user_id, "u1");
-        let i: InviteList = serde_json::from_str(r#"{"invites":[{"id":"i","email":"b@x.test","role":"member","created_at":1,"expires_at":2}]}"#).unwrap();
+        let i: InviteList =
+            serde_json::from_str(r#"{"invites":[{"id":"i","email":"b@x.test","role":"member","created_at":1,"expires_at":2}]}"#).unwrap();
         assert_eq!(i.invites[0].expires_at, 2);
         let a: AcceptedInvite = serde_json::from_str(r#"{"team":{"id":"t","name":"Acme"},"role":"member","joined":true}"#).unwrap();
         assert!(a.joined);
@@ -304,7 +305,8 @@ mod tests {
 
     #[test]
     fn reads_glossary_and_snippets() {
-        let g: GlossaryList = serde_json::from_str(r#"{"terms":[{"id":"g","team_id":"t","term":"pgvector","added_by":null,"created_at":1}]}"#).unwrap();
+        let g: GlossaryList =
+            serde_json::from_str(r#"{"terms":[{"id":"g","team_id":"t","term":"pgvector","added_by":null,"created_at":1}]}"#).unwrap();
         assert_eq!(g.terms[0].added_by, None);
         let s: TeamSnippetList = serde_json::from_str(r#"{"snippets":[{"id":"s","team_id":"t","team_name":"Acme","trigger":"sig","text":"Best","added_by":"a@x.test","can_edit":true,"created_at":1,"updated_at":2}]}"#).unwrap();
         assert!(s.snippets[0].can_edit);
@@ -317,7 +319,10 @@ mod tests {
         assert_eq!(c.notes[0].tags_json, "[\"a\"]");
         assert_eq!(c.meetings[0].segments, None);
         assert_eq!(c.meetings[0].raw_transcript_md, None);
-        let r: PushResponse = serde_json::from_str(r#"{"results":[{"kind":"note","id":"n","status":"applied"},{"kind":"note","id":"x","status":"rejected","error":"bad"}]}"#).unwrap();
+        let r: PushResponse = serde_json::from_str(
+            r#"{"results":[{"kind":"note","id":"n","status":"applied"},{"kind":"note","id":"x","status":"rejected","error":"bad"}]}"#,
+        )
+        .unwrap();
         assert_eq!(r.results[1].error.as_deref(), Some("bad"));
     }
 
@@ -340,7 +345,10 @@ mod tests {
             segments: None,
         };
         let text = serde_json::to_string(&m).unwrap();
-        assert!(text.contains(r#""participants_json":["Ana"]"#) && text.contains(r#""action_items_json":[{"owner":null,"task":"Ship","due":null,"done":false}]"#));
+        assert!(
+            text.contains(r#""participants_json":["Ana"]"#)
+                && text.contains(r#""action_items_json":[{"owner":null,"task":"Ship","due":null,"done":false}]"#)
+        );
         assert!(!text.contains("segments"));
     }
 }

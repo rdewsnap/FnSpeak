@@ -178,7 +178,13 @@ pub fn current(sources: &[Source], now: DateTime<Utc>) -> Option<Current> {
         .flat_map(|s| s.events.iter().map(move |e| (e, s)))
         .filter(|(e, _)| !e.all_day && e.start <= soon && e.end > now && !e.free && !e.cancelled)
         .max_by_key(|(e, _)| e.start)
-        .map(|(e, s)| Current { id: e.uid.clone(), title: title(e), attendees: attendees(e, &s.owners), start: e.start.timestamp(), end: e.end.timestamp() })
+        .map(|(e, s)| Current {
+            id: e.uid.clone(),
+            title: title(e),
+            attendees: attendees(e, &s.owners),
+            start: e.start.timestamp(),
+            end: e.end.timestamp(),
+        })
 }
 
 /// Timed events on now or starting within `hours`, soonest first, leaving
@@ -189,7 +195,14 @@ pub fn upcoming(sources: &[Source], now: DateTime<Utc>, hours: f64, limit: usize
     let mut found: Vec<(&Event, &Source)> = sources
         .iter()
         .flat_map(|s| s.events.iter().map(move |e| (e, s)))
-        .filter(|(e, s)| !e.all_day && e.end > now && e.start < until && !e.cancelled && !e.free && !e.attendees.iter().any(|a| a.declined && is_me(&a.email, &s.owners)))
+        .filter(|(e, s)| {
+            !e.all_day
+                && e.end > now
+                && e.start < until
+                && !e.cancelled
+                && !e.free
+                && !e.attendees.iter().any(|a| a.declined && is_me(&a.email, &s.owners))
+        })
         .collect();
     found.sort_by_key(|(e, _)| e.start);
     found.dedup_by(|a, b| a.0.uid == b.0.uid && a.0.start == b.0.start);

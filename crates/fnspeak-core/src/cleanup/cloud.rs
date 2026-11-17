@@ -75,13 +75,8 @@ impl AnthropicCleaner {
             Some("max_tokens") => return Err(CleanupError::Rejected("output cut off".into())),
             _ => {}
         }
-        let text: String = resp["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str())
-            .collect();
+        let text: String =
+            resp["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
         Ok(tidy_output(&text))
     }
 }

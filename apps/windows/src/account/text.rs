@@ -37,7 +37,8 @@ pub fn normalize(typed: &str) -> Option<String> {
 fn host_of(rest: &str) -> Option<String> {
     let authority = rest.split(['/', '?', '#']).next()?;
     let host_port = authority.rsplit('@').next()?;
-    let host = if host_port.starts_with('[') { host_port.split(']').next()?.trim_start_matches('[') } else { host_port.split(':').next()? };
+    let host =
+        if host_port.starts_with('[') { host_port.split(']').next()?.trim_start_matches('[') } else { host_port.split(':').next()? };
     Some(host.to_string())
 }
 
@@ -120,7 +121,10 @@ pub enum ServerError {
     /// The account's plan doesn't include this. The message says which does.
     PlanRequired(String),
     /// Anything else the server said no to, with its message.
-    Rejected { status: u16, message: String },
+    Rejected {
+        status: u16,
+        message: String,
+    },
 }
 
 impl std::fmt::Display for ServerError {
@@ -129,7 +133,9 @@ impl std::fmt::Display for ServerError {
             ServerError::SignedOut => "Signed out. Sign in again in Settings → Account.".to_string(),
             ServerError::RateLimited => "Too many requests. Try again in a few minutes.".to_string(),
             ServerError::Network(Network::Timeout) => "The server didn't answer in time.".to_string(),
-            ServerError::Network(Network::Unreachable(host)) => format!("Couldn't reach {}.", if host.is_empty() { "the server" } else { host }),
+            ServerError::Network(Network::Unreachable(host)) => {
+                format!("Couldn't reach {}.", if host.is_empty() { "the server" } else { host })
+            }
             ServerError::Network(Network::Secure) => "Couldn't make a secure connection to the server.".to_string(),
             ServerError::Network(Network::Other(e)) => format!("Network error: {e}"),
             ServerError::InvalidUrl => "That server address isn't a valid URL.".to_string(),
@@ -157,7 +163,9 @@ impl ServerError {
         match status {
             401 => ServerError::SignedOut,
             429 => ServerError::RateLimited,
-            402 if code.as_deref() == Some("plan_required") => ServerError::PlanRequired(message.unwrap_or_else(|| "Your plan doesn't include this.".into())),
+            402 if code.as_deref() == Some("plan_required") => {
+                ServerError::PlanRequired(message.unwrap_or_else(|| "Your plan doesn't include this.".into()))
+            }
             _ => ServerError::Rejected { status, message: message.unwrap_or_else(|| format!("The server answered with HTTP {status}.")) },
         }
     }
@@ -208,8 +216,15 @@ mod tests {
     fn words_errors_like_the_mac() {
         assert_eq!(ServerError::from_status(401, b""), ServerError::SignedOut);
         assert_eq!(ServerError::from_status(429, b"{}"), ServerError::RateLimited);
-        assert_eq!(ServerError::from_status(402, br#"{"error":{"code":"plan_required","message":"sync is on the Team plan"}}"#).to_string(), "Sync is on the Team plan");
-        assert_eq!(ServerError::from_status(400, br#"{"error":{"code":"bad_request","message":"this sign-in link is invalid, used or expired"}}"#).to_string(), "This sign-in link is invalid, used or expired");
+        assert_eq!(
+            ServerError::from_status(402, br#"{"error":{"code":"plan_required","message":"sync is on the Team plan"}}"#).to_string(),
+            "Sync is on the Team plan"
+        );
+        assert_eq!(
+            ServerError::from_status(400, br#"{"error":{"code":"bad_request","message":"this sign-in link is invalid, used or expired"}}"#)
+                .to_string(),
+            "This sign-in link is invalid, used or expired"
+        );
         assert_eq!(ServerError::from_status(500, b"oops").to_string(), "The server answered with HTTP 500.");
         assert_eq!(ServerError::Network(Network::Unreachable("localhost".into())).to_string(), "Couldn't reach localhost.");
     }

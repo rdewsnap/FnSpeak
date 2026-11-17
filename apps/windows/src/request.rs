@@ -20,12 +20,17 @@ pub const MAX_BYTES: usize = 64 * 1024;
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum Request {
     /// A `fnspeak://` link FnSpeak.exe was started with.
-    Link { url: String },
+    Link {
+        url: String,
+    },
     /// Open the notes bar, as the pill's note button does.
     NewNote,
     /// Have the cleanup model title note `id`, if it's still titled
     /// `current` by then (nobody renamed it meanwhile).
-    Retitle { id: i64, current: String },
+    Retitle {
+        id: i64,
+        current: String,
+    },
     /// Start a meeting, or show the one under way. With a title it starts
     /// without asking for one (the dock's Start recording sends what was typed).
     StartMeeting {
@@ -38,9 +43,14 @@ pub enum Request {
     /// Fold the dock back into the edge (its fold button, Done, or Open in FnSpeak).
     FoldDock,
     /// Write meeting `id`'s summary again (Re-summarize, Update summary).
-    Summarize { id: i64 },
+    Summarize {
+        id: i64,
+    },
     /// The window created (`created`) or changed note `id`: tell the webhook.
-    NoteSaved { id: i64, created: bool },
+    NoteSaved {
+        id: i64,
+        created: bool,
+    },
     /// Sync now (Sync now, or the account's teams changed).
     SyncNow,
     /// Share note or meeting `id` (`kind` is `note` or `meeting`) with a
@@ -101,10 +111,16 @@ mod tests {
     #[test]
     fn writes_meeting_requests_plainly() {
         assert_eq!(String::from_utf8(Request::StartMeeting { title: None }.encode()).unwrap(), r#"{"cmd":"startMeeting"}"#);
-        assert_eq!(String::from_utf8(Request::StartMeeting { title: Some("Standup".into()) }.encode()).unwrap(), r#"{"cmd":"startMeeting","title":"Standup"}"#);
+        assert_eq!(
+            String::from_utf8(Request::StartMeeting { title: Some("Standup".into()) }.encode()).unwrap(),
+            r#"{"cmd":"startMeeting","title":"Standup"}"#
+        );
         assert_eq!(String::from_utf8(Request::Summarize { id: 3 }.encode()).unwrap(), r#"{"cmd":"summarize","id":3}"#);
         assert_eq!(Request::decode(br#"{"cmd":"stopMeeting"}"#), Some(Request::StopMeeting));
-        assert_eq!(String::from_utf8(Request::NoteSaved { id: 5, created: false }.encode()).unwrap(), r#"{"cmd":"noteSaved","id":5,"created":false}"#);
+        assert_eq!(
+            String::from_utf8(Request::NoteSaved { id: 5, created: false }.encode()).unwrap(),
+            r#"{"cmd":"noteSaved","id":5,"created":false}"#
+        );
     }
 
     #[test]

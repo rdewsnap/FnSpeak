@@ -67,7 +67,12 @@ pub fn start(on_audio: impl FnMut(&[f32]) + Send + 'static, on_stopped: impl FnO
     }
 }
 
-fn run(mut on_audio: impl FnMut(&[f32]), on_stopped: impl FnOnce(String), stop: Arc<AtomicBool>, ready: std::sync::mpsc::Sender<Result<bool, String>>) {
+fn run(
+    mut on_audio: impl FnMut(&[f32]),
+    on_stopped: impl FnOnce(String),
+    stop: Arc<AtomicBool>,
+    ready: std::sync::mpsc::Sender<Result<bool, String>>,
+) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -127,7 +132,15 @@ impl ProcessLoopback {
         for (tag, rate, bits) in FORMATS {
             let client = activate()?;
             let block = 2 * bits / 8;
-            let format = WAVEFORMATEX { wFormatTag: tag, nChannels: 2, nSamplesPerSec: rate, nAvgBytesPerSec: rate * block as u32, nBlockAlign: block, wBitsPerSample: bits, cbSize: 0 };
+            let format = WAVEFORMATEX {
+                wFormatTag: tag,
+                nChannels: 2,
+                nSamplesPerSec: rate,
+                nAvgBytesPerSec: rate * block as u32,
+                nBlockAlign: block,
+                wBitsPerSample: bits,
+                cbSize: 0,
+            };
             // 200 ms of buffer, in 100 ns units.
             let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
             match unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None) } {
@@ -211,7 +224,10 @@ fn activate() -> Result<IAudioClient, String> {
     let params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: std::process::id(), ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE },
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: std::process::id(),
+                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            },
         },
     };
     // Its Drop would PropVariantClear the blob, which points at params.
@@ -219,11 +235,14 @@ fn activate() -> Result<IAudioClient, String> {
     unsafe {
         let inner = &mut *blob.Anonymous.Anonymous;
         inner.vt = VT_BLOB;
-        inner.Anonymous.blob = BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &params as *const _ as *mut u8 };
+        inner.Anonymous.blob =
+            BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &params as *const _ as *mut u8 };
     }
     let (done_tx, done_rx): (SyncSender<()>, Receiver<()>) = sync_channel(1);
     let handler: IActivateAudioInterfaceCompletionHandler = Activated(done_tx).into();
-    let operation = unsafe { ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*blob), &handler) }.map_err(|e| e.message())?;
+    let operation =
+        unsafe { ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*blob), &handler) }
+            .map_err(|e| e.message())?;
     done_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "activation didn't finish".to_string())?;
     let mut result = HRESULT(0);
     let mut client: Option<IUnknown> = None;
@@ -236,7 +255,11 @@ fn activate() -> Result<IAudioClient, String> {
 type Endpoint = (cpal::Stream, Receiver<Vec<f32>>, Receiver<String>);
 
 /// The default speakers' loopback through cpal, which hears FnSpeak too.
-fn endpoint_loopback(on_audio: &mut impl FnMut(&[f32]), stop: &AtomicBool, ready: &std::sync::mpsc::Sender<Result<bool, String>>) -> Result<(), String> {
+fn endpoint_loopback(
+    on_audio: &mut impl FnMut(&[f32]),
+    stop: &AtomicBool,
+    ready: &std::sync::mpsc::Sender<Result<bool, String>>,
+) -> Result<(), String> {
     let opened = (|| -> Result<Endpoint, String> {
         let device = cpal::default_host().default_output_device().ok_or("no speakers to record")?;
         let config = device.default_output_config().map_err(|e| e.to_string())?;

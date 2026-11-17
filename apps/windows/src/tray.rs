@@ -7,6 +7,7 @@
 //! and inserting each have threads of their own and report back by posting
 //! messages, so nothing here waits on them for long.
 
+use crate::account::session::{self, SignedIn};
 use crate::config::Settings;
 use crate::context::{self, Target};
 use crate::engine::{self, Event, Job, Status, Worker};
@@ -14,12 +15,11 @@ use crate::hotkey::{self, Action, Config};
 use crate::insert::{self, Method, Outcome};
 use crate::links::{self, Link};
 use crate::meetings::controller::{self as meeting, Controller as Meetings};
+use crate::meetings::detector::CallCheck;
 use crate::meetings::phase::MenuItem as MeetingItem;
 use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, NoteState, Pill, Prompt, State};
-use crate::meetings::detector::CallCheck;
-use crate::account::session::{self, SignedIn};
 use crate::phone::link::{self as phone, PhoneLink};
 use crate::phone::protocol::{self as phone_protocol, Request as PhoneRequest};
 use crate::request::Request;
@@ -209,7 +209,15 @@ fn inbox() -> &'static Mutex<VecDeque<Inbox>> {
 
 enum Inbox {
     Engine(Event),
-    Inserted { outcome: Outcome, text: String, raw: String, recent: String, pid: u32, watch: bool, copy_bar: bool },
+    Inserted {
+        outcome: Outcome,
+        text: String,
+        raw: String,
+        recent: String,
+        pid: u32,
+        watch: bool,
+        copy_bar: bool,
+    },
     /// From the window or a second launch, by WM_COPYDATA.
     Request(Request),
     /// From a meeting's audio threads.
@@ -407,11 +415,17 @@ fn create_window() -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
         let class_name = ipc::tray_class();
-        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance.into(), lpszClassName: windows::core::PCWSTR(class_name.as_ptr()), ..Default::default() };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            lpszClassName: windows::core::PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
         RegisterClassW(&class);
         // A hidden top-level window rather than a message-only one, so it
         // hears TaskbarCreated, session and power broadcasts.
-        CreateWindowExW(WS_EX_TOOLWINDOW, &class_name, w!("FnSpeak tray"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()
+        CreateWindowExW(WS_EX_TOOLWINDOW, &class_name, w!("FnSpeak tray"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None)
+            .ok()
     }
 }
 
@@ -460,7 +474,8 @@ impl App {
     // ---- The notification-area icon ----
 
     fn update_icon(&mut self) {
-        let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
+        let mut data =
+            NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
         if !self.settings.show_in_menu_bar {
             if self.icon_added {
                 unsafe {
@@ -493,7 +508,8 @@ impl App {
     }
 
     fn remove_icon(&mut self) {
-        let data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
+        let data =
+            NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
         }
@@ -511,12 +527,20 @@ impl App {
             // The meeting that's on or about to start (addUpcomingMeeting).
             let now = chrono::Utc::now().timestamp();
             if let Some(meeting) = calendar::next(&self.calendar_upcoming, now) {
-                let title = if meeting.title.chars().count() > 40 { format!("{}…", meeting.title.chars().take(39).collect::<String>()) } else { meeting.title.clone() };
+                let title = if meeting.title.chars().count() > 40 {
+                    format!("{}…", meeting.title.chars().take(39).collect::<String>())
+                } else {
+                    meeting.title.clone()
+                };
                 add(MF_STRING | MF_GRAYED, 0, &format!("{} · {}", title.replace('&', "&&"), meeting.when(now)));
                 let recording = self.meetings.is_recording();
                 if meeting.join_url.is_some() {
                     let service = meeting.service().map(|s| format!(" on {s}")).unwrap_or_default();
-                    add(MF_STRING | if recording { MF_GRAYED } else { MF_ENABLED }, CMD_JOIN_RECORD, &format!("    Join{service} and Record"));
+                    add(
+                        MF_STRING | if recording { MF_GRAYED } else { MF_ENABLED },
+                        CMD_JOIN_RECORD,
+                        &format!("    Join{service} and Record"),
+                    );
                     add(MF_STRING, CMD_JOIN, &format!("    Join{service}"));
                 } else if !recording {
                     add(MF_STRING, CMD_JOIN_RECORD, "    Record This Meeting");
@@ -561,7 +585,11 @@ impl App {
             } else {
                 for (i, item) in self.recent.iter().enumerate() {
                     let one_line = item.text.replace('\n', " ");
-                    let title = if one_line.chars().count() > 48 { format!("{}…", one_line.chars().take(47).collect::<String>()) } else { one_line };
+                    let title = if one_line.chars().count() > 48 {
+                        format!("{}…", one_line.chars().take(47).collect::<String>())
+                    } else {
+                        one_line
+                    };
                     let _ = AppendMenuW(recents, MF_STRING, CMD_RECENT + i, &HSTRING::from(title.replace('&', "&&")));
                 }
                 let _ = AppendMenuW(recents, MF_SEPARATOR, 0, None);
@@ -703,7 +731,9 @@ impl App {
         let fail = |message: &str| phone_protocol::failure(message);
         let (audio, text_before, app_name) = match request {
             PhoneRequest::Ping => {
-                return respond(serde_json::json!({ "ok": true, "name": crate::phone::bonjour::computer_name(), "version": env!("CARGO_PKG_VERSION") }));
+                return respond(
+                    serde_json::json!({ "ok": true, "name": crate::phone::bonjour::computer_name(), "version": env!("CARGO_PKG_VERSION") }),
+                );
             }
             PhoneRequest::Dictate { audio, text_before, app_name } => (audio, text_before, app_name),
         };
@@ -721,7 +751,8 @@ impl App {
         if audio.len() <= phone_protocol::MIN_SAMPLES {
             return respond(serde_json::json!({ "ok": true, "text": "", "raw": "" }));
         }
-        let context = Context { app_id: phone_protocol::APP_ID.into(), app_name, window_title: String::new(), url: None, text_before, style: None };
+        let context =
+            Context { app_id: phone_protocol::APP_ID.into(), app_name, window_title: String::new(), url: None, text_before, style: None };
         let received = Instant::now();
         let ms = audio.len() / 16;
         self.worker.send(Job::DictateClip {
@@ -730,7 +761,11 @@ impl App {
             done: Box::new(move |result| match result {
                 Ok(dictation) => {
                     let cleaner = dictation.cleaner.clone().unwrap_or_else(|| "no model".into());
-                    log::info!("Phone dictation ok: {ms} ms of audio, cleanup {} ms ({cleaner}), {} ms to text", dictation.cleanup_ms, received.elapsed().as_millis());
+                    log::info!(
+                        "Phone dictation ok: {ms} ms of audio, cleanup {} ms ({cleaner}), {} ms to text",
+                        dictation.cleanup_ms,
+                        received.elapsed().as_millis()
+                    );
                     respond(serde_json::json!({ "ok": true, "text": dictation.insert, "raw": dictation.raw }));
                 }
                 Err(e) => {
@@ -760,7 +795,9 @@ impl App {
 
     /// notes.db and its write-ahead log, as they are now.
     fn notes_stamp() -> Option<(u64, std::time::SystemTime, u64, std::time::SystemTime)> {
-        let look = |name: &str| std::fs::metadata(paths::data_dir().join(name)).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+        let look = |name: &str| {
+            std::fs::metadata(paths::data_dir().join(name)).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH)))
+        };
         let (db_len, db_time) = look("notes.db")?;
         let (wal_len, wal_time) = look("notes.db-wal").unwrap_or((0, std::time::UNIX_EPOCH));
         Some((db_len, db_time, wal_len, wal_time))
@@ -893,7 +930,10 @@ impl App {
             } else {
                 self.request_sync();
             }
-        } else if (s.sync_enabled && !old.sync_enabled) || s.sync_glossary != old.sync_glossary || s.sync_team_snippets != old.sync_team_snippets {
+        } else if (s.sync_enabled && !old.sync_enabled)
+            || s.sync_glossary != old.sync_glossary
+            || s.sync_team_snippets != old.sync_team_snippets
+        {
             self.request_sync();
         }
         let cleanup_changed = cleanup_changed || (account_changed && s.cloud_provider == "fnspeak");
@@ -1128,7 +1168,11 @@ impl App {
         // With a cleanup mode on, no cleaner means the model was too slow or
         // failed and the instant filter's text was used instead.
         let missing = if self.settings.mode == "filterOnly" { "no model" } else { "fell back to the filter" };
-        let cleaner = dictation.cleaner.clone().unwrap_or_else(|| if dictation.skipped_cleanup { "nothing to clean up".into() } else { missing.into() });
+        let cleaner =
+            dictation
+                .cleaner
+                .clone()
+                .unwrap_or_else(|| if dictation.skipped_cleanup { "nothing to clean up".into() } else { missing.into() });
         log::info!(
             "Dictation ok: stt {} ms after release ({} ms while talking), cleanup {} ms ({cleaner}), {} ms from release to text",
             dictation.stt_ms,
@@ -1174,7 +1218,19 @@ impl App {
             let same_app = start_pid != 0 && start_pid == front.pid;
             if context::has_nowhere_to_go(started, now, same_app) {
                 log::info!("Nothing to paste into; showing the copy bar");
-                post_inbox(window, Inbox::Inserted { outcome: Outcome::Copied, text: text.trim().to_string(), raw, recent, pid: front.pid, watch: false, copy_bar: true }, WM_INSERTED);
+                post_inbox(
+                    window,
+                    Inbox::Inserted {
+                        outcome: Outcome::Copied,
+                        text: text.trim().to_string(),
+                        raw,
+                        recent,
+                        pid: front.pid,
+                        watch: false,
+                        copy_bar: true,
+                    },
+                    WM_INSERTED,
+                );
                 return;
             }
             let outcome = insert::insert_text(&text, method, send);
@@ -1410,7 +1466,9 @@ impl App {
         match request {
             Request::Link { url } => self.on_link(url),
             Request::NewNote => self.new_note(),
-            Request::Retitle { id, current } => self.worker.send(Job::Retitle { id, current, export_folder: self.settings.notes_export_folder.clone() }),
+            Request::Retitle { id, current } => {
+                self.worker.send(Job::Retitle { id, current, export_folder: self.settings.notes_export_folder.clone() })
+            }
             Request::StartMeeting { title } => self.start_meeting(title),
             Request::StopMeeting => self.stop_meeting(),
             Request::CancelMeetingSetup => {
@@ -1517,14 +1575,23 @@ impl App {
                 self.suggested_events.insert(event.id.clone());
                 log::info!("A call app is in use during a calendar event");
                 self.meetings.offer_event(&event.title, event.end);
-                self.balloon("In a meeting? Start recording", &format!("“{}” is on your calendar and {app} looks like a call. FnSpeak can transcribe it and write a summary.", event.title));
+                self.balloon(
+                    "In a meeting? Start recording",
+                    &format!(
+                        "“{}” is on your calendar and {app} looks like a call. FnSpeak can transcribe it and write a summary.",
+                        event.title
+                    ),
+                );
             }
             return self.meeting_changed();
         }
         if let crate::meetings::detect::Change::Offer(title) = self.meetings.call_checked(check.in_call) {
             log::info!("Looks like a call: {title}");
             let app = title.trim_end_matches(" call");
-            self.balloon("In a meeting? Start recording", &format!("{app} looks like a call. FnSpeak can transcribe it and write a summary."));
+            self.balloon(
+                "In a meeting? Start recording",
+                &format!("{app} looks like a call. FnSpeak can transcribe it and write a summary."),
+            );
         }
         self.meeting_changed();
     }
@@ -1552,7 +1619,8 @@ impl App {
 
     fn on_calendars(&mut self, fetched: Vec<calendar::feeds::Fetched>) {
         for f in fetched {
-            let status = self.calendar_status.entry(f.id.clone()).or_insert_with(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() });
+            let status =
+                self.calendar_status.entry(f.id.clone()).or_insert_with(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() });
             status.checked_at = Some(f.at);
             match f.result {
                 Ok((source, name)) => {
@@ -1592,7 +1660,11 @@ impl App {
         let sources = self.sources_in_use();
         let now = chrono::Utc::now();
         self.calendar_upcoming = calendar::upcoming(&sources, now, 8.0, 3);
-        let midnight = chrono::Local::now().date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| chrono::TimeZone::from_local_datetime(&chrono::Local, &t).earliest());
+        let midnight = chrono::Local::now()
+            .date_naive()
+            .succ_opt()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .and_then(|t| chrono::TimeZone::from_local_datetime(&chrono::Local, &t).earliest());
         let hours = midnight.map(|m| (m.timestamp() - now.timestamp()) as f64 / 3600.0).unwrap_or(8.0);
         self.calendar_today = calendar::upcoming(&sources, now, hours, 6);
         self.meeting_changed();
@@ -1602,7 +1674,9 @@ impl App {
     /// starting within ten minutes, and not waved away (updateMeetingPrompt).
     fn calendar_prompt(&self) -> Option<calendar::Upcoming> {
         let now = chrono::Utc::now().timestamp();
-        calendar::next(&self.calendar_upcoming, now).filter(|m| !self.dismissed_prompts.contains(&m.id) && (m.is_now(now) || m.start - now <= 10 * 60)).cloned()
+        calendar::next(&self.calendar_upcoming, now)
+            .filter(|m| !self.dismissed_prompts.contains(&m.id) && (m.is_now(now) || m.start - now <= 10 * 60))
+            .cloned()
     }
 
     /// What the idle pill offers: a call that was just noticed, or else the
@@ -1632,7 +1706,12 @@ impl App {
     }
 
     fn calendar_state(&self) -> ipc::CalendarStatus {
-        let mut feeds: Vec<ipc::FeedStatus> = self.settings.calendar_feeds.iter().map(|f| self.calendar_status.get(&f.id).cloned().unwrap_or_else(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() })).collect();
+        let mut feeds: Vec<ipc::FeedStatus> = self
+            .settings
+            .calendar_feeds
+            .iter()
+            .map(|f| self.calendar_status.get(&f.id).cloned().unwrap_or_else(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() }))
+            .collect();
         feeds.dedup_by(|a, b| a.id == b.id);
         ipc::CalendarStatus { feeds, upcoming: self.calendar_upcoming.clone(), today: self.calendar_today.clone() }
     }
@@ -1642,7 +1721,14 @@ impl App {
         if !self.icon_added {
             return;
         }
-        let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, uFlags: NIF_INFO, dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME, ..Default::default() };
+        let mut data = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.window,
+            uID: 1,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO | NIIF_RESPECT_QUIET_TIME,
+            ..Default::default()
+        };
         fill_tip(&mut data.szInfoTitle, title);
         fill_tip(&mut data.szInfo, text);
         unsafe {
@@ -1667,7 +1753,8 @@ impl App {
             return;
         }
         // Only the command is logged: a link's text can be anything.
-        let host = url.get(8..).unwrap_or_default().trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
+        let host =
+            url.get(8..).unwrap_or_default().trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
         let Some(link) = links::parse(&url) else {
             log::info!("Unknown link: fnspeak://{host}");
             return;
@@ -1704,7 +1791,9 @@ impl App {
     /// does on the Mac. The note's id, or why it couldn't be saved.
     fn save_note(&mut self, text: &str, source: NoteSource) -> Result<i64, String> {
         let Some(store) = &self.notes else { return Err("notes aren't available".into()) };
-        let note = store.create_text(text, source, &self.settings.notes_export_folder).inspect_err(|e| log::error!("Couldn't save a note: {e}"))?;
+        let note = store
+            .create_text(text, source, &self.settings.notes_export_folder)
+            .inspect_err(|e| log::error!("Couldn't save a note: {e}"))?;
         log::info!("Saved note {}", note.id);
         integrations::note_created(&note);
         if self.settings.notes_auto_title {
@@ -1823,7 +1912,9 @@ impl App {
             },
             // Clicked away from an empty bar: put it away. With text in it,
             // leave it up so nothing is lost.
-            bar::BAR_DEACTIVATED if self.notes_bar.is_visible() && self.notes_bar.phase == BarPhase::Editing && self.notes_bar.text().trim().is_empty() => {
+            bar::BAR_DEACTIVATED
+                if self.notes_bar.is_visible() && self.notes_bar.phase == BarPhase::Editing && self.notes_bar.text().trim().is_empty() =>
+            {
                 self.hide_notes_bar(false);
             }
             _ => {}

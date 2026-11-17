@@ -71,7 +71,8 @@ pub fn exe_dir() -> PathBuf {
 }
 
 fn contents(dir: &Path) -> Vec<PathBuf> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+    let mut entries: Vec<PathBuf> =
+        std::fs::read_dir(dir).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
     entries.sort();
     entries
 }
@@ -87,7 +88,8 @@ pub fn parakeet_model() -> Option<PathBuf> {
 
 /// First `ggml-*.bin` Whisper model, preferring large-v3-turbo.
 pub fn whisper_model() -> Option<PathBuf> {
-    let files: Vec<PathBuf> = contents(&models_dir()).into_iter().filter(|f| name(f).starts_with("ggml-") && name(f).ends_with(".bin")).collect();
+    let files: Vec<PathBuf> =
+        contents(&models_dir()).into_iter().filter(|f| name(f).starts_with("ggml-") && name(f).ends_with(".bin")).collect();
     files.iter().find(|f| name(f).contains("large-v3-turbo")).cloned().or_else(|| files.first().cloned())
 }
 
@@ -134,10 +136,7 @@ pub fn summary_model(main: Option<&Path>) -> Option<PathBuf> {
     if !is_fine_tune(main) {
         return None;
     }
-    cleanup_model_candidates()
-        .into_iter()
-        .filter(|f| !is_fine_tune(f))
-        .max_by_key(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
+    cleanup_model_candidates().into_iter().filter(|f| !is_fine_tune(f)).max_by_key(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0))
 }
 
 /// Where the app unpacks the llama.cpp release it downloads.

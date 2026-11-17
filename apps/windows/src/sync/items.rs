@@ -118,7 +118,10 @@ fn store<T>(r: Result<T, String>) -> Result<T, Failure> {
 
 /// One sync of notes and meetings.
 pub fn sync_items(remote: &dyn Remote, local: &mut dyn Local, run: &mut Run) -> Result<Outcome, Failure> {
-    let mut maps = Maps { notes: store(local.notes())?.into_iter().map(|n| (n.id, n)).collect(), meetings: store(local.meetings())?.into_iter().map(|m| (m.id, m)).collect() };
+    let mut maps = Maps {
+        notes: store(local.notes())?.into_iter().map(|n| (n.id, n)).collect(),
+        meetings: store(local.meetings())?.into_iter().map(|m| (m.id, m)).collect(),
+    };
     let mut outcome = Outcome::default();
 
     // Pull.
@@ -181,7 +184,8 @@ fn apply_note(remote: &RemoteNote, force: bool, run: &mut Run, maps: &mut Maps, 
     if entry.is_none() {
         // The same note already here (say, after signing in again): link it instead of duplicating.
         let mapped: std::collections::HashSet<i64> = state.notes.values().map(|i| i.local_id).collect();
-        let mut twins: Vec<&LocalNote> = maps.notes.values().filter(|n| !mapped.contains(&n.id) && n.title == remote.title && n.body_md == remote.body_md).collect();
+        let mut twins: Vec<&LocalNote> =
+            maps.notes.values().filter(|n| !mapped.contains(&n.id) && n.title == remote.title && n.body_md == remote.body_md).collect();
         twins.sort_by_key(|n| n.id);
         if let Some(twin) = twins.first() {
             entry = Some(Item::new(twin.id, &remote.user_id));
@@ -206,7 +210,14 @@ fn apply_note(remote: &RemoteNote, force: bool, run: &mut Run, maps: &mut Maps, 
     Ok(true)
 }
 
-fn apply_meeting(mut remote: RemoteMeeting, force: bool, run: &mut Run, maps: &mut Maps, server: &dyn Remote, local: &mut dyn Local) -> Result<bool, Failure> {
+fn apply_meeting(
+    mut remote: RemoteMeeting,
+    force: bool,
+    run: &mut Run,
+    maps: &mut Maps,
+    server: &dyn Remote,
+    local: &mut dyn Local,
+) -> Result<bool, Failure> {
     let mut entry = run.state.meetings.get(&remote.id).cloned();
     if remote.deleted {
         let Some(entry) = entry else { return Ok(false) };
@@ -237,7 +248,11 @@ fn apply_meeting(mut remote: RemoteMeeting, force: bool, run: &mut Run, maps: &m
     }
     if entry.is_none() {
         let mapped: std::collections::HashSet<i64> = run.state.meetings.values().map(|i| i.local_id).collect();
-        let mut twins: Vec<&LocalMeeting> = maps.meetings.values().filter(|m| !mapped.contains(&m.id) && m.started_at == remote.started_at / 1000 && m.title == remote.title).collect();
+        let mut twins: Vec<&LocalMeeting> = maps
+            .meetings
+            .values()
+            .filter(|m| !mapped.contains(&m.id) && m.started_at == remote.started_at / 1000 && m.title == remote.title)
+            .collect();
         twins.sort_by_key(|m| m.id);
         if let Some(twin) = twins.first() {
             entry = Some(Item::new(twin.id, &remote.user_id));
@@ -256,7 +271,13 @@ fn apply_meeting(mut remote: RemoteMeeting, force: bool, run: &mut Run, maps: &m
         summary_md: Some(remote.summary_md.clone()).filter(|s| !s.is_empty()),
         action_items: items.into_iter().map(|a| LocalActionItem { owner: a.owner, task: a.task, due: a.due, done: a.done }).collect(),
         transcript_md: remote.raw_transcript_md.clone().filter(|t| !t.is_empty()),
-        segments: remote.segments.clone().unwrap_or_default().into_iter().map(|s| LocalSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text }).collect(),
+        segments: remote
+            .segments
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| LocalSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text })
+            .collect(),
     };
     let local_id = entry.as_ref().map(|e| e.local_id).filter(|id| maps.meetings.contains_key(id));
     let meeting = store(local.put_meeting(local_id, &write))?;
@@ -310,7 +331,8 @@ fn push_notes(remote: &dyn Remote, local: &mut dyn Local, run: &mut Run, maps: &
         ));
     }
     // Deleted here: tell the server, if it ever had them.
-    let gone: Vec<(String, Item)> = run.state.notes.iter().filter(|(_, i)| !maps.notes.contains_key(&i.local_id)).map(|(k, i)| (k.clone(), i.clone())).collect();
+    let gone: Vec<(String, Item)> =
+        run.state.notes.iter().filter(|(_, i)| !maps.notes.contains_key(&i.local_id)).map(|(k, i)| (k.clone(), i.clone())).collect();
     for (id, item) in gone {
         if item.owner != run.state.user_id || item.updated_at <= 0 {
             run.state.notes.remove(&id);
@@ -393,7 +415,11 @@ fn push_meetings(remote: &dyn Remote, local: &mut dyn Local, run: &mut Run, maps
         let mut segments = None;
         if item.updated_at == 0 || item.transcript.as_deref() != Some(transcript.as_str()) {
             let Some(full) = store(local.segments(summary.id))? else { continue };
-            segments = Some(full.into_iter().map(|s| RemoteSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text }).collect());
+            segments = Some(
+                full.into_iter()
+                    .map(|s| RemoteSegment { started_ms: s.started_ms, ended_ms: s.ended_ms, speaker: s.speaker, text: s.text })
+                    .collect(),
+            );
         }
         let upload = MeetingUpload {
             id: id.clone(),
@@ -404,7 +430,11 @@ fn push_meetings(remote: &dyn Remote, local: &mut dyn Local, run: &mut Run, maps
             participants_json: summary.participants.clone(),
             status: summary.status.clone(),
             summary_md: summary.summary_md.clone().unwrap_or_default(),
-            action_items_json: summary.action_items.iter().map(|a| ActionItemUpload { owner: a.owner.clone(), task: a.task.clone(), due: a.due.clone(), done: a.done }).collect(),
+            action_items_json: summary
+                .action_items
+                .iter()
+                .map(|a| ActionItemUpload { owner: a.owner.clone(), task: a.task.clone(), due: a.due.clone(), done: a.done })
+                .collect(),
             raw_transcript_md: summary.transcript_md.clone().unwrap_or_default(),
             shared_with_team_id: item.team_id.clone(),
             visibility: if item.team_id.is_none() { "private".into() } else { "team".into() },
@@ -430,14 +460,20 @@ fn push_meetings(remote: &dyn Remote, local: &mut dyn Local, run: &mut Run, maps
                 if let Some(item) = run.state.meetings.get_mut(&id) {
                     item.fingerprint = fp;
                 }
-                let why = result.as_ref().map(|r| r.error.clone().unwrap_or_else(|| r.status.clone())).unwrap_or_else(|| "no answer".into());
-                log::error!("Sync: meeting {id} {}: {}", result.as_ref().map(|r| r.status.as_str()).unwrap_or("-"), result.as_ref().and_then(|r| r.error.clone()).unwrap_or_default());
+                let why =
+                    result.as_ref().map(|r| r.error.clone().unwrap_or_else(|| r.status.clone())).unwrap_or_else(|| "no answer".into());
+                log::error!(
+                    "Sync: meeting {id} {}: {}",
+                    result.as_ref().map(|r| r.status.as_str()).unwrap_or("-"),
+                    result.as_ref().and_then(|r| r.error.clone()).unwrap_or_default()
+                );
                 outcome.item_error = Some(format!("Couldn't sync the meeting “{}”: {why}", summary.title));
             }
         }
     }
 
-    let gone: Vec<(String, Item)> = run.state.meetings.iter().filter(|(_, i)| !maps.meetings.contains_key(&i.local_id)).map(|(k, i)| (k.clone(), i.clone())).collect();
+    let gone: Vec<(String, Item)> =
+        run.state.meetings.iter().filter(|(_, i)| !maps.meetings.contains_key(&i.local_id)).map(|(k, i)| (k.clone(), i.clone())).collect();
     let mut tombstones = Vec::new();
     for (id, item) in gone {
         let (true, true, Some(started_at)) = (item.owner == run.state.user_id, item.updated_at > 0, item.started_at) else {
@@ -511,7 +547,13 @@ mod tests {
     impl Remote for Server {
         fn pull(&self, cursor: i64) -> Result<Changes, ServerError> {
             let notes = self.notes.borrow().iter().filter(|(s, _)| *s > cursor).map(|(_, n)| n.clone()).collect();
-            let meetings = self.meetings.borrow().iter().filter(|(s, _)| *s > cursor).map(|(_, m)| RemoteMeeting { segments: None, raw_transcript_md: None, ..m.clone() }).collect();
+            let meetings = self
+                .meetings
+                .borrow()
+                .iter()
+                .filter(|(s, _)| *s > cursor)
+                .map(|(_, m)| RemoteMeeting { segments: None, raw_transcript_md: None, ..m.clone() })
+                .collect();
             Ok(Changes { notes, meetings, cursor: *self.seq.borrow(), more: false })
         }
         fn push(&self, notes: &[NoteUpload], meetings: &[MeetingUpload]) -> Result<Vec<PushResult>, ServerError> {
@@ -596,7 +638,17 @@ mod tests {
     impl Db {
         fn add_note(&mut self, title: &str, body: &str, updated_at: i64) -> i64 {
             self.next += 1;
-            self.notes.push(LocalNote { id: self.next, created_at: updated_at, updated_at, title: title.into(), body_md: body.into(), source: "quick".into(), meeting_id: None, tags: vec![], pinned: false });
+            self.notes.push(LocalNote {
+                id: self.next,
+                created_at: updated_at,
+                updated_at,
+                title: title.into(),
+                body_md: body.into(),
+                source: "quick".into(),
+                meeting_id: None,
+                tags: vec![],
+                pinned: false,
+            });
             self.next
         }
         fn edit(&mut self, id: i64, body: &str, updated_at: i64) {
@@ -609,7 +661,17 @@ mod tests {
         }
         fn add_meeting(&mut self, title: &str, status: &str) -> i64 {
             self.next += 1;
-            let m = LocalMeeting { id: self.next, started_at: 1000, ended_at: Some(1600), title: title.into(), participants: vec!["Ana".into()], status: status.into(), summary_md: Some("## Summary".into()), action_items: vec![], transcript_md: Some("[00:00:00] Me: hi\n".into()) };
+            let m = LocalMeeting {
+                id: self.next,
+                started_at: 1000,
+                ended_at: Some(1600),
+                title: title.into(),
+                participants: vec!["Ana".into()],
+                status: status.into(),
+                summary_md: Some("## Summary".into()),
+                action_items: vec![],
+                transcript_md: Some("[00:00:00] Me: hi\n".into()),
+            };
             self.meetings.push((m, vec![LocalSegment { started_ms: 0, ended_ms: 900, speaker: "me".into(), text: "hi".into() }]));
             self.next
         }
@@ -630,12 +692,32 @@ mod tests {
                 Some(id) => id,
                 None => {
                     self.next += 1;
-                    self.notes.push(LocalNote { id: self.next, created_at: 0, updated_at: 0, title: String::new(), body_md: String::new(), source: String::new(), meeting_id: None, tags: vec![], pinned: false });
+                    self.notes.push(LocalNote {
+                        id: self.next,
+                        created_at: 0,
+                        updated_at: 0,
+                        title: String::new(),
+                        body_md: String::new(),
+                        source: String::new(),
+                        meeting_id: None,
+                        tags: vec![],
+                        pinned: false,
+                    });
                     self.next
                 }
             };
             let n = self.notes.iter_mut().find(|n| n.id == id).unwrap();
-            *n = LocalNote { id, created_at, updated_at, title: w.title.clone(), body_md: w.body_md.clone(), source: w.source.clone(), meeting_id: w.meeting_id, tags: w.tags.clone(), pinned: w.pinned };
+            *n = LocalNote {
+                id,
+                created_at,
+                updated_at,
+                title: w.title.clone(),
+                body_md: w.body_md.clone(),
+                source: w.source.clone(),
+                meeting_id: w.meeting_id,
+                tags: w.tags.clone(),
+                pinned: w.pinned,
+            };
             Ok(n.clone())
         }
         fn put_meeting(&mut self, id: Option<i64>, w: &MeetingWrite) -> Result<LocalMeeting, String> {
@@ -644,7 +726,17 @@ mod tests {
                 self.next
             });
             self.meetings.retain(|(m, _)| m.id != id);
-            let m = LocalMeeting { id, started_at: w.started_at, ended_at: w.ended_at, title: w.title.clone(), participants: w.participants.clone(), status: w.status.clone(), summary_md: w.summary_md.clone(), action_items: w.action_items.clone(), transcript_md: w.transcript_md.clone() };
+            let m = LocalMeeting {
+                id,
+                started_at: w.started_at,
+                ended_at: w.ended_at,
+                title: w.title.clone(),
+                participants: w.participants.clone(),
+                status: w.status.clone(),
+                summary_md: w.summary_md.clone(),
+                action_items: w.action_items.clone(),
+                transcript_md: w.transcript_md.clone(),
+            };
             self.meetings.push((m.clone(), w.segments.clone()));
             Ok(m)
         }

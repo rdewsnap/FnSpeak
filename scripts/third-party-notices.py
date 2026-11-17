@@ -34,9 +34,20 @@ RULE = "=" * 78
 
 def metadata(target: str) -> dict:
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform", target,
-         "--manifest-path", str(ROOT / "Cargo.toml")],
-        check=True, capture_output=True, text=True,
+        [
+            "cargo",
+            "metadata",
+            "--format-version",
+            "1",
+            "--all-features",
+            "--filter-platform",
+            target,
+            "--manifest-path",
+            str(ROOT / "Cargo.toml"),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     )
     return json.loads(out.stdout)
 
@@ -67,10 +78,7 @@ def linked_packages(meta: dict) -> dict[str, dict]:
 
 def licence_files(package: dict) -> list[Path]:
     folder = Path(package["manifest_path"]).parent
-    return sorted(
-        f for f in folder.iterdir()
-        if f.is_file() and f.name.lower().startswith(LICENCE_FILE_PREFIXES)
-    )
+    return sorted(f for f in folder.iterdir() if f.is_file() and f.name.lower().startswith(LICENCE_FILE_PREFIXES))
 
 
 def section(title: str, lines: list[str], texts: list[tuple[str, str]]) -> str:

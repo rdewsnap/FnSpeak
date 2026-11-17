@@ -218,12 +218,8 @@ impl Store {
 
     pub fn list_action_items(&self, open_only: bool) -> Result<Vec<MeetingActionItem>> {
         let Some(c) = self.notes()? else { return Ok(vec![]) };
-        let rows = tolerate_missing(query_all(
-            &c,
-            &format!("{MEETING_COLS} FROM meetings ORDER BY started_at DESC LIMIT 500"),
-            [],
-            meeting_row,
-        ))?;
+        let rows =
+            tolerate_missing(query_all(&c, &format!("{MEETING_COLS} FROM meetings ORDER BY started_at DESC LIMIT 500"), [], meeting_row))?;
         let mut out = vec![];
         for m in rows {
             for item in parse_action_items(m.action_items_json.as_deref(), m.summary_md.as_deref()) {
@@ -497,12 +493,7 @@ fn open_ro(path: &Path) -> Result<Option<Connection>> {
     Ok(Some(c))
 }
 
-fn query_all<T, P: Params>(
-    c: &Connection,
-    sql: &str,
-    p: P,
-    f: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
-) -> rusqlite::Result<Vec<T>> {
+fn query_all<T, P: Params>(c: &Connection, sql: &str, p: P, f: impl FnMut(&Row<'_>) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
     c.prepare(sql)?.query_map(p, f)?.collect()
 }
 
@@ -543,24 +534,14 @@ fn interleave(lists: Vec<Vec<Hit>>, limit: usize) -> Vec<Hit> {
 }
 
 fn terms(query: &str) -> Vec<String> {
-    query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_lowercase)
-        .collect()
+    query.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_lowercase).collect()
 }
 
 /// Quote every word so user input can't be parsed as FTS5 syntax; the last word matches as a prefix.
 fn fts_query(query: &str) -> Option<String> {
     let t = terms(query);
     let last = t.len().checked_sub(1)?;
-    Some(
-        t.iter()
-            .enumerate()
-            .map(|(i, w)| if i == last { format!("\"{w}\"*") } else { format!("\"{w}\"") })
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    Some(t.iter().enumerate().map(|(i, w)| if i == last { format!("\"{w}\"*") } else { format!("\"{w}\"") }).collect::<Vec<_>>().join(" "))
 }
 
 fn like_pattern(query: &str) -> String {
@@ -649,9 +630,11 @@ fn action_item(v: &Value) -> Option<ActionItem> {
         Value::Object(o) => {
             let pick = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k)?.as_str().map(|s| s.trim().to_string()));
             let text = pick(&["text", "title", "description", "task", "action"]).filter(|t| !t.is_empty())?;
-            let done = o.get("done").or_else(|| o.get("completed")).and_then(Value::as_bool).unwrap_or_else(|| {
-                matches!(pick(&["status"]).as_deref(), Some("done" | "completed" | "closed"))
-            });
+            let done = o
+                .get("done")
+                .or_else(|| o.get("completed"))
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| matches!(pick(&["status"]).as_deref(), Some("done" | "completed" | "closed")));
             Some(ActionItem { text, owner: pick(&["owner", "assignee"]).filter(|o| !o.is_empty()), done })
         }
         _ => None,

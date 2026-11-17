@@ -31,7 +31,8 @@ pub struct Folders {
 }
 
 impl Client {
-    pub const ALL: [Client; 7] = [Client::ClaudeDesktop, Client::ClaudeCode, Client::ChatGpt, Client::Cursor, Client::VsCode, Client::Windsurf, Client::Other];
+    pub const ALL: [Client; 7] =
+        [Client::ClaudeDesktop, Client::ClaudeCode, Client::ChatGpt, Client::Cursor, Client::VsCode, Client::Windsurf, Client::Other];
 
     /// The key the settings page remembers the choice by.
     pub fn key(self) -> &'static str {
@@ -114,7 +115,9 @@ impl Client {
     pub fn snippet(self, server: &Path, allow_write: bool) -> String {
         let command = command_line(server, allow_write);
         match self {
-            Client::ClaudeDesktop | Client::Cursor | Client::Windsurf => pretty(&json!({ "mcpServers": { "fnspeak": entry(server, allow_write, false) } })),
+            Client::ClaudeDesktop | Client::Cursor | Client::Windsurf => {
+                pretty(&json!({ "mcpServers": { "fnspeak": entry(server, allow_write, false) } }))
+            }
             Client::VsCode => pretty(&json!({ "servers": { "fnspeak": entry(server, allow_write, true) } })),
             Client::ClaudeCode => format!("claude mcp add fnspeak -- {command}"),
             Client::ChatGpt => format!("codex mcp add fnspeak -- {command}"),
@@ -225,13 +228,22 @@ mod tests {
     fn writes_each_apps_snippet() {
         let server = Path::new(r"C:\Program Files\FnSpeak\fnspeak-mcp.exe");
         assert_eq!(Client::ClaudeCode.snippet(server, false), r#"claude mcp add fnspeak -- "C:\Program Files\FnSpeak\fnspeak-mcp.exe""#);
-        assert_eq!(Client::ChatGpt.snippet(server, true), r#"codex mcp add fnspeak -- "C:\Program Files\FnSpeak\fnspeak-mcp.exe" --allow-write"#);
+        assert_eq!(
+            Client::ChatGpt.snippet(server, true),
+            r#"codex mcp add fnspeak -- "C:\Program Files\FnSpeak\fnspeak-mcp.exe" --allow-write"#
+        );
         assert_eq!(Client::Other.snippet(Path::new(r"C:\Apps\fnspeak-mcp.exe"), false), r"C:\Apps\fnspeak-mcp.exe");
         let desktop = Client::ClaudeDesktop.snippet(server, true);
-        assert_eq!(serde_json::from_str::<Value>(&desktop).unwrap(), json!({"mcpServers": {"fnspeak": {"args": ["--allow-write"], "command": r"C:\Program Files\FnSpeak\fnspeak-mcp.exe"}}}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&desktop).unwrap(),
+            json!({"mcpServers": {"fnspeak": {"args": ["--allow-write"], "command": r"C:\Program Files\FnSpeak\fnspeak-mcp.exe"}}})
+        );
         assert!(desktop.find("\"args\"").unwrap() < desktop.find("\"command\"").unwrap(), "keys are sorted");
         let vscode = Client::VsCode.snippet(server, false);
-        assert_eq!(serde_json::from_str::<Value>(&vscode).unwrap(), json!({"servers": {"fnspeak": {"command": r"C:\Program Files\FnSpeak\fnspeak-mcp.exe", "type": "stdio"}}}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&vscode).unwrap(),
+            json!({"servers": {"fnspeak": {"command": r"C:\Program Files\FnSpeak\fnspeak-mcp.exe", "type": "stdio"}}})
+        );
         assert_eq!(Client::Windsurf.snippet_title(), "mcp_config.json");
         assert!(Client::ChatGpt.limit().is_some() && Client::Cursor.limit().is_none());
     }
@@ -241,7 +253,10 @@ mod tests {
         let server = Path::new(r"C:\FnSpeak\fnspeak-mcp.exe");
         let existing = r#"{"globalShortcut": "Ctrl+Space", "mcpServers": {"other": {"command": "x"}}}"#;
         let written: Value = serde_json::from_str(&add_to_config(existing, server, false, "Claude Desktop").unwrap()).unwrap();
-        assert_eq!(written, json!({"globalShortcut": "Ctrl+Space", "mcpServers": {"other": {"command": "x"}, "fnspeak": {"command": r"C:\FnSpeak\fnspeak-mcp.exe"}}}));
+        assert_eq!(
+            written,
+            json!({"globalShortcut": "Ctrl+Space", "mcpServers": {"other": {"command": "x"}, "fnspeak": {"command": r"C:\FnSpeak\fnspeak-mcp.exe"}}})
+        );
         assert!(Client::is_connected_in(&add_to_config("", server, true, "Cursor").unwrap()));
         assert!(add_to_config("{not json", server, false, "Cursor").unwrap_err().starts_with("Cursor's config isn't valid JSON"));
         assert!(add_to_config("[1]", server, false, "Cursor").is_err());

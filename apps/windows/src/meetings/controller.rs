@@ -12,12 +12,12 @@ use super::detect::{Change, Detector};
 use super::phase::{Phase, Start};
 use super::saving;
 use super::text::sentence;
-use crate::notes::store::{local_time, Store};
-use chrono::TimeZone;
-use fnspeak_core::notes::MeetingStatus;
 use crate::config::Settings;
 use crate::engine::{self, Job, Started, Worker};
 use crate::ipc::MeetingState;
+use crate::notes::store::{local_time, Store};
+use chrono::TimeZone;
+use fnspeak_core::notes::MeetingStatus;
 use std::sync::Arc;
 
 /// The dock's tabs, by the names status.json gives them.
@@ -83,7 +83,8 @@ pub fn purge_old(days: u32) {
     }
     let _ = std::thread::Builder::new().name("meeting-purge".into()).spawn(move || {
         let Some(store) = Store::open() else { return };
-        let meetings: Vec<(i64, i64, bool)> = store.meetings(usize::MAX).iter().map(|m| (m.id, m.started_at, m.status == MeetingStatus::Recording)).collect();
+        let meetings: Vec<(i64, i64, bool)> =
+            store.meetings(usize::MAX).iter().map(|m| (m.id, m.started_at, m.status == MeetingStatus::Recording)).collect();
         let removed = saving::expired(&meetings, now(), days).into_iter().filter(|id| store.delete_meeting(*id)).count();
         if removed > 0 {
             log::info!("Deleted {removed} meeting transcripts older than {days} days");
@@ -98,7 +99,14 @@ fn export(id: i64, folder: String) {
         let Some(store) = Store::open() else { return };
         let (Some((meeting, _)), Some(markdown)) = (store.meeting(id), store.meeting_markdown(id)) else { return };
         let day = chrono::Local.timestamp_opt(meeting.started_at, 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
-        let file = saving::Export { id, title: &meeting.title, started_at: meeting.started_at, ended_at: meeting.ended_at, participants: &meeting.participants, markdown: &markdown };
+        let file = saving::Export {
+            id,
+            title: &meeting.title,
+            started_at: meeting.started_at,
+            ended_at: meeting.ended_at,
+            participants: &meeting.participants,
+            markdown: &markdown,
+        };
         match saving::write(&file, &day, std::path::Path::new(&folder), local_time) {
             Ok(path) => log::info!("Saved meeting {id} to {}", path.display()),
             Err(e) => log::error!("Couldn't save meeting {id} as Markdown: {e}"),
@@ -238,7 +246,13 @@ impl Controller {
     /// link) recording starts straight away, without asking. `event` is the
     /// calendar event on now, which names the meeting and says who's in it
     /// (MeetingController.draftFromCalendar).
-    pub fn request_start(&mut self, title: Option<String>, settings: &Settings, engine: &engine::Status, event: Option<crate::calendar::Current>) -> Outcome {
+    pub fn request_start(
+        &mut self,
+        title: Option<String>,
+        settings: &Settings,
+        engine: &engine::Status,
+        event: Option<crate::calendar::Current>,
+    ) -> Outcome {
         let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let start = self.phase.start(settings.meeting_ask_title, title.is_some());
         // The dock's Start recording after it asked keeps the draft it showed.
@@ -295,7 +309,11 @@ impl Controller {
         self.finished = None;
         self.system_audio = settings.meeting_system_audio;
         self.title = title.clone();
-        self.worker.send(Job::StartMeeting { title, calendar_event_id: self.draft_event.clone(), participants: self.draft_participants.clone() });
+        self.worker.send(Job::StartMeeting {
+            title,
+            calendar_event_id: self.draft_event.clone(),
+            participants: self.draft_participants.clone(),
+        });
     }
 
     /// The engine started the meeting, or couldn't. Opens the audio.

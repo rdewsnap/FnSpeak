@@ -1,0 +1,3 @@
+# Rust style. See STYLE.md. Wide lines, and short expressions stay on one line.
+max_width = 140
+use_small_heuristics = "Max"

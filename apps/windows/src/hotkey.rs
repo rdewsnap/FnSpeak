@@ -361,7 +361,10 @@ impl Machine {
                 self.held_back.clear();
                 let did_something = self.press_did_something();
                 self.set_trigger(false, e.time, out);
-                if matches!(e.vk, vk::RMENU | vk::RWIN | vk::LWIN | vk::LMENU) && !out.swallow && (did_something || self.press_did_something()) {
+                if matches!(e.vk, vk::RMENU | vk::RWIN | vk::LWIN | vk::LMENU)
+                    && !out.swallow
+                    && (did_something || self.press_did_something())
+                {
                     self.needs_mask = true;
                 }
             }
@@ -718,7 +721,10 @@ mod tests {
         let up = key(&mut m, vk::RMENU, false, 800);
         assert_eq!(up.actions, vec![Action::Finish]);
         assert!(up.swallow);
-        assert_eq!(up.inject.iter().map(|k| (k.vk, k.down)).collect::<Vec<_>>(), vec![(MASK_VK, true), (MASK_VK, false), (vk::RMENU, false)]);
+        assert_eq!(
+            up.inject.iter().map(|k| (k.vk, k.down)).collect::<Vec<_>>(),
+            vec![(MASK_VK, true), (MASK_VK, false), (vk::RMENU, false)]
+        );
     }
 
     #[test]

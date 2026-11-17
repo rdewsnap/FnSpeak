@@ -58,8 +58,21 @@ pub enum Tab {
 impl Tab {
     /// The top of the sidebar: what you use, as opposed to what you set once.
     pub const MAIN: [Tab; 6] = [Tab::Home, Tab::MeetingsPage, Tab::NotesPage, Tab::Vocabulary, Tab::Snippets, Tab::Style];
-    pub const SETTINGS: [Tab; 13] =
-        [Tab::General, Tab::Dictation, Tab::Cleanup, Tab::Context, Tab::Notes, Tab::Meetings, Tab::Integrations, Tab::Mcp, Tab::Phone, Tab::Account, Tab::Privacy, Tab::Advanced, Tab::About];
+    pub const SETTINGS: [Tab; 13] = [
+        Tab::General,
+        Tab::Dictation,
+        Tab::Cleanup,
+        Tab::Context,
+        Tab::Notes,
+        Tab::Meetings,
+        Tab::Integrations,
+        Tab::Mcp,
+        Tab::Phone,
+        Tab::Account,
+        Tab::Privacy,
+        Tab::Advanced,
+        Tab::About,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -458,7 +471,9 @@ impl App {
             match target {
                 RecorderFor::Dictation => self.settings.set_custom_hotkey(key),
                 // Windows can't register a lone modifier key as a shortcut.
-                RecorderFor::Notes if key.is_modifier_only() => self.tabs.notes_shortcut_error = Some("Use a key with modifiers, like Ctrl+Alt+Space.".into()),
+                RecorderFor::Notes if key.is_modifier_only() => {
+                    self.tabs.notes_shortcut_error = Some("Use a key with modifiers, like Ctrl+Alt+Space.".into())
+                }
                 RecorderFor::Notes => {
                     self.tabs.notes_shortcut_error = None;
                     self.settings.set_notes_hotkey(key);
@@ -554,8 +569,20 @@ impl App {
         // One line on how things are, at the bottom; clicking goes Home.
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
         ui.painter().circle_filled(egui::pos2(rect.left() + 19.5, rect.center().y), 3.5, self.summary_color());
-        ui.painter().text(egui::pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, self.summary_short(), egui::FontId::new(11.5, egui::FontFamily::Proportional), pal.text_soft);
-        ui.painter().text(egui::pos2(rect.right() - 16.0, rect.center().y), Align2::RIGHT_CENTER, env!("CARGO_PKG_VERSION"), egui::FontId::new(11.0, egui::FontFamily::Proportional), pal.text_faint);
+        ui.painter().text(
+            egui::pos2(rect.left() + 30.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            self.summary_short(),
+            egui::FontId::new(11.5, egui::FontFamily::Proportional),
+            pal.text_soft,
+        );
+        ui.painter().text(
+            egui::pos2(rect.right() - 16.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            env!("CARGO_PKG_VERSION"),
+            egui::FontId::new(11.0, egui::FontFamily::Proportional),
+            pal.text_faint,
+        );
         if response.on_hover_text(format!("FnSpeak {}", env!("CARGO_PKG_VERSION"))).clicked() {
             self.go(Tab::Home);
         }
@@ -569,7 +596,12 @@ impl App {
             .frame(egui::Frame::new().fill(pal.sunk))
             .show(ui, |ui| self.sidebar(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.sunk).inner_margin(egui::Margin { left: 0, right: theme::PANEL_MARGIN as i8, top: theme::PANEL_MARGIN as i8, bottom: theme::PANEL_MARGIN as i8 }))
+            .frame(egui::Frame::new().fill(pal.sunk).inner_margin(egui::Margin {
+                left: 0,
+                right: theme::PANEL_MARGIN as i8,
+                top: theme::PANEL_MARGIN as i8,
+                bottom: theme::PANEL_MARGIN as i8,
+            }))
             .show(ui, |ui| {
                 // The pages sit in a rounded panel with a hairline edge.
                 egui::Frame::new()
@@ -631,7 +663,8 @@ impl App {
 
     fn settings_window(&mut self, ctx: &egui::Context) {
         let viewport = egui::ViewportId::from_hash_of("settings");
-        let builder = egui::ViewportBuilder::default().with_title("Settings").with_inner_size([820.0, 620.0]).with_min_inner_size([760.0, 500.0]);
+        let builder =
+            egui::ViewportBuilder::default().with_title("Settings").with_inner_size([820.0, 620.0]).with_min_inner_size([760.0, 500.0]);
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             if ui.input(|i| i.viewport().close_requested()) {
                 self.settings_open = false;
@@ -652,7 +685,9 @@ impl App {
                     ui.add_space(10.0);
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for tab in Tab::SETTINGS {
-                        if sidebar_row(ui, tab.title(), tab.symbol(), self.settings_page == tab, false).clicked() && self.settings_page != tab {
+                        if sidebar_row(ui, tab.title(), tab.symbol(), self.settings_page == tab, false).clicked()
+                            && self.settings_page != tab
+                        {
                             self.stop_meter();
                             self.stop_recorder();
                             self.go(tab);
@@ -706,7 +741,9 @@ impl eframe::App for App {
         }
         self.commit();
         // Keep downloads, the meter and the recorder moving.
-        let busy = self.meter.is_some() || self.recorder.is_some() || self.downloads.values().any(|t| matches!(t.state(), download::State::Downloading(_) | download::State::Unpacking));
+        let busy = self.meter.is_some()
+            || self.recorder.is_some()
+            || self.downloads.values().any(|t| matches!(t.state(), download::State::Downloading(_) | download::State::Unpacking));
         ctx.request_repaint_after(if busy { Duration::from_millis(50) } else { Duration::from_millis(1000) });
     }
 

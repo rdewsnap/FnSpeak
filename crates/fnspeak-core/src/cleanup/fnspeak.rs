@@ -50,10 +50,7 @@ impl FnSpeakCleaner {
             let message = body["error"]["message"].as_str().unwrap_or("no error message");
             return Err(CleanupError::Request(format!("HTTP {status}: {message}")));
         }
-        body["summary_md"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| CleanupError::Request("the server's answer had no summary".into()))
+        body["summary_md"].as_str().map(str::to_string).ok_or_else(|| CleanupError::Request("the server's answer had no summary".into()))
     }
 }
 
@@ -132,7 +129,10 @@ mod tests {
         let (url, rx) = one_shot_server(r###"{"summary_md": "## Summary\n- Ship it", "action_items": []}"###);
         let cleaner = FnSpeakCleaner::new(url, "fst_test").unwrap();
         let llm = cleaner.llm().unwrap();
-        assert_eq!(llm.complete(SUMMARY_PROMPT, "<meeting>\n</meeting>\n<transcript>\nhi\n</transcript>", 512).unwrap(), "## Summary\n- Ship it");
+        assert_eq!(
+            llm.complete(SUMMARY_PROMPT, "<meeting>\n</meeting>\n<transcript>\nhi\n</transcript>", 512).unwrap(),
+            "## Summary\n- Ship it"
+        );
         let (head, body) = rx.recv().unwrap();
         assert!(head.starts_with("POST /v1/summarize "));
         assert!(head.to_ascii_lowercase().contains("authorization: bearer fst_test"));

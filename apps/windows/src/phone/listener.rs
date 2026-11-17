@@ -110,7 +110,10 @@ fn run(key: [u8; protocol::KEY_BYTES], stop: Arc<AtomicBool>, on_event: impl Fn(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted || e.kind() == std::io::ErrorKind::ConnectionReset || e.kind() == std::io::ErrorKind::ConnectionAborted => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::Interrupted
+                    || e.kind() == std::io::ErrorKind::ConnectionReset
+                    || e.kind() == std::io::ErrorKind::ConnectionAborted => {}
             Err(e) => {
                 failures += 1;
                 if failures < 20 {
@@ -127,7 +130,10 @@ fn run(key: [u8; protocol::KEY_BYTES], stop: Arc<AtomicBool>, on_event: impl Fn(
 /// One connection: the handshake, one request, the answer, then close.
 fn serve(stream: TcpStream, key: &[u8], full: bool, handle: &Handler) {
     let idle = Some(Duration::from_secs(protocol::IDLE_TIMEOUT_SECS));
-    let setup = stream.set_nonblocking(false).and_then(|_| stream.set_read_timeout(idle)).and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(30))));
+    let setup = stream
+        .set_nonblocking(false)
+        .and_then(|_| stream.set_read_timeout(idle))
+        .and_then(|_| stream.set_write_timeout(Some(Duration::from_secs(30))));
     if setup.is_err() {
         return;
     }
@@ -148,9 +154,12 @@ fn serve(stream: TcpStream, key: &[u8], full: bool, handle: &Handler) {
                 // Reading is done; the answer can take as long as the engine needs.
                 let _ = session.get_ref().set_read_timeout(None);
                 let (tx, rx) = std::sync::mpsc::channel();
-                handle(request, Box::new(move |reply| {
-                    let _ = tx.send(reply);
-                }));
+                handle(
+                    request,
+                    Box::new(move |reply| {
+                        let _ = tx.send(reply);
+                    }),
+                );
                 rx.recv().unwrap_or_else(|_| protocol::failure(protocol::SHUTTING_DOWN))
             }
             Ok(Err(problem)) => protocol::failure(problem),

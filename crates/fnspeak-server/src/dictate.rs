@@ -43,11 +43,7 @@ pub async fn dictate(
     _user: AuthUser,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> ApiResult<Json<Value>> {
-    let stt = state
-        .config
-        .stt
-        .as_ref()
-        .ok_or_else(|| ApiError::Unavailable("hosted dictation isn't set up on this server".into()))?;
+    let stt = state.config.stt.as_ref().ok_or_else(|| ApiError::Unavailable("hosted dictation isn't set up on this server".into()))?;
     let mut multipart = multipart.map_err(|_| ApiError::bad("send the dictation as multipart/form-data"))?;
 
     let mut audio: Option<Vec<u8>> = None;
@@ -108,10 +104,8 @@ async fn cleaned(state: &AppState, raw: &str, ctx: DictateContext) -> Option<Str
 }
 
 async fn transcribe(state: &AppState, stt: &SttConfig, audio: Vec<u8>, vocabulary: &[String]) -> ApiResult<String> {
-    let file = reqwest::multipart::Part::bytes(audio)
-        .file_name("audio.wav")
-        .mime_str("audio/wav")
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let file =
+        reqwest::multipart::Part::bytes(audio).file_name("audio.wav").mime_str("audio/wav").map_err(|e| ApiError::Internal(e.into()))?;
     let mut form = reqwest::multipart::Form::new().part("file", file).text("model", stt.model.clone());
     if let Some(prompt) = vocabulary_prompt(vocabulary) {
         form = form.text("prompt", prompt);

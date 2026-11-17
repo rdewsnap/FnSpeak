@@ -101,17 +101,13 @@ pub async fn push(State(state): State<AppState>, user: AuthUser, Json(batch): Js
     if batch.choices.len() > MAX_BATCH {
         return Err(ApiError::bad(format!("at most {MAX_BATCH} choices per batch")));
     }
-    let existing = state
-        .db
-        .query("SELECT pack_id, platform FROM word_pack_choices WHERE user_id = $1", args![&user.user_id])
-        .await?;
+    let existing = state.db.query("SELECT pack_id, platform FROM word_pack_choices WHERE user_id = $1", args![&user.user_id]).await?;
     let mut cells: HashSet<(String, String)> = existing.iter().map(|r| (r.text(0), r.text(1))).collect();
     let mut results = Vec::with_capacity(batch.choices.len());
     for c in batch.choices {
         let key = (c.pack_id.clone(), c.platform.clone());
-        let rejected = problem(&c).or_else(|| {
-            (!cells.contains(&key) && cells.len() >= MAX_CHOICES).then(|| format!("at most {MAX_CHOICES} word pack choices"))
-        });
+        let rejected = problem(&c)
+            .or_else(|| (!cells.contains(&key) && cells.len() >= MAX_CHOICES).then(|| format!("at most {MAX_CHOICES} word pack choices")));
         if let Some(error) = rejected {
             results.push(json!({ "pack_id": c.pack_id, "platform": c.platform, "status": "rejected", "error": error }));
             continue;

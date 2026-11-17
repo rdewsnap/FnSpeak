@@ -45,12 +45,23 @@ pub enum SummaryError {
 /// Summarize a finished meeting and store the result. Without a model, the
 /// meeting is marked done with a note saying summaries need one. The store
 /// is only locked around reads and writes, never during model calls.
-pub fn summarize_meeting(store: &Mutex<NotesStore>, llm: Option<&dyn Llm>, vocabulary: &[String], id: i64) -> Result<Meeting, SummaryError> {
+pub fn summarize_meeting(
+    store: &Mutex<NotesStore>,
+    llm: Option<&dyn Llm>,
+    vocabulary: &[String],
+    id: i64,
+) -> Result<Meeting, SummaryError> {
     summarize_meeting_or(store, llm, vocabulary, id, NO_MODEL_SUMMARY)
 }
 
 /// As `summarize_meeting`, with what to store when there's no model to ask.
-pub fn summarize_meeting_or(store: &Mutex<NotesStore>, llm: Option<&dyn Llm>, vocabulary: &[String], id: i64, without_model: &str) -> Result<Meeting, SummaryError> {
+pub fn summarize_meeting_or(
+    store: &Mutex<NotesStore>,
+    llm: Option<&dyn Llm>,
+    vocabulary: &[String],
+    id: i64,
+    without_model: &str,
+) -> Result<Meeting, SummaryError> {
     let lock = || store.lock().unwrap_or_else(|e| e.into_inner());
     let (meeting, segments) = lock().meeting(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     if meeting.raw_transcript_md.is_none() {
@@ -338,7 +349,10 @@ mod tests {
         for c in &calls {
             assert!(c.len() / CHARS_PER_TOKEN < 4096, "prompt too big: {} chars", c.len());
         }
-        assert_eq!(m.summary_md.unwrap(), format!("## Summary\n- Call {}\n\n## Action items\n- [ ] Priya: Draft release notes (Thursday)\n", calls.len()));
+        assert_eq!(
+            m.summary_md.unwrap(),
+            format!("## Summary\n- Call {}\n\n## Action items\n- [ ] Priya: Draft release notes (Thursday)\n", calls.len())
+        );
     }
 
     #[test]

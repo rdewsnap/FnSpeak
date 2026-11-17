@@ -157,10 +157,22 @@ async fn the_same_email_is_the_same_account_however_they_sign_in() {
 async fn bad_answers_from_google_sign_nobody_in() {
     let s = setup().await;
     let cases = [
-        ("an unverified address", json!({ "iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": false, "exp": 4_102_444_800i64 })),
-        ("a token for another app", json!({ "iss": "https://accounts.google.com", "aud": "someone-else", "email": "x@example.com", "email_verified": true, "exp": 4_102_444_800i64 })),
-        ("another issuer", json!({ "iss": "https://evil.example", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": true, "exp": 4_102_444_800i64 })),
-        ("an expired token", json!({ "iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": true, "exp": 1_000_000_000i64 })),
+        (
+            "an unverified address",
+            json!({ "iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": false, "exp": 4_102_444_800i64 }),
+        ),
+        (
+            "a token for another app",
+            json!({ "iss": "https://accounts.google.com", "aud": "someone-else", "email": "x@example.com", "email_verified": true, "exp": 4_102_444_800i64 }),
+        ),
+        (
+            "another issuer",
+            json!({ "iss": "https://evil.example", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": true, "exp": 4_102_444_800i64 }),
+        ),
+        (
+            "an expired token",
+            json!({ "iss": "https://accounts.google.com", "aud": CLIENT_ID, "email": "x@example.com", "email_verified": true, "exp": 1_000_000_000i64 }),
+        ),
     ];
     for (i, (what, bad)) in cases.into_iter().enumerate() {
         let (verifier, challenge) = pair(&format!("c{i}b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2"));

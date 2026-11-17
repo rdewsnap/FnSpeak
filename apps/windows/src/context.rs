@@ -51,7 +51,9 @@ pub fn friendly_name(path: &str, exe: &str) -> String {
     if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
         return hit.clone();
     }
-    let name = file_description(path).filter(|d| !d.trim().is_empty()).unwrap_or_else(|| exe.trim_end_matches(".exe").trim_end_matches(".EXE").to_string());
+    let name = file_description(path)
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| exe.trim_end_matches(".exe").trim_end_matches(".EXE").to_string());
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_string(), name.clone());
     name
 }
@@ -342,7 +344,16 @@ impl Uia {
         let needle = utf16(needle);
         let Some(start) = (0..=caret.saturating_sub(needle.len())).rev().find(|&i| field[i..].starts_with(&needle)) else { return };
         let now = Instant::now();
-        self.watch = Some(Watch { element, original: field, start, end: start + needle.len(), inserted_at: now, last_check: now, last_region: None, away: false });
+        self.watch = Some(Watch {
+            element,
+            original: field,
+            start,
+            end: start + needle.len(),
+            inserted_at: now,
+            last_check: now,
+            last_region: None,
+            away: false,
+        });
     }
 
     fn tick(&mut self) -> Option<(String, String)> {

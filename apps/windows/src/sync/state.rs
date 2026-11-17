@@ -40,7 +40,15 @@ pub struct Item {
 
 impl Item {
     pub fn new(local_id: i64, owner: &str) -> Item {
-        Item { local_id, fingerprint: String::new(), transcript: None, updated_at: 0, owner: owner.to_string(), team_id: None, started_at: None }
+        Item {
+            local_id,
+            fingerprint: String::new(),
+            transcript: None,
+            updated_at: 0,
+            owner: owner.to_string(),
+            team_id: None,
+            started_at: None,
+        }
     }
 }
 
@@ -62,7 +70,14 @@ pub struct SyncState {
 
 impl SyncState {
     pub fn new(server: &str, user_id: &str, database: &str) -> SyncState {
-        SyncState { server: server.into(), user_id: user_id.into(), database: database.into(), cursor: 0, notes: BTreeMap::new(), meetings: BTreeMap::new() }
+        SyncState {
+            server: server.into(),
+            user_id: user_id.into(),
+            database: database.into(),
+            cursor: 0,
+            notes: BTreeMap::new(),
+            meetings: BTreeMap::new(),
+        }
     }
 
     #[cfg(test)]
@@ -148,12 +163,25 @@ pub mod fingerprint {
     }
 
     pub fn note(n: &LocalNote) -> String {
-        of(&[n.title.clone(), n.body_md.clone(), n.source.clone(), n.tags.join("\u{1E}"), n.pinned.to_string(), n.meeting_id.map(|m| m.to_string()).unwrap_or_default()])
+        of(&[
+            n.title.clone(),
+            n.body_md.clone(),
+            n.source.clone(),
+            n.tags.join("\u{1E}"),
+            n.pinned.to_string(),
+            n.meeting_id.map(|m| m.to_string()).unwrap_or_default(),
+        ])
     }
 
     /// Everything about a meeting except its segments.
     pub fn meeting(m: &LocalMeeting) -> String {
-        let items: Vec<String> = m.action_items.iter().map(|i| [i.owner.clone().unwrap_or_default(), i.task.clone(), i.due.clone().unwrap_or_default(), i.done.to_string()].join("\u{1D}")).collect();
+        let items: Vec<String> = m
+            .action_items
+            .iter()
+            .map(|i| {
+                [i.owner.clone().unwrap_or_default(), i.task.clone(), i.due.clone().unwrap_or_default(), i.done.to_string()].join("\u{1D}")
+            })
+            .collect();
         of(&[
             m.title.clone(),
             m.participants.join("\u{1E}"),
@@ -203,8 +231,21 @@ mod tests {
 
     #[test]
     fn hashes_like_the_mac() {
-        let note = LocalNote { id: 1, created_at: 0, updated_at: 0, title: "T".into(), body_md: "B".into(), source: "quick".into(), meeting_id: Some(4), tags: vec!["a".into(), "b".into()], pinned: true };
-        assert_eq!(fingerprint::note(&note), fingerprint::of(&["T".into(), "B".into(), "quick".into(), "a\u{1E}b".into(), "true".into(), "4".into()]));
+        let note = LocalNote {
+            id: 1,
+            created_at: 0,
+            updated_at: 0,
+            title: "T".into(),
+            body_md: "B".into(),
+            source: "quick".into(),
+            meeting_id: Some(4),
+            tags: vec!["a".into(), "b".into()],
+            pinned: true,
+        };
+        assert_eq!(
+            fingerprint::note(&note),
+            fingerprint::of(&["T".into(), "B".into(), "quick".into(), "a\u{1E}b".into(), "true".into(), "4".into()])
+        );
         let unpinned = LocalNote { pinned: false, meeting_id: None, ..note.clone() };
         assert_ne!(fingerprint::note(&note), fingerprint::note(&unpinned));
         let meeting = LocalMeeting {
@@ -218,7 +259,18 @@ mod tests {
             action_items: vec![LocalActionItem { owner: None, task: "x".into(), due: None, done: false }],
             transcript_md: Some("t".into()),
         };
-        assert_eq!(fingerprint::meeting(&meeting), fingerprint::of(&["M".into(), String::new(), "done".into(), "9".into(), String::new(), "\u{1D}x\u{1D}\u{1D}false".into(), "t".into()]));
+        assert_eq!(
+            fingerprint::meeting(&meeting),
+            fingerprint::of(&[
+                "M".into(),
+                String::new(),
+                "done".into(),
+                "9".into(),
+                String::new(),
+                "\u{1D}x\u{1D}\u{1D}false".into(),
+                "t".into()
+            ])
+        );
         assert_eq!(fingerprint::transcript(&meeting), fingerprint::of(&["t".into()]));
     }
 }

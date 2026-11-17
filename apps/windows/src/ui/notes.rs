@@ -15,7 +15,9 @@ use crate::notes::markdown::{self, Block};
 use crate::notes::{store, text};
 use crate::request::Request;
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder, Vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder, Vec2,
+};
 use fnspeak_core::notes::{HitKind, Note, NoteDraft, NoteSource, SearchHit};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,7 +66,15 @@ struct Editor {
 
 impl Editor {
     fn new(note: &Note) -> Editor {
-        Editor { id: note.id, title: note.title.clone(), body: note.body_md.clone(), tags: note.tags.join(", "), dirty: false, edited: Instant::now(), updated_at: note.updated_at }
+        Editor {
+            id: note.id,
+            title: note.title.clone(),
+            body: note.body_md.clone(),
+            tags: note.tags.join(", "),
+            dirty: false,
+            edited: Instant::now(),
+            updated_at: note.updated_at,
+        }
     }
 
     fn touched(&mut self) {
@@ -166,7 +176,9 @@ fn reload(app: &mut App) {
             match state.notes.iter().find(|n| n.id == editor.id) {
                 // Times are whole seconds, and a title can land in the same
                 // second as the save it follows, so compare the words too.
-                Some(note) if note.updated_at != editor.updated_at || note.title != editor.title || note.body_md != editor.body => state.editor = Some(Editor::new(note)),
+                Some(note) if note.updated_at != editor.updated_at || note.title != editor.title || note.body_md != editor.body => {
+                    state.editor = Some(Editor::new(note))
+                }
                 None if store.note(editor.id).is_none() => state.editor = None,
                 _ => {}
             }
@@ -236,7 +248,8 @@ fn save(app: &mut App) {
     let typed = editor.title.trim().to_string();
     let wants_title = typed.is_empty() && !editor.body.trim().is_empty();
     let title = if typed.is_empty() { fnspeak_core::summary::fallback_title(&editor.body) } else { typed };
-    let draft = NoteDraft { title, body_md: editor.body.clone(), tags: text::merge_tags(&editor.tags, &editor.body), ..store::draft(&note) };
+    let draft =
+        NoteDraft { title, body_md: editor.body.clone(), tags: text::merge_tags(&editor.tags, &editor.body), ..store::draft(&note) };
     let saved = match store.update(editor.id, &draft, &folder) {
         Ok(saved) => {
             // Show what was stored, as the Mac's editor does once a save
@@ -265,7 +278,14 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
         Action::New => {
             flush(app);
             app.notes_page.query.clear();
-            let draft = NoteDraft { title: "Untitled".into(), body_md: String::new(), source: NoteSource::Quick, meeting_id: None, tags: vec![], pinned: false };
+            let draft = NoteDraft {
+                title: "Untitled".into(),
+                body_md: String::new(),
+                source: NoteSource::Quick,
+                meeting_id: None,
+                tags: vec![],
+                pinned: false,
+            };
             if let Some(Ok(note)) = app.data.notes().map(|s| s.create(&draft, &folder)) {
                 app.notes_page.selection = Some(Selection::Note(note.id));
                 tell_webhook(app, &note, true);
@@ -285,7 +305,8 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
         Action::TogglePin(id) => {
             flush(app);
             let Some(store) = app.data.notes() else { return };
-            let pinned = store.note(id).and_then(|note| store.update(id, &NoteDraft { pinned: !note.pinned, ..store::draft(&note) }, &folder).ok());
+            let pinned =
+                store.note(id).and_then(|note| store.update(id, &NoteDraft { pinned: !note.pinned, ..store::draft(&note) }, &folder).ok());
             if let Some(note) = pinned {
                 tell_webhook(app, &note, false);
             }
@@ -341,31 +362,42 @@ fn delete(app: &mut App, id: i64) {
 
 /// "Notes" with New note on the right, clear of the appearance button.
 fn header(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    egui::Frame::new().inner_margin(egui::Margin { left: super::theme::GUTTER as i8, right: 52, top: super::theme::PANEL_INSET as i8, bottom: 12 }).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Notes").font(fonts::title()).color(p().text));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if kit::primary(ui, "New note").on_hover_text("New note (Ctrl+N)").clicked() {
-                    actions.push(Action::New);
-                }
+    egui::Frame::new()
+        .inner_margin(egui::Margin { left: super::theme::GUTTER as i8, right: 52, top: super::theme::PANEL_INSET as i8, bottom: 12 })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Notes").font(fonts::title()).color(p().text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if kit::primary(ui, "New note").on_hover_text("New note (Ctrl+N)").clicked() {
+                        actions.push(Action::New);
+                    }
+                });
             });
         });
-    });
 }
 
 fn list_column(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pal = p();
     egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 8 }).show(ui, |ui| {
-        egui::Frame::new().fill(alpha(pal.text, 0.06)).corner_radius(CornerRadius::same(7)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
-                let width = ui.available_width() - if app.notes_page.query.is_empty() { 0.0 } else { 30.0 };
-                ui.add(egui::TextEdit::singleline(&mut app.notes_page.query).hint_text("Search notes and meetings").frame(egui::Frame::NONE).desired_width(width));
-                if !app.notes_page.query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
-                    app.notes_page.query.clear();
-                }
+        egui::Frame::new()
+            .fill(alpha(pal.text, 0.06))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    kit::glyph(ui, icon::SEARCH, 12.0, pal.text_soft);
+                    let width = ui.available_width() - if app.notes_page.query.is_empty() { 0.0 } else { 30.0 };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.notes_page.query)
+                            .hint_text("Search notes and meetings")
+                            .frame(egui::Frame::NONE)
+                            .desired_width(width),
+                    );
+                    if !app.notes_page.query.is_empty() && kit::icon_button(ui, icon::CLOSE, "Clear").clicked() {
+                        app.notes_page.query.clear();
+                    }
+                });
             });
-        });
     });
     egui::ScrollArea::vertical().id_salt("notes-list").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 12 }).show(ui, |ui| {
@@ -433,8 +465,10 @@ fn note_row(ui: &mut egui::Ui, note: &Note, selection: Option<Selection>, action
     let width = ui.available_width();
     let inner = width - 20.0;
     let pin_room = if note.pinned { 14.0 } else { 0.0 };
-    let title = galley(ui, plain(if note.title.is_empty() { "Untitled" } else { &note.title }, fonts::medium(), pal.text), inner - pin_room, 1);
-    let preview = galley(ui, plain(&text::preview(&note.title, &note.body_md), FontId::new(12.0, FontFamily::Proportional), pal.text_soft), inner, 2);
+    let title =
+        galley(ui, plain(if note.title.is_empty() { "Untitled" } else { &note.title }, fonts::medium(), pal.text), inner - pin_room, 1);
+    let preview =
+        galley(ui, plain(&text::preview(&note.title, &note.body_md), FontId::new(12.0, FontFamily::Proportional), pal.text_soft), inner, 2);
     let mut caption = relative_time(note.updated_at);
     if !note.tags.is_empty() {
         caption = format!("{caption}   {}", note.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
@@ -447,7 +481,13 @@ fn note_row(ui: &mut egui::Ui, note: &Note, selection: Option<Selection>, action
     let left = rect.left() + 10.0;
     let mut y = rect.top() + 7.0;
     if note.pinned {
-        ui.painter().text(egui::pos2(left + 5.0, y + title.size().y / 2.0), Align2::CENTER_CENTER, icon::PIN, fonts::icon(10.0), pal.warning);
+        ui.painter().text(
+            egui::pos2(left + 5.0, y + title.size().y / 2.0),
+            Align2::CENTER_CENTER,
+            icon::PIN,
+            fonts::icon(10.0),
+            pal.warning,
+        );
     }
     let title_height = title.size().y;
     ui.painter().galley(egui::pos2(left + pin_room, y), title, pal.text);
@@ -521,7 +561,13 @@ fn hit_row(ui: &mut egui::Ui, hit: &SearchHit, selected: bool, action: Action, a
         HitKind::Segment => icon::QUOTE,
     };
     let top = rect.top() + 6.0;
-    ui.painter().text(egui::pos2(rect.left() + 17.0, top + title.size().y / 2.0), Align2::CENTER_CENTER, glyph, fonts::icon(12.0), pal.text_soft);
+    ui.painter().text(
+        egui::pos2(rect.left() + 17.0, top + title.size().y / 2.0),
+        Align2::CENTER_CENTER,
+        glyph,
+        fonts::icon(12.0),
+        pal.text_soft,
+    );
     let title_height = title.size().y;
     ui.painter().galley(egui::pos2(rect.left() + 30.0, top), title, pal.text);
     ui.painter().galley(egui::pos2(rect.left() + 30.0, top + title_height + 1.0), snippet, pal.text_soft);
@@ -560,7 +606,8 @@ fn meta(note: &Note, body: &str) -> String {
         NoteSource::Dictation => "From dictation",
         NoteSource::Meeting => "From a meeting",
     };
-    let created = Local.timestamp_opt(note.created_at, 0).single().map(|t| t.format("%b %-d, %Y at %-I:%M %p").to_string()).unwrap_or_default();
+    let created =
+        Local.timestamp_opt(note.created_at, 0).single().map(|t| t.format("%b %-d, %Y at %-I:%M %p").to_string()).unwrap_or_default();
     let words = text::word_count(body);
     format!("{source} · {created} · {words} {}", if words == 1 { "word" } else { "words" })
 }
@@ -569,7 +616,11 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pal = p();
     let export_on = !app.settings.notes_export_folder.is_empty();
     let preview = app.settings.notes_preview;
-    let Some(note) = app.notes_page.editor.as_ref().and_then(|e| app.notes_page.notes.iter().find(|n| n.id == e.id).cloned().or_else(|| app.data.notes().and_then(|s| s.note(e.id)))) else {
+    let Some(note) =
+        app.notes_page.editor.as_ref().and_then(|e| {
+            app.notes_page.notes.iter().find(|n| n.id == e.id).cloned().or_else(|| app.data.notes().and_then(|s| s.note(e.id)))
+        })
+    else {
         return;
     };
     let mut toggle_preview = false;
@@ -589,10 +640,22 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
                 if kit::icon_button(ui, icon::COPY, "Copy as Markdown").clicked() {
                     actions.push(Action::CopyMarkdown);
                 }
-                if kit::icon_button(ui, if note.pinned { icon::UNPIN } else { icon::PIN }, if note.pinned { "Unpin" } else { "Pin to the top" }).clicked() {
+                if kit::icon_button(
+                    ui,
+                    if note.pinned { icon::UNPIN } else { icon::PIN },
+                    if note.pinned { "Unpin" } else { "Pin to the top" },
+                )
+                .clicked()
+                {
                     actions.push(Action::TogglePin(note.id));
                 }
-                if kit::icon_button(ui, if preview { icon::EDIT } else { icon::SHOW }, if preview { "Edit Markdown" } else { "Show preview" }).clicked() {
+                if kit::icon_button(
+                    ui,
+                    if preview { icon::EDIT } else { icon::SHOW },
+                    if preview { "Edit Markdown" } else { "Show preview" },
+                )
+                .clicked()
+                {
                     toggle_preview = true;
                 }
             });
@@ -604,14 +667,27 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let Some(editor) = app.notes_page.editor.as_mut() else { return };
     egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 2, bottom: 6 }).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
-        let title = egui::TextEdit::singleline(&mut editor.title).hint_text("Title (leave empty to have one written)").font(FontId::new(20.0, fonts::semibold())).frame(egui::Frame::NONE).desired_width(f32::INFINITY);
+        let title = egui::TextEdit::singleline(&mut editor.title)
+            .hint_text("Title (leave empty to have one written)")
+            .font(FontId::new(20.0, fonts::semibold()))
+            .frame(egui::Frame::NONE)
+            .desired_width(f32::INFINITY);
         if ui.add(title).changed() {
             editor.touched();
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new("#").font(fonts::support()).color(pal.text_faint));
             let room = (ui.available_width() - 290.0).max(120.0);
-            if ui.add(egui::TextEdit::singleline(&mut editor.tags).hint_text("Add tags").font(fonts::support()).frame(egui::Frame::NONE).desired_width(room)).changed() {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut editor.tags)
+                        .hint_text("Add tags")
+                        .font(fonts::support())
+                        .frame(egui::Frame::NONE)
+                        .desired_width(room),
+                )
+                .changed()
+            {
                 editor.touched();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -630,7 +706,11 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
                 }
             } else {
                 let size = Vec2::new(ui.available_width(), (ui.available_height() - 4.0).max(200.0));
-                let body = egui::TextEdit::multiline(&mut editor.body).font(FontId::new(14.0, FontFamily::Proportional)).frame(egui::Frame::NONE).desired_width(f32::INFINITY).min_size(size);
+                let body = egui::TextEdit::multiline(&mut editor.body)
+                    .font(FontId::new(14.0, FontFamily::Proportional))
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY)
+                    .min_size(size);
                 if ui.add(body).changed() {
                     editor.touched();
                 }
@@ -644,7 +724,12 @@ fn inline_job(text: &str, size: f32, color: Color32, strike: bool) -> LayoutJob 
     let pal = p();
     let mut job = LayoutJob::default();
     for span in markdown::inline(text) {
-        let mut format = TextFormat { font_id: FontId::new(size, if span.bold { fonts::semibold() } else { FontFamily::Proportional }), color, italics: span.italic, ..Default::default() };
+        let mut format = TextFormat {
+            font_id: FontId::new(size, if span.bold { fonts::semibold() } else { FontFamily::Proportional }),
+            color,
+            italics: span.italic,
+            ..Default::default()
+        };
         if span.code {
             format.font_id = FontId::new(size - 1.5, FontFamily::Monospace);
             format.background = alpha(pal.text_soft, 0.14);
@@ -679,14 +764,22 @@ pub(super) fn markdown_preview(ui: &mut egui::Ui, body: &str, tickable: bool) ->
                     2 => 18.0,
                     _ => 15.0,
                 };
-                ui.add(egui::Label::new(RichText::new(text).font(FontId::new(size, fonts::semibold())).color(pal.text)).wrap().selectable(true));
+                ui.add(
+                    egui::Label::new(RichText::new(text).font(FontId::new(size, fonts::semibold())).color(pal.text))
+                        .wrap()
+                        .selectable(true),
+                );
             }
             Block::Task { done, text, line, indent } => {
                 ui.horizontal(|ui| {
                     ui.add_space(indent as f32 * 16.0);
                     let glyph = if done { icon::CHECKBOX_ON } else { icon::CHECKBOX };
                     let tint = if done { pal.accent } else { pal.text_soft };
-                    let response = ui.add(egui::Label::new(RichText::new(glyph).font(fonts::icon(13.0)).color(tint)).sense(if tickable { Sense::click() } else { Sense::hover() }));
+                    let response = ui.add(egui::Label::new(RichText::new(glyph).font(fonts::icon(13.0)).color(tint)).sense(if tickable {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    }));
                     if tickable && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         ticked = Some(line);
                     }
@@ -715,10 +808,18 @@ pub(super) fn markdown_preview(ui: &mut egui::Ui, body: &str, tickable: bool) ->
                 });
             }
             Block::Code(text) => {
-                egui::Frame::new().fill(alpha(pal.text_soft, 0.1)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(text).font(FontId::new(12.0, FontFamily::Monospace)).color(pal.text)).wrap().selectable(true));
-                });
+                egui::Frame::new()
+                    .fill(alpha(pal.text_soft, 0.1))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(RichText::new(text).font(FontId::new(12.0, FontFamily::Monospace)).color(pal.text))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
             }
             Block::Paragraph(text) => styled(ui, &text, 14.0, pal.text, false),
             Block::Blank => ui.add_space(4.0),
@@ -737,16 +838,22 @@ fn toast(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
     let pal = p();
     let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
     egui::Area::new(egui::Id::unique("notes-undo-toast")).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0)).show(ctx, |ui| {
-        egui::Frame::new().fill(pal.raised).stroke(Stroke::new(1.0, pal.line)).corner_radius(CornerRadius::same(16)).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let shown: String = if title.chars().count() > 40 { format!("{}…", title.chars().take(39).collect::<String>()) } else { title };
-                ui.label(RichText::new(format!("Deleted \u{201C}{shown}\u{201D}")).font(fonts::body()).color(pal.text));
-                if kit::text_link(ui, "Undo").on_hover_text("Undo (Ctrl+Z)").clicked() {
-                    actions.push(Action::Undo);
-                }
+        egui::Frame::new()
+            .fill(pal.raised)
+            .stroke(Stroke::new(1.0, pal.line))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let shown: String =
+                        if title.chars().count() > 40 { format!("{}…", title.chars().take(39).collect::<String>()) } else { title };
+                    ui.label(RichText::new(format!("Deleted \u{201C}{shown}\u{201D}")).font(fonts::body()).color(pal.text));
+                    if kit::text_link(ui, "Undo").on_hover_text("Undo (Ctrl+Z)").clicked() {
+                        actions.push(Action::Undo);
+                    }
+                });
             });
-        });
     });
 }
 
@@ -754,7 +861,13 @@ fn toast(app: &mut App, ctx: &egui::Context, actions: &mut Vec<Action>) {
 /// undo a delete and Delete to delete the open note.
 fn shortcuts(app: &App, ctx: &egui::Context, actions: &mut Vec<Action>) {
     let typing = ctx.memory(|m| m.focused().is_some());
-    let (new, undo, delete) = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::N), i.modifiers.command && i.key_pressed(egui::Key::Z), i.key_pressed(egui::Key::Delete)));
+    let (new, undo, delete) = ctx.input(|i| {
+        (
+            i.modifiers.command && i.key_pressed(egui::Key::N),
+            i.modifiers.command && i.key_pressed(egui::Key::Z),
+            i.key_pressed(egui::Key::Delete),
+        )
+    });
     if new {
         actions.push(Action::New);
     }

@@ -43,7 +43,19 @@ fn read(key: &str, name: Option<&str>) -> Option<String> {
     let name_ptr = name.as_ref().map(|n| PCWSTR(n.as_ptr())).unwrap_or(PCWSTR::null());
     let mut buf = vec![0u16; 1024];
     let mut size = (buf.len() * 2) as u32;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), name_ptr, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) }.ok().ok()?;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            name_ptr,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
     Some(String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
 }
 
@@ -51,5 +63,15 @@ fn write(key: &str, name: Option<&str>, value: &str) -> windows::core::Result<()
     let name = name.map(HSTRING::from);
     let name_ptr = name.as_ref().map(|n| PCWSTR(n.as_ptr())).unwrap_or(PCWSTR::null());
     let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), name_ptr, REG_SZ.0, Some(wide.as_ptr() as *const _), (wide.len() * 2) as u32) }.ok()
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            name_ptr,
+            REG_SZ.0,
+            Some(wide.as_ptr() as *const _),
+            (wide.len() * 2) as u32,
+        )
+    }
+    .ok()
 }

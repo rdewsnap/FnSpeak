@@ -123,7 +123,8 @@ fn switching_app_knowledge_off_changes_nothing() {
         .enumerate()
         .filter(|(_, case)| case.group == "converts")
         .filter_map(|(index, case)| {
-            let mut pipeline = Pipeline::new(Box::new(FixedTranscript(String::new())), VocabIndex::in_memory().unwrap(), CleanupMode::FilterOnly);
+            let mut pipeline =
+                Pipeline::new(Box::new(FixedTranscript(String::new())), VocabIndex::in_memory().unwrap(), CleanupMode::FilterOnly);
             pipeline.apps.enabled = false;
             let ctx = DictationContext { app_id: case.app.clone(), window_title: case.title.clone(), ..Default::default() };
             let got = pipeline.clean(&case.heard, &ctx).unwrap().text;

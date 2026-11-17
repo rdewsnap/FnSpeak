@@ -191,9 +191,7 @@ async fn openai_upstream_gets_reasoning_effort_on_cleanup_only() {
 
     let (status, body) = app.post("/v1/cleanup", &token, dictation()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body) = app
-        .post("/v1/summarize", &token, json!({ "title": "Sync", "transcript": "[00:00:01] Me: ship Friday?" }))
-        .await;
+    let (status, body) = app.post("/v1/summarize", &token, json!({ "title": "Sync", "transcript": "[00:00:01] Me: ship Friday?" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
     let seen = seen.lock().unwrap();

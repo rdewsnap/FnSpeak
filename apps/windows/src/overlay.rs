@@ -50,7 +50,10 @@ pub enum State {
     Hidden,
     /// Nothing happening, with "Show pill when idle" on.
     Idle,
-    Listening { hands_free: bool, key: String },
+    Listening {
+        hands_free: bool,
+        key: String,
+    },
     Working,
     Pasted,
     Message(String),
@@ -220,11 +223,22 @@ impl Canvas {
 
     fn present(&self, window: HWND, x: i32, y: i32) {
         unsafe {
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend =
+                BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
             let at = POINT { x, y };
             let size = SIZE { cx: self.width, cy: self.height };
             let origin = POINT { x: 0, y: 0 };
-            let _ = UpdateLayeredWindow(window, None, Some(&at), Some(&size), Some(self.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
+            let _ = UpdateLayeredWindow(
+                window,
+                None,
+                Some(&at),
+                Some(&size),
+                Some(self.dc),
+                Some(&origin),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
         }
     }
 }
@@ -252,7 +266,22 @@ struct Fonts {
 impl Fonts {
     fn new(scale: f32) -> Fonts {
         let make = |px: f32, weight: i32, face: PCWSTR| unsafe {
-            CreateFontW(-(px * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, face)
+            CreateFontW(
+                -(px * scale).round() as i32,
+                0,
+                0,
+                0,
+                weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                face,
+            )
         };
         // Segoe Fluent Icons is Windows 11's; MDL2 has the same glyphs on 10.
         let icon_face = if font_exists("Segoe Fluent Icons") { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
@@ -340,7 +369,13 @@ const ICON_CALENDAR: &str = "\u{E787}";
 fn register_class(name: PCWSTR, proc_: WNDPROC) {
     unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
-        let class = WNDCLASSW { lpfnWndProc: proc_, hInstance: instance.into(), lpszClassName: name, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+        let class = WNDCLASSW {
+            lpfnWndProc: proc_,
+            hInstance: instance.into(),
+            lpszClassName: name,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
         RegisterClassW(&class);
     }
 }
@@ -425,7 +460,21 @@ impl Pill {
     pub fn new(owner: HWND, look: Look) -> Box<Pill> {
         register_class(w!("FnSpeakPill"), Some(pill_proc));
         let window = create_layered(w!("FnSpeakPill"), w!("FnSpeak pill"), owner);
-        let mut pill = Box::new(Pill { window, owner, state: State::Hidden, look, level: 0.0, expanded: false, buttons: vec![], frame: RECT::default(), shown_at: Instant::now(), spinner: 0, meeting_since: None, prompt: None, drawn_second: 0 });
+        let mut pill = Box::new(Pill {
+            window,
+            owner,
+            state: State::Hidden,
+            look,
+            level: 0.0,
+            expanded: false,
+            buttons: vec![],
+            frame: RECT::default(),
+            shown_at: Instant::now(),
+            spinner: 0,
+            meeting_since: None,
+            prompt: None,
+            drawn_second: 0,
+        });
         unsafe { PILL = Some(&mut *pill as *mut Pill) };
         pill.show(State::Hidden);
         pill
@@ -434,7 +483,10 @@ impl Pill {
     /// Not listening or working: what Overlay.isIdle counts on the Mac, so a
     /// "Learned" note can replace a Pasted, message or error pill.
     pub fn is_idle(&self) -> bool {
-        matches!(self.state, State::Hidden | State::Idle | State::Meeting | State::Pasted | State::Message(_) | State::Error(_) | State::Learned(_))
+        matches!(
+            self.state,
+            State::Hidden | State::Idle | State::Meeting | State::Pasted | State::Message(_) | State::Error(_) | State::Learned(_)
+        )
     }
 
     /// Rest on the meeting state from now on, as Overlay.showMeeting does.
@@ -463,7 +515,6 @@ impl Pill {
             self.show(State::Hidden);
         }
     }
-
 
     pub fn set_look(&mut self, look: Look) {
         if look != self.look {
@@ -539,7 +590,9 @@ impl Pill {
         let probe = Canvas::new(1, 1);
         let Some(probe) = probe else { return };
         let (label, icon, icon_color): (String, Option<&str>, COLORREF) = match &self.state {
-            State::Listening { hands_free, key } => (if *hands_free { format!("Listening — press {key} to finish") } else { "Listening".into() }, None, rgb(255, 255, 255)),
+            State::Listening { hands_free, key } => {
+                (if *hands_free { format!("Listening — press {key} to finish") } else { "Listening".into() }, None, rgb(255, 255, 255))
+            }
             State::Working => ("Cleaning up".into(), None, rgb(255, 255, 255)),
             State::Pasted => ("Pasted".into(), Some(ICON_CHECK), rgb(52, 199, 89)),
             State::Message(t) => (t.clone(), None, rgb(255, 255, 255)),
@@ -552,7 +605,8 @@ impl Pill {
         text_w = text_w.min(max_text);
         // The record prompt: what it is, Record, and a close button.
         let prompt = self.prompt.as_ref().filter(|_| self.state == State::Idle).map(|p| {
-            let title = if p.title.chars().count() > 30 { format!("{}…", p.title.chars().take(29).collect::<String>()) } else { p.title.clone() };
+            let title =
+                if p.title.chars().count() > 30 { format!("{}…", p.title.chars().take(29).collect::<String>()) } else { p.title.clone() };
             let label = if p.when.is_empty() { format!("On a call? {title}") } else { format!("{title} · {}", p.when) };
             let (w, h) = measure(probe.dc, fonts.text, &label);
             (label, w, h, measure(probe.dc, fonts.bold, &p.action).0 + s(18.0))
@@ -560,7 +614,8 @@ impl Pill {
         let prompt_action = self.prompt.as_ref().map(|p| p.action.clone()).unwrap_or_default();
         let prompt_icon = if self.prompt.as_ref().is_some_and(|p| !p.when.is_empty()) { ICON_CALENDAR } else { ICON_RECORD };
         // The meeting pill's clock, for when it's open under the pointer.
-        let clock = self.meeting_since.map(|since| crate::meetings::text::timestamp(since.elapsed().as_millis() as i64)).unwrap_or_default();
+        let clock =
+            self.meeting_since.map(|since| crate::meetings::text::timestamp(since.elapsed().as_millis() as i64)).unwrap_or_default();
         let (clock_w, clock_h) = measure(probe.dc, fonts.small_text, &clock);
         let lead = match &self.state {
             State::Listening { .. } => s(3.0) * 5 + s(2.0) * 4,
@@ -575,7 +630,11 @@ impl Pill {
         let (width, height, radius) = if let Some((_, w, h, record_w)) = &prompt {
             (s(12.0) + s(14.0) + s(8.0) + w + s(8.0) + record_w + s(4.0) + s(16.0) + s(6.0), s(6.0) * 2 + (*h).max(s(22.0)), 0)
         } else if self.state == State::Meeting {
-            let (w, h) = if self.expanded { (s(8.0) + s(6.0) + s(5.0) + clock_w + s(8.0), s(6.0) * 2 + clock_h.max(s(6.0))) } else { (s(9.0) + s(6.0) + s(5.0) + s(13.0) + s(9.0), s(4.25) * 2 + s(6.0)) };
+            let (w, h) = if self.expanded {
+                (s(8.0) + s(6.0) + s(5.0) + clock_w + s(8.0), s(6.0) * 2 + clock_h.max(s(6.0)))
+            } else {
+                (s(9.0) + s(6.0) + s(5.0) + s(13.0) + s(9.0), s(4.25) * 2 + s(6.0))
+            };
             let radius = if self.expanded { s(16.0) } else { s(12.0) };
             if on_side && !self.expanded {
                 (h, w, radius)
@@ -629,9 +688,21 @@ impl Pill {
             State::Idle if prompt.is_some() => {
                 let Some((label, w, _, record_w)) = &prompt else { return };
                 let mut left = s(12.0);
-                canvas.text(fonts.icons, prompt_icon, RECT { left, top: 0, right: left + s(14.0), bottom: height }, rgb(178, 178, 178), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                canvas.text(
+                    fonts.icons,
+                    prompt_icon,
+                    RECT { left, top: 0, right: left + s(14.0), bottom: height },
+                    rgb(178, 178, 178),
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
                 left += s(14.0) + s(8.0);
-                canvas.text(fonts.text, label, RECT { left, top: 0, right: left + w, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                canvas.text(
+                    fonts.text,
+                    label,
+                    RECT { left, top: 0, right: left + w, bottom: height },
+                    white,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
                 left += w + s(8.0);
                 let record = RECT { left, top: mid - s(11.0), right: left + record_w, bottom: mid + s(11.0) };
                 canvas.rounded(record, s(11.0), rgb(64, 64, 64));
@@ -645,20 +716,39 @@ impl Pill {
             State::Meeting => {
                 // A red dot, then the wave, or under the pointer how long it's been.
                 let dot = s(6.0);
-                let (dx, dy) = if on_side && !self.expanded { ((width - dot) / 2, s(9.0)) } else { (if self.expanded { s(8.0) } else { s(9.0) }, (height - dot) / 2) };
+                let (dx, dy) = if on_side && !self.expanded {
+                    ((width - dot) / 2, s(9.0))
+                } else {
+                    (if self.expanded { s(8.0) } else { s(9.0) }, (height - dot) / 2)
+                };
                 canvas.rounded(RECT { left: dx, top: dy, right: dx + dot, bottom: dy + dot }, dot / 2, rgb(255, 59, 48));
                 if self.expanded {
                     let left = dx + dot + s(5.0);
-                    canvas.text(fonts.small_text, &clock, RECT { left, top: 0, right: width, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    canvas.text(
+                        fonts.small_text,
+                        &clock,
+                        RECT { left, top: 0, right: width, bottom: height },
+                        white,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    );
                 } else {
                     let (len, amp) = (s(13.0) as f32, s(1.25) as f32);
                     let start = if on_side { (dy + dot + s(5.0)) as f32 } else { (dx + dot + s(5.0)) as f32 };
                     for i in 0..=32 {
                         let t = i as f32 / 32.0;
                         let wave = (t * 4.0 * std::f32::consts::PI).sin() * amp;
-                        let (px, py) = if on_side { (width as f32 / 2.0 - wave, start + t * len) } else { (start + t * len, mid as f32 - wave) };
+                        let (px, py) =
+                            if on_side { (width as f32 / 2.0 - wave, start + t * len) } else { (start + t * len, mid as f32 - wave) };
                         let r = (scale * 0.65).max(0.6);
-                        canvas.fill(RECT { left: (px - r) as i32, top: (py - r) as i32, right: (px + r).ceil() as i32, bottom: (py + r).ceil() as i32 }, rgb(191, 191, 191));
+                        canvas.fill(
+                            RECT {
+                                left: (px - r) as i32,
+                                top: (py - r) as i32,
+                                right: (px + r).ceil() as i32,
+                                bottom: (py + r).ceil() as i32,
+                            },
+                            rgb(191, 191, 191),
+                        );
                     }
                 }
                 self.buttons.push((RECT { left: 0, top: 0, right: width, bottom: height }, CLICK_MEETING_PILL));
@@ -669,7 +759,11 @@ impl Pill {
                 let actions = [(ICON_MIC, CLICK_DICTATE, true), (ICON_NOTE, CLICK_NOTE, true), (ICON_MEETING, CLICK_MEETING, true)];
                 for (i, (glyph, code, enabled)) in actions.iter().enumerate() {
                     let offset = s(3.0) + i as i32 * (button + s(2.0));
-                    let rect = if on_side { RECT { left: s(3.0), top: offset, right: s(3.0) + button, bottom: offset + button } } else { RECT { left: offset, top: s(3.0), right: offset + button, bottom: s(3.0) + button } };
+                    let rect = if on_side {
+                        RECT { left: s(3.0), top: offset, right: s(3.0) + button, bottom: offset + button }
+                    } else {
+                        RECT { left: offset, top: s(3.0), right: offset + button, bottom: s(3.0) + button }
+                    };
                     let color = if *enabled { rgb(255, 255, 255) } else { rgb(110, 110, 110) };
                     canvas.text(fonts.icons, glyph, rect, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     self.buttons.push((rect, *code));
@@ -682,9 +776,13 @@ impl Pill {
                     let t = i as f32 / 48.0;
                     let along = (if on_side { height } else { width }) as f32 / 2.0 - len / 2.0 + t * len;
                     let across = mid as f32 - (t * 4.0 * std::f32::consts::PI).sin() * amp;
-                    let (px, py) = if on_side { (width as f32 / 2.0 - (t * 4.0 * std::f32::consts::PI).sin() * amp, along) } else { (along, across) };
+                    let (px, py) =
+                        if on_side { (width as f32 / 2.0 - (t * 4.0 * std::f32::consts::PI).sin() * amp, along) } else { (along, across) };
                     let r = (scale * 0.65).max(0.6);
-                    canvas.fill(RECT { left: (px - r) as i32, top: (py - r) as i32, right: (px + r).ceil() as i32, bottom: (py + r).ceil() as i32 }, rgb(153, 153, 153));
+                    canvas.fill(
+                        RECT { left: (px - r) as i32, top: (py - r) as i32, right: (px + r).ceil() as i32, bottom: (py + r).ceil() as i32 },
+                        rgb(153, 153, 153),
+                    );
                 }
             }
             State::Listening { .. } => {
@@ -693,9 +791,19 @@ impl Pill {
                     let shade = if self.level > threshold { 242 } else { 77 };
                     let bar_h = s(6.0 + (i % 3) as f32 * 4.0);
                     let left = content_left + i * (s(3.0) + s(2.0));
-                    canvas.rounded(RECT { left, top: mid - bar_h / 2, right: left + s(3.0), bottom: mid + bar_h / 2 }, s(1.5), rgb(shade, shade, shade));
+                    canvas.rounded(
+                        RECT { left, top: mid - bar_h / 2, right: left + s(3.0), bottom: mid + bar_h / 2 },
+                        s(1.5),
+                        rgb(shade, shade, shade),
+                    );
                 }
-                canvas.text(fonts.text, &label, RECT { left: content_left + lead + s(8.0), top: 0, right: width - s(14.0), bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                canvas.text(
+                    fonts.text,
+                    &label,
+                    RECT { left: content_left + lead + s(8.0), top: 0, right: width - s(14.0), bottom: height },
+                    white,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
             }
             State::Working => {
                 const FADE: [f32; 8] = [1.0, 0.82, 0.66, 0.52, 0.40, 0.31, 0.25, 0.22];
@@ -707,20 +815,43 @@ impl Pill {
                     let (ox, oy) = (angle.sin() * 4.6 * scale, -angle.cos() * 4.6 * scale);
                     let r = 1.1 * scale;
                     canvas.rounded(
-                        RECT { left: (cx + ox - r) as i32, top: (mid as f32 + oy - r) as i32, right: (cx + ox + r) as i32, bottom: (mid as f32 + oy + r) as i32 },
+                        RECT {
+                            left: (cx + ox - r) as i32,
+                            top: (mid as f32 + oy - r) as i32,
+                            right: (cx + ox + r) as i32,
+                            bottom: (mid as f32 + oy + r) as i32,
+                        },
                         r as i32,
                         rgb(shade, shade, shade),
                     );
                 }
-                canvas.text(fonts.text, &label, RECT { left: content_left + lead + s(8.0), top: 0, right: width - s(14.0), bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                canvas.text(
+                    fonts.text,
+                    &label,
+                    RECT { left: content_left + lead + s(8.0), top: 0, right: width - s(14.0), bottom: height },
+                    white,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
             }
             _ => {
                 let mut left = content_left;
                 if let Some(glyph) = icon {
-                    canvas.text(fonts.icons, glyph, RECT { left, top: 0, right: left + lead, bottom: height }, icon_color, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    canvas.text(
+                        fonts.icons,
+                        glyph,
+                        RECT { left, top: 0, right: left + lead, bottom: height },
+                        icon_color,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    );
                     left += lead + s(8.0);
                 }
-                canvas.text(fonts.text, &label, RECT { left, top: 0, right: width - s(14.0) - undo_w, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                canvas.text(
+                    fonts.text,
+                    &label,
+                    RECT { left, top: 0, right: width - s(14.0) - undo_w, bottom: height },
+                    white,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
                 if undo_w > 0 {
                     let rect = RECT { left: width - s(14.0) - undo_w + s(10.0), top: 0, right: width - s(14.0), bottom: height };
                     canvas.text(fonts.bold, "Undo", rect, rgb(153, 153, 153), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -766,7 +897,10 @@ impl Pill {
                 if inside != self.expanded && opens {
                     self.expanded = inside;
                     self.redraw();
-                } else if self.state == State::Meeting && self.expanded && self.meeting_since.is_some_and(|s| s.elapsed().as_secs() != self.drawn_second) {
+                } else if self.state == State::Meeting
+                    && self.expanded
+                    && self.meeting_since.is_some_and(|s| s.elapsed().as_secs() != self.drawn_second)
+                {
                     // The open meeting pill's clock ticks.
                     self.redraw();
                 }
@@ -840,7 +974,8 @@ impl CopyBar {
         register_class(w!("FnSpeakCopyBar"), Some(bar_proc));
         let window = create_layered(w!("FnSpeakCopyBar"), w!("FnSpeak copy bar"), owner);
         set_click_through(window, false);
-        let mut bar = Box::new(CopyBar { window, owner, text: String::new(), copied: false, note: NoteState::Idle, buttons: vec![], shown: false });
+        let mut bar =
+            Box::new(CopyBar { window, owner, text: String::new(), copied: false, note: NoteState::Idle, buttons: vec![], shown: false });
         unsafe { BAR = Some(&mut *bar as *mut CopyBar) };
         bar
     }
@@ -914,12 +1049,30 @@ impl CopyBar {
         let Some(canvas) = Canvas::new(width, height) else { return };
         let mut canvas = canvas;
         let faint = rgb(166, 166, 166);
-        canvas.text(fonts.small_icons, ICON_CURSOR, RECT { left: pad, top: pad, right: pad + s(16.0), bottom: pad + header_h }, faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        canvas.text(fonts.bold, "No text box was selected", RECT { left: pad + s(18.0), top: pad, right: width - pad - s(20.0), bottom: pad + header_h }, faint, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.text(
+            fonts.small_icons,
+            ICON_CURSOR,
+            RECT { left: pad, top: pad, right: pad + s(16.0), bottom: pad + header_h },
+            faint,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        canvas.text(
+            fonts.bold,
+            "No text box was selected",
+            RECT { left: pad + s(18.0), top: pad, right: width - pad - s(20.0), bottom: pad + header_h },
+            faint,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
         let close = RECT { left: width - pad - s(20.0), top: pad, right: width - pad, bottom: pad + header_h };
         canvas.text(fonts.small_icons, ICON_CLOSE, close, faint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         let body_top = pad + header_h + s(10.0);
-        canvas.text(fonts.text, &self.text, RECT { left: pad, top: body_top, right: width - pad, bottom: body_top + text_h }, rgb(255, 255, 255), DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+        canvas.text(
+            fonts.text,
+            &self.text,
+            RECT { left: pad, top: body_top, right: width - pad, bottom: body_top + text_h },
+            rgb(255, 255, 255),
+            DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
         let buttons_top = body_top + text_h + s(10.0);
         let half = (text_width - s(8.0)) / 2;
         let copy = RECT { left: pad, top: buttons_top, right: pad + half, bottom: buttons_top + button_h };
@@ -931,8 +1084,20 @@ impl CopyBar {
         let glyph_w = s(18.0);
         let word_w = measure(canvas.dc, fonts.bold, word.trim()).0;
         let start = copy.left + (half - glyph_w - word_w) / 2;
-        canvas.text(fonts.small_icons, glyph, RECT { left: start, top: copy.top, right: start + glyph_w, bottom: copy.bottom }, rgb(0, 0, 0), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        canvas.text(fonts.bold, word.trim(), RECT { left: start + glyph_w, top: copy.top, right: copy.right, bottom: copy.bottom }, rgb(0, 0, 0), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.text(
+            fonts.small_icons,
+            glyph,
+            RECT { left: start, top: copy.top, right: start + glyph_w, bottom: copy.bottom },
+            rgb(0, 0, 0),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        canvas.text(
+            fonts.bold,
+            word.trim(),
+            RECT { left: start + glyph_w, top: copy.top, right: copy.right, bottom: copy.bottom },
+            rgb(0, 0, 0),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
         let (note_glyph, note_word) = match self.note {
             NoteState::Idle => (ICON_NOTE, "Add to notes"),
             NoteState::Added => (ICON_CHECK, "Added"),
@@ -940,8 +1105,20 @@ impl CopyBar {
         };
         let note_w = measure(canvas.dc, fonts.bold, note_word).0;
         let note_start = note.left + (note.right - note.left - glyph_w - note_w) / 2;
-        canvas.text(fonts.small_icons, note_glyph, RECT { left: note_start, top: note.top, right: note_start + glyph_w, bottom: note.bottom }, rgb(255, 255, 255), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        canvas.text(fonts.bold, note_word, RECT { left: note_start + glyph_w, top: note.top, right: note.right, bottom: note.bottom }, rgb(255, 255, 255), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.text(
+            fonts.small_icons,
+            note_glyph,
+            RECT { left: note_start, top: note.top, right: note_start + glyph_w, bottom: note.bottom },
+            rgb(255, 255, 255),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        canvas.text(
+            fonts.bold,
+            note_word,
+            RECT { left: note_start + glyph_w, top: note.top, right: note.right, bottom: note.bottom },
+            rgb(255, 255, 255),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
         self.buttons = vec![(close, CLICK_CLOSE_BAR), (copy, CLICK_COPY), (note, CLICK_ADD_NOTE)];
         canvas.cut(Shape { rect: (0.0, 0.0, width as f32, height as f32), radius: s(16.0) as f32, border: 0.5 * scale, border_alpha: 0.9 });
         // On the right edge, centred top to bottom.

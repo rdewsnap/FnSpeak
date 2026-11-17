@@ -89,11 +89,7 @@ async fn fake_llm(status: StatusCode) -> (String, Llm) {
 
 fn app_config(stt: Option<&str>, llm: Option<&str>) -> Config {
     let mut config = Config::for_tests();
-    config.stt = stt.map(|url| SttConfig {
-        base_url: url.to_string(),
-        api_key: "stt-test".into(),
-        model: "whisper-large-v3-turbo".into(),
-    });
+    config.stt = stt.map(|url| SttConfig { base_url: url.to_string(), api_key: "stt-test".into(), model: "whisper-large-v3-turbo".into() });
     config.llm = llm.map(|url| LlmConfig {
         provider: LlmProvider::Anthropic,
         base_url: url.to_string(),

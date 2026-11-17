@@ -170,9 +170,14 @@ mod tests {
     #[test]
     fn word_pieces_join_into_words_with_their_start() {
         let tokens: Vec<(String, f32)> =
-            [(" The", 0.24), (" lau", 0.48), ("n", 0.56), ("ch", 0.64), (" is", 0.88), (" Fri", 1.04), ("day", 1.2), (".", 1.36)].map(|(t, s)| (t.to_string(), s)).into();
+            [(" The", 0.24), (" lau", 0.48), ("n", 0.56), ("ch", 0.64), (" is", 0.88), (" Fri", 1.04), ("day", 1.2), (".", 1.36)]
+                .map(|(t, s)| (t.to_string(), s))
+                .into();
         let words = words(&tokens);
-        assert_eq!(words.iter().map(|w| (w.word.as_str(), w.start)).collect::<Vec<_>>(), [("The", 0.24), ("launch", 0.48), ("is", 0.88), ("Friday.", 1.04)]);
+        assert_eq!(
+            words.iter().map(|w| (w.word.as_str(), w.start)).collect::<Vec<_>>(),
+            [("The", 0.24), ("launch", 0.48), ("is", 0.88), ("Friday.", 1.04)]
+        );
         assert!(words_match("The launch is Friday.", &words));
         // The other marker for the start of a word, and a first piece with none.
         let marked: Vec<(String, f32)> = [("ok", 0.1), ("\u{2581}so", 0.5)].map(|(t, s)| (t.to_string(), s)).into();

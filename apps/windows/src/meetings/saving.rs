@@ -96,7 +96,14 @@ mod tests {
     #[test]
     fn writes_front_matter_like_the_mac() {
         let people = vec!["Ana".to_string(), "Sam \"S\"".to_string()];
-        let meeting = Export { id: 7, title: "Sync: Q3", started_at: 1_700_000_000, ended_at: Some(1_700_003_600), participants: &people, markdown: "\n# Sync: Q3\n\n## Summary\n- ok\n" };
+        let meeting = Export {
+            id: 7,
+            title: "Sync: Q3",
+            started_at: 1_700_000_000,
+            ended_at: Some(1_700_003_600),
+            participants: &people,
+            markdown: "\n# Sync: Q3\n\n## Summary\n- ok\n",
+        };
         assert_eq!(
             document(&meeting, |s| iso8601(s, 0)),
             "---\ntitle: \"Sync: Q3\"\ndate: 2023-11-14T22:13:20Z\nended: 2023-11-14T23:13:20Z\nparticipants:\n  - \"Ana\"\n  - \"Sam \\\"S\\\"\"\ntags:\n  - \"meeting\"\nfnspeak_meeting_id: 7\n---\n\n# Sync: Q3\n\n## Summary\n- ok\n"

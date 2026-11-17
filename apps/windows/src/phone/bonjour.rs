@@ -85,7 +85,18 @@ impl Advert {
         let service = HSTRING::from(instance_name(name));
         let host = HSTRING::from(local_host_name());
         unsafe {
-            let instance = DnsServiceConstructInstance(&service, &host, None, None, port, 0, 0, 0, std::ptr::null::<PCWSTR>(), std::ptr::null::<PCWSTR>());
+            let instance = DnsServiceConstructInstance(
+                &service,
+                &host,
+                None,
+                None,
+                port,
+                0,
+                0,
+                0,
+                std::ptr::null::<PCWSTR>(),
+                std::ptr::null::<PCWSTR>(),
+            );
             if instance.is_null() {
                 log::warn!("Phone link: couldn't describe the service to announce");
                 return None;

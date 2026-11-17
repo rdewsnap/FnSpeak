@@ -696,10 +696,9 @@ fn join(text: &mut String, piece: &str) {
 
 /// Words that only start with a capital because they started the dictation.
 const LOWERCASE_MID_SENTENCE: &[&str] = &[
-    "a", "an", "the", "and", "but", "or", "so", "then", "also", "because", "which", "that", "this", "these",
-    "those", "it", "its", "we", "you", "they", "he", "she", "to", "for", "with", "in", "on", "at", "of",
-    "if", "when", "while", "maybe", "just", "not", "is", "are", "was", "were", "can", "will", "should",
-    "would", "could", "my", "our", "your", "their", "there", "here", "what", "how", "why",
+    "a", "an", "the", "and", "but", "or", "so", "then", "also", "because", "which", "that", "this", "these", "those", "it", "its", "we",
+    "you", "they", "he", "she", "to", "for", "with", "in", "on", "at", "of", "if", "when", "while", "maybe", "just", "not", "is", "are",
+    "was", "were", "can", "will", "should", "would", "could", "my", "our", "your", "their", "there", "here", "what", "how", "why",
 ];
 
 /// Adjust cleaned text to where it's being inserted: add a separating space
@@ -816,7 +815,8 @@ mod tests {
     fn a_sound_alike_fix_is_left_to_the_model() {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         // A sentence clean enough to skip the model, but for the swap.
-        let mut p = pipeline("Plug the mike into the mixer.", CleanupMode::Cloud).with_cleaner(Box::new(Asked(asked.clone(), "Plug the mic into the mixer.")));
+        let mut p = pipeline("Plug the mike into the mixer.", CleanupMode::Cloud)
+            .with_cleaner(Box::new(Asked(asked.clone(), "Plug the mic into the mixer.")));
         let fixes = p.vocab.learn_from_fix("Hand me the mike please.", "Hand me the mic please.", &[]).unwrap();
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].outcome, crate::vocab::FixOutcome::SoundAlike);
@@ -847,8 +847,8 @@ mod tests {
 
     #[test]
     fn learned_corrections_survive_the_model() {
-        let mut p = pipeline("um tell kenju the build is green", CleanupMode::Cloud)
-            .with_cleaner(Box::new(Echo("Tell Kenju the build is green.")));
+        let mut p =
+            pipeline("um tell kenju the build is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Tell Kenju the build is green.")));
         p.vocab.learn_from_edit("Tell Kenju hi.", "Tell Corvane hi.").unwrap();
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.text, "Tell Corvane the build is green.");
@@ -1118,7 +1118,8 @@ mod tests {
         assert!(r.skipped_cleanup);
 
         // So is anything the rule-based filter had to touch.
-        let mut p = pipeline("Can you, um, send me the deck?", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Can you send me the deck?")));
+        let mut p =
+            pipeline("Can you, um, send me the deck?", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Can you send me the deck?")));
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!((r.text.as_str(), r.skipped_cleanup), ("Can you send me the deck?", false));
 
@@ -1228,10 +1229,18 @@ mod tests {
     #[test]
     fn a_piece_that_carries_on_a_sentence_loses_the_stop_before_it() {
         let mut text = String::new();
-        for piece in ["Drafting proposals for customers.", "that have agreed to sign.", "Once they drop it...", "a document is sent.", "Then payment."] {
+        for piece in [
+            "Drafting proposals for customers.",
+            "that have agreed to sign.",
+            "Once they drop it...",
+            "a document is sent.",
+            "Then payment.",
+        ] {
             join(&mut text, piece);
         }
-        assert_eq!(text, "Drafting proposals for customers that have agreed to sign. Once they drop it... a document is sent. Then payment.");
+        assert_eq!(
+            text,
+            "Drafting proposals for customers that have agreed to sign. Once they drop it... a document is sent. Then payment."
+        );
     }
-
 }

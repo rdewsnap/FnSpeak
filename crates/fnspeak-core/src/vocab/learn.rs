@@ -520,11 +520,8 @@ mod tests {
 
     #[test]
     fn ignores_rewrites() {
-        assert!(learned(
-            "We should ship the release on Friday afternoon.",
-            "Let's hold the launch until the following Monday morning."
-        )
-        .is_empty());
+        assert!(learned("We should ship the release on Friday afternoon.", "Let's hold the launch until the following Monday morning.")
+            .is_empty());
         assert!(learned("Send the deck to the whole team.", "").is_empty());
     }
 

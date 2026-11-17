@@ -770,7 +770,9 @@ mod tests {
     fn meeting_with_segments(store: &NotesStore) -> Meeting {
         let m = store.start_meeting("Corvane launch sync", Some("evt-1"), &["Priya".into(), "Sam".into()]).unwrap();
         store.append_segment(m.id, 0, 4_000, SPEAKER_ME, "um so the launch is friday", "So the launch is Friday").unwrap();
-        store.append_segment(m.id, 754_000, 760_000, SPEAKER_OTHERS, "i'll draft the release notes", "I'll draft the release notes").unwrap();
+        store
+            .append_segment(m.id, 754_000, 760_000, SPEAKER_OTHERS, "i'll draft the release notes", "I'll draft the release notes")
+            .unwrap();
         m
     }
 
@@ -913,7 +915,9 @@ mod tests {
     fn deleting_a_meeting_removes_its_transcript_but_keeps_notes() {
         let store = NotesStore::in_memory().unwrap();
         let m = meeting_with_segments(&store);
-        let note = store.create_note(&NoteDraft { source: NoteSource::Meeting, meeting_id: Some(m.id), ..quick("Aside", "ask about budget") }).unwrap();
+        let note = store
+            .create_note(&NoteDraft { source: NoteSource::Meeting, meeting_id: Some(m.id), ..quick("Aside", "ask about budget") })
+            .unwrap();
 
         assert!(store.delete_meeting(m.id).unwrap());
         assert!(store.meeting(m.id).unwrap().is_none());
@@ -950,11 +954,19 @@ mod tests {
         assert!(md.contains(
             "## Summary\n- The launch is Friday.\n\n## Action items\n- [ ] Priya: Draft the release notes (Thursday)\n- [x] Book the room\n"
         ));
-        assert!(md.ends_with("## Transcript\n\n[00:00:00] Me: So the launch is Friday  \n[00:12:34] Others: I'll draft the release notes  \n"));
+        assert!(
+            md.ends_with("## Transcript\n\n[00:00:00] Me: So the launch is Friday  \n[00:12:34] Others: I'll draft the release notes  \n")
+        );
 
         // A summary that already lists its action items doesn't get a second
         // list, and ticking one off shows in the export.
-        store.set_summary(m.id, "## Summary\n- Ship.\n\n## Action items\n- [ ] Priya: Draft the release notes (Thursday)\n\n## Open questions\n- Budget?", &items).unwrap();
+        store
+            .set_summary(
+                m.id,
+                "## Summary\n- Ship.\n\n## Action items\n- [ ] Priya: Draft the release notes (Thursday)\n\n## Open questions\n- Budget?",
+                &items,
+            )
+            .unwrap();
         store.set_action_item_done(m.id, 0, true).unwrap();
         let md = store.export_meeting_markdown(m.id).unwrap();
         assert_eq!(md.matches("## Action items").count(), 1);

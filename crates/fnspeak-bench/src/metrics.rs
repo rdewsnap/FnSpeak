@@ -51,10 +51,7 @@ pub fn fillers_left(reference: &str, hypothesis: &str) -> usize {
     let single = words.iter().filter(|w| FILLERS.contains(&w.as_str())).count();
     let joined = words.join(" ");
     let reference = normalize_words(reference).join(" ");
-    let phrases: usize = FILLER_PHRASES
-        .iter()
-        .map(|p| joined.matches(p).count().saturating_sub(reference.matches(p).count()))
-        .sum();
+    let phrases: usize = FILLER_PHRASES.iter().map(|p| joined.matches(p).count().saturating_sub(reference.matches(p).count())).sum();
     single + phrases
 }
 
