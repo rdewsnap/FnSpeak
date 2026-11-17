@@ -677,7 +677,10 @@ impl App {
             }
         };
         let Some(pending) = pending else { return };
-        let cleaner = dictation.cleaner.clone().unwrap_or_else(|| if dictation.skipped_cleanup { "nothing to clean up".into() } else { "no model".into() });
+        // With a cleanup mode on, no cleaner means the model was too slow or
+        // failed and the instant filter's text was used instead.
+        let missing = if self.settings.mode == "filterOnly" { "no model" } else { "fell back to the filter" };
+        let cleaner = dictation.cleaner.clone().unwrap_or_else(|| if dictation.skipped_cleanup { "nothing to clean up".into() } else { missing.into() });
         log::info!(
             "Dictation ok: stt {} ms after release ({} ms while talking), cleanup {} ms ({cleaner}), {} ms from release to text",
             dictation.stt_ms,
