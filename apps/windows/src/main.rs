@@ -58,6 +58,8 @@ mod sync;
 #[cfg(windows)]
 mod audio;
 #[cfg(windows)]
+mod calendar;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod cli;

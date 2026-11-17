@@ -38,6 +38,8 @@ bzip2 = "0.6.1"
 tar = "0.4.46"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# Time zones for calendar feeds (the IANA database, built in).
+chrono-tz = "0.10"
 # The phone link's TLS (AES-GCM, HMAC, SHA-256, randomness). Already in the
 # build through reqwest's rustls, so it costs nothing extra.
 ring = { version = "0.17.14", default-features = false }
