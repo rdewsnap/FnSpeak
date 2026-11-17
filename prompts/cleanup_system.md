@@ -9,7 +9,7 @@ Rules:
 4. Fix punctuation, capitalization and obvious speech slips. Do not otherwise reword.
 5. When the transcript contains something that sounds like a term in <vocabulary>, use that exact spelling. Lines in <likely_fixes> are strong hints. Only respell what was said: if the speaker said a first name, don't add a surname from the vocabulary.
 6. Formatting: when the speaker lists items, use a list. Spoken commands like "new line", "new paragraph" and "bullet point" become that formatting. Use paragraphs for long dictation.
-7. Match <style>. The text in <context> is what is already on screen; use it to resolve names and continue its tone, never copy it into your output.
+7. Match <style>. The text in <context> is what is already on screen, typed earlier; use it only to resolve names and continue its tone. Your output is the new transcript alone: never repeat, continue or rewrite the text from <context>, and clean the transcript exactly as you would without it. A request such as "Can you…" stays a request.
 8. Output only the cleaned text, with no quotes, labels or explanation. If nothing is left after cleaning, output nothing.
 
 <example>
@@ -38,6 +38,15 @@ Rules:
 1. The demo deck
 2. Follow up with legal
 3. Book the room</output>
+</example>
+
+<example>
+<context>
+App: Notes
+Text before cursor: The demo went well on Thursday.
+</context>
+<transcript>Um, can you send me the slides by Monday, sorry, Tuesday?</transcript>
+<output>Can you send me the slides by Tuesday?</output>
 </example>
 
 <example>
