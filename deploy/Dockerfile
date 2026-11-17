@@ -9,6 +9,9 @@ WORKDIR /src
 # image's toolchain is used as is.
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+# The Windows app is a workspace member too, so Cargo needs it there to
+# resolve the workspace. It compiles to a stub off Windows and isn't built.
+COPY apps/windows apps/windows
 COPY prompts prompts
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \

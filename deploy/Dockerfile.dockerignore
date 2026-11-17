@@ -4,5 +4,6 @@
 !Cargo.toml
 !Cargo.lock
 !crates/
+!apps/windows/
 !prompts/
 crates/**/target
