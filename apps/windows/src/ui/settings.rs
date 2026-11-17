@@ -313,7 +313,12 @@ fn cleanup(app: &mut App, ui: &mut egui::Ui) {
                                     app.settings.llama_server_path = path.display().to_string();
                                 }
                             }
-                            ui.label(RichText::new(paths::tilde(&server)).font(fonts::body()).color(p().text_soft));
+                            // A deep path would push the row off the page: keep its
+                            // start and end, with the whole thing on hover.
+                            let full = paths::tilde(&server);
+                            let chars: Vec<char> = full.chars().collect();
+                            let shown = if chars.len() > 52 { format!("{}…{}", chars[..18].iter().collect::<String>(), chars[chars.len() - 33..].iter().collect::<String>()) } else { full.clone() };
+                            ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft)).on_hover_text(full);
                         });
                     }
                 }

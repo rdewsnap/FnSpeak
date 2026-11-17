@@ -202,22 +202,22 @@ pub fn start(item: Item, on_done: impl FnOnce(Item, bool) + Send + 'static) -> T
     std::thread::Builder::new()
         .name(format!("download-{}", item.key()))
         .spawn(move || {
-            log::info!("Downloading {} model from {}", item.key(), item.source());
+            log::info!("Downloading {} from {}", item.title(), item.source());
             let result = fetch(item, &worker);
             let ok = result.is_ok();
             let set = |s: State| *worker.state.lock().unwrap_or_else(|e| e.into_inner()) = s;
             match result {
                 Ok(()) => {
-                    log::info!("Downloaded {} model", item.key());
+                    log::info!("Downloaded {}", item.title());
                     set(State::Done);
                 }
                 Err(e) if worker.cancel.load(Ordering::Relaxed) => {
-                    log::info!("Download of {} model cancelled", item.key());
+                    log::info!("Download of {} cancelled", item.title());
                     let _ = e;
                     set(State::Idle);
                 }
                 Err(e) => {
-                    log::error!("Downloading {} model failed: {e}", item.key());
+                    log::error!("Downloading {} failed: {e}", item.title());
                     set(State::Failed(e));
                 }
             }
