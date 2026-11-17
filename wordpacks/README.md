@@ -70,7 +70,7 @@ These are the same in `crates/fnspeak-core/src/vocab/learn.rs` (`PhraseRules`, w
 5. **Not in addresses.** Words next to `@ # / \ . _ -` that make them part of an address, handle, path or hashtag are skipped: "youtube.com", "@doordash", "#tiktok", "youtube-dl".
 6. **Casing fixes only where safe.** With `fix_case`, the term itself in the wrong case is corrected. It's never set on a term that is an ordinary word.
 7. **The user wins.** A term in the user's own vocabulary with the same letters as a pack term is written the user's way ("Doordash" if that's how they spell it). A heard form that is itself one of the user's terms, or that the user has their own correction for, is left to them.
-8. **Packs can be turned off.** Settings on both apps list each pack with a switch.
+8. **Packs can be turned off, per platform.** See [Choosing packs](#choosing-packs).
 9. **Running twice is harmless.** A term is never another entry's `sounds_like`, so fixed text doesn't change on a second pass. The iPhone applies packs to what the Mac sends back, and that has to be a no-op.
 
 On the Mac, packs run after the rule-based filter and before the sound-alike matcher and the cleanup model, and again on the model's output. They're skipped in code editors and terminals, where `youtube` may be an identifier.
@@ -83,6 +83,25 @@ Never rewrite something a person would actually say:
 - Mangled forms that are real phrases are left out: "linked in", "face time", "i message", "we chat", "one drive", "drop box", "be real", "offer up", "after pay", "robin hood", "spot if i", "then mo" (Venmo; "then Mo said" is a sentence), "fortnight", "lift" (Lyft).
 - Single-word `sounds_like` must not be a dictionary word; the validation test checks this against the system word list on macOS.
 - "tick tock" → TikTok is in. It's the most common way speech models write it, and the clock sound rarely comes up in dictation. Worth watching.
+
+## Choosing packs
+
+Whether a pack is on is chosen per platform (`macos`, `ios`, `windows`), not per device, and the choices follow the user's account. Think of it as a grid: a row per pack, a column per platform. Each cell is one of:
+
+- **not applicable**, when the pack's `platforms` leave that platform out (shown as a dash);
+- **chosen**, on or off, when someone ticked or unticked it on any device;
+- **default**, the pack's `default_enabled`, when nobody has.
+
+Every device keeps the whole grid, applies only its own column, and shows the other columns so you can change what your iPhone uses from your Mac. Signed in, Vocabulary shows the grid with this device's column marked ("This Mac", "This PC"). Signed out, only this device's column can take effect, so it shows that column alone as switches, as before, with a note that signing in lets you choose for each platform.
+
+Syncing is last writer wins per cell. A choice carries the `updated_at` (Unix ms) of the device that made it; the newer one wins, and a tie keeps the server's. A device's new choice is always at least one millisecond newer than the one it replaces, so it sticks even when that device's clock is behind. The rules are in `crates/fnspeak-core/src/vocab/pack_choices.rs`; the server side is `crates/fnspeak-server/src/word_packs.rs`:
+
+- `GET /v1/word-pack-choices` answers `{"choices": [{"pack_id": "phone-apps", "platform": "ios", "enabled": false, "updated_at": 1794924679237}]}`, every choice on the account.
+- `POST /v1/word-pack-choices` with `{"choices": [...]}` (up to 300) stores each cell that's newer than the server's, and answers `{"results": [{"pack_id", "platform", "status": "applied" | "stale" | "rejected", "error"?}], "choices": [...]}` with every choice as it now is.
+
+A device syncs on sign-in, with the rest of sync every minute, and right after a pack is ticked or unticked on it. When a synced change flips a pack in its own column it loads the packs again; no restart. The choices made on a device before this existed (one switch per pack) are brought into its own column once, dated 1 ms after the epoch so that any choice already in the account wins over them while an empty cell still gets them. The same happens to this device's column when it signs in to an account it hasn't synced with before, and the other columns are dropped then, so one account's choices never leak into another's.
+
+The Mac and Windows keep the grid in `word-packs.json` (in Application Support on the Mac, the data folder on Windows).
 
 ## Speech hints
 
