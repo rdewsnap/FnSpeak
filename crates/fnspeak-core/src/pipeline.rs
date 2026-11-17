@@ -405,6 +405,18 @@ impl Pipeline {
         Ok(result)
     }
 
+    /// The last step of `clean` on its own: snippet triggers in `text`
+    /// swapped for their text, and the result fitted to the cursor. For a
+    /// shell that puts rules of its own between cleanup and insertion.
+    /// Returns what to insert and the triggers that were expanded, in order.
+    pub fn expand_and_fit(&self, text: &str, ctx: &DictationContext) -> (String, Vec<String>) {
+        let active = self.snippets.as_ref().and_then(|s| s.active().ok()).unwrap_or_default();
+        let triggers = snippets::find(text, &active).iter().map(|m| active[m.snippet].trigger.clone()).collect();
+        let (expanded, ranges) = snippets::expand(text, &active);
+        let starts_with_snippet = ranges.first().is_some_and(|r| r.start == 0);
+        (fit(&expanded, ctx, !starts_with_snippet), triggers)
+    }
+
     fn record(&mut self, result: &DictationResult, ctx: &DictationContext, duration_ms: i64) {
         if result.text.is_empty() {
             return;
@@ -931,6 +943,18 @@ mod tests {
         assert_eq!(r.insert, "Grab a time on https://cal.com/rory, thanks.");
         assert_eq!(r.text, "Grab a time on my calendar link, thanks.");
         assert_eq!(r.expanded_snippets, 1);
+    }
+
+    #[test]
+    fn expand_and_fit_is_the_last_step_on_its_own() {
+        let p = with_snippet(pipeline("", CleanupMode::FilterOnly), "my calendar link", "https://cal.com/rory");
+        let ctx = DictationContext { text_before: "I think".into(), ..DictationContext::default() };
+        let (insert, triggers) = p.expand_and_fit("We can use my calendar link, thanks.", &ctx);
+        assert_eq!(insert, " we can use https://cal.com/rory, thanks.");
+        assert_eq!(triggers, ["my calendar link"]);
+        // Snippet text at the start goes in as saved.
+        let (insert, _) = p.expand_and_fit("My calendar link", &ctx);
+        assert_eq!(insert, " https://cal.com/rory");
     }
 
     #[test]

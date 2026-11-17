@@ -363,6 +363,9 @@ pub struct Term {
     pub hits: i64,
 }
 
+/// Which packs `load_word_packs` keeps: a pack can name its platforms.
+const PACK_PLATFORM: &str = if cfg!(target_os = "ios") { "ios" } else { "macos" };
+
 /// A word pack: a shared list of known names (apps, brands) that misheard
 /// spellings are corrected against. See `wordpacks/README.md`.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -407,6 +410,35 @@ pub fn recommended_mode_for(total_memory_gb: f64, apple_silicon: bool, gpu_memor
 #[uniffi::export]
 pub fn scan_projects(root: String) -> Result<Vec<String>, FnSpeakError> {
     vocab::projects::index_projects(Path::new(&root)).map_err(storage_err)
+}
+
+/// A transcript with the spoken commands taken off its end.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SpokenSplit {
+    /// What was said before the commands.
+    pub text: String,
+    /// Line breaks asked for with "new line" and "new paragraph".
+    pub breaks: String,
+    /// "send it" was said, and `send` was on.
+    pub press_enter: bool,
+}
+
+/// Take "scratch that", "new line" and friends off the end of a transcript,
+/// the way a dictation does. `send` turns "send it" into a command too.
+#[uniffi::export]
+pub fn split_spoken_commands(text: String, send: bool) -> SpokenSplit {
+    let (text, trailing) = fnspeak_core::commands::split_trailing(&text, send);
+    SpokenSplit { text, breaks: trailing.breaks, press_enter: trailing.press_enter }
+}
+
+/// Text ready for the cursor, from `FnSpeakEngine::fit_text`.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct FittedText {
+    /// What to insert: snippets expanded, spacing and the first capital
+    /// adjusted to the text before the cursor.
+    pub insert: String,
+    /// The triggers of the snippets that were expanded, in order.
+    pub snippet_triggers: Vec<String>,
 }
 
 /// Why `trigger` breaks the snippet trigger rules that need no store (length,
@@ -578,6 +610,15 @@ impl FnSpeakEngine {
         Ok(())
     }
 
+    /// The last step of `clean_text` on its own: snippets expanded and the
+    /// text fitted to the cursor. For a shell that applies rules of its own
+    /// to `Dictation::text` first.
+    pub fn fit_text(&self, text: String, context: Context) -> FittedText {
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let (insert, snippet_triggers) = p.expand_and_fit(&text, &context.into());
+        FittedText { insert, snippet_triggers }
+    }
+
     /// Let "send it" / "send that" at the end of a dictation set
     /// `press_enter`. Off by default: in a chat app it sends the message.
     pub fn set_send_command(&self, enabled: bool) {
@@ -722,7 +763,7 @@ impl FnSpeakEngine {
     /// replacing any loaded before. Packs start on or off as the pack file
     /// says, then `overrides` (pack id → on) applies the user's choices.
     pub fn load_word_packs(&self, dir: String, overrides: HashMap<String, bool>) -> Result<Vec<WordPackInfo>, FnSpeakError> {
-        let mut packs = WordPacks::load_dir(Path::new(&dir), "macos").map_err(storage_err)?;
+        let mut packs = WordPacks::load_dir(Path::new(&dir), PACK_PLATFORM).map_err(storage_err)?;
         for (id, on) in &overrides {
             packs.set_enabled(id, *on);
         }
