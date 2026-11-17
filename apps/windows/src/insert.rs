@@ -95,9 +95,18 @@ fn is_down(code: u32) -> bool {
 /// Wait for the user to let go of modifier keys, so Ctrl+V doesn't arrive
 /// as Ctrl+Alt+V or Win+Ctrl+V. Gives up after half a second.
 fn wait_for_modifiers() {
+    wait_for(&[vk::LMENU, vk::RMENU, vk::LWIN, vk::RWIN, vk::LSHIFT, vk::RSHIFT, vk::RCONTROL]);
+}
+
+/// The same, Left Ctrl included, before selecting with Shift+Left: with Ctrl
+/// still down from Ctrl+Alt+Z each press would select a whole word.
+fn wait_for_all_modifiers() {
+    wait_for(&[vk::LMENU, vk::RMENU, vk::LWIN, vk::RWIN, vk::LSHIFT, vk::RSHIFT, vk::RCONTROL, vk::LCONTROL]);
+}
+
+fn wait_for(keys: &[u32]) {
     let started = Instant::now();
-    let held = || [vk::LMENU, vk::RMENU, vk::LWIN, vk::RWIN, vk::LSHIFT, vk::RSHIFT, vk::RCONTROL].into_iter().any(is_down);
-    while held() && started.elapsed() < Duration::from_millis(500) {
+    while keys.iter().any(|&k| is_down(k)) && started.elapsed() < Duration::from_millis(500) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -275,7 +284,7 @@ fn thread() -> &'static Mutex<Sender<Job>> {
                             let _ = reply.send(copy(owner, &text));
                         }
                         Job::ReplacePrevious { count, text, reply } => {
-                            wait_for_modifiers();
+                            wait_for_all_modifiers();
                             for _ in 0..count {
                                 tap(vk::LEFT, false, true);
                             }
