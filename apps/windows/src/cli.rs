@@ -326,7 +326,8 @@ fn inject_self_test(text: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(400));
             let front_is_ours = win::foreground().0 as isize != 0 && win::window_text(win::foreground()) == "FnSpeak paste test";
             let outcome = insert::insert_text(&text_owned, insert::Method::Paste, false);
-            std::thread::sleep(Duration::from_millis(200));
+            // The clipboard goes back 0.6 s after the paste.
+            std::thread::sleep(Duration::from_millis(900));
             let edit = HWND(edit_value as *mut _);
             let mut buf = vec![0u16; 4096];
             let n = SendMessageW(edit, WM_GETTEXT, Some(WPARAM(buf.len())), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;

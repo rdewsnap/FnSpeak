@@ -256,13 +256,20 @@ fn thread() -> &'static Mutex<Sender<Job>> {
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Insert { text, method, press_enter, reply } => {
-                            let outcome = insert(owner, &text, method);
+                            let (outcome, restore) = insert(owner, &text, method);
                             if press_enter && outcome == Outcome::Pasted {
-                                // Let the app take in the paste first.
+                                // Let the app take in the paste first: 0.15 s
+                                // after Ctrl+V, as TextInserter.swift does.
                                 std::thread::sleep(Duration::from_millis(150));
                                 tap(vk::RETURN, false, false);
                             }
+                            // Reported as soon as it's pasted. The clipboard
+                            // goes back afterwards, so the pill, swap-to-raw
+                            // and the edit watch don't wait 0.6 s for it.
                             let _ = reply.send(outcome);
+                            if let Some(restore) = restore {
+                                restore.finish(owner);
+                            }
                         }
                         Job::Copy { text, reply } => {
                             let _ = reply.send(copy(owner, &text));
@@ -272,7 +279,11 @@ fn thread() -> &'static Mutex<Sender<Job>> {
                             for _ in 0..count {
                                 tap(vk::LEFT, false, true);
                             }
-                            let _ = reply.send(paste(owner, &text));
+                            let (outcome, restore) = paste(owner, &text);
+                            let _ = reply.send(outcome);
+                            if let Some(restore) = restore {
+                                restore.finish(owner);
+                            }
                         }
                         Job::PressReturn => {
                             wait_for_modifiers();
@@ -318,30 +329,31 @@ pub fn press_return() {
     submit(Job::PressReturn);
 }
 
-fn insert(owner: HWND, text: &str, method: Method) -> Outcome {
+fn insert(owner: HWND, text: &str, method: Method) -> (Outcome, Option<Restore>) {
     if text.is_empty() {
-        return Outcome::Pasted;
+        return (Outcome::Pasted, None);
     }
     let front = win::foreground();
     // Windows drops a normal app's keystrokes into an administrator's
     // window. Leave the text where the user can paste it themselves.
     if win::is_elevated_window(front) {
         log::info!("The app in front runs as administrator; leaving the text on the clipboard");
-        return match copy(owner, text) {
+        let outcome = match copy(owner, text) {
             Outcome::Failed => Outcome::Failed,
             _ => Outcome::Copied,
         };
+        return (outcome, None);
     }
     match method {
         Method::Paste => paste(owner, text),
         Method::Type => {
             wait_for_modifiers();
             type_out(text);
-            Outcome::Pasted
+            (Outcome::Pasted, None)
         }
         Method::Direct => {
             if replace_selection(front, text) {
-                Outcome::Pasted
+                (Outcome::Pasted, None)
             } else {
                 paste(owner, text)
             }
@@ -357,13 +369,44 @@ fn copy(owner: HWND, text: &str) -> Outcome {
     Outcome::Copied
 }
 
-fn paste(owner: HWND, text: &str) -> Outcome {
+/// What was on the clipboard before a paste, to put back once the app has
+/// had time to read the dictation off it.
+struct Restore {
+    saved: Vec<Saved>,
+    sequence: u32,
+    pasted_at: Instant,
+}
+
+impl Restore {
+    fn finish(self, owner: HWND) {
+        std::thread::sleep(restore_delay().saturating_sub(self.pasted_at.elapsed()));
+        // Don't clobber something the user copied in the meantime.
+        if unsafe { GetClipboardSequenceNumber() } != self.sequence {
+            return;
+        }
+        if let Some(clipboard) = Clipboard::open(owner) {
+            let _ = unsafe { EmptyClipboard() };
+            for item in &self.saved {
+                clipboard.put(item.format, &item.data);
+            }
+            // Putting the old contents back shouldn't add a second copy to
+            // clipboard history either.
+            if !self.saved.is_empty() {
+                clipboard.mark_private();
+            }
+        }
+    }
+}
+
+/// Put `text` on the clipboard and press Ctrl+V. The old clipboard is
+/// returned for the caller to put back.
+fn paste(owner: HWND, text: &str) -> (Outcome, Option<Restore>) {
     let saved;
     {
-        let Some(clipboard) = Clipboard::open(owner) else { return Outcome::Failed };
+        let Some(clipboard) = Clipboard::open(owner) else { return (Outcome::Failed, None) };
         saved = clipboard.snapshot();
         if unsafe { EmptyClipboard() }.is_err() || !clipboard.put_text(text) {
-            return Outcome::Failed;
+            return (Outcome::Failed, None);
         }
         clipboard.mark_private();
     }
@@ -373,24 +416,7 @@ fn paste(owner: HWND, text: &str) -> Outcome {
     // Right Ctrl may still be down from the hotkey in the app's eyes if it
     // was passed through; pressing Left Ctrl as well is harmless.
     tap(vk::V, true, false);
-
-    std::thread::sleep(restore_delay());
-    // Don't clobber something the user copied in the meantime.
-    if unsafe { GetClipboardSequenceNumber() } != sequence {
-        return Outcome::Pasted;
-    }
-    if let Some(clipboard) = Clipboard::open(owner) {
-        let _ = unsafe { EmptyClipboard() };
-        for item in &saved {
-            clipboard.put(item.format, &item.data);
-        }
-        // Putting the old contents back shouldn't add a second copy to
-        // clipboard history either.
-        if !saved.is_empty() {
-            clipboard.mark_private();
-        }
-    }
-    Outcome::Pasted
+    (Outcome::Pasted, Some(Restore { saved, sequence, pasted_at: Instant::now() }))
 }
 
 /// Type the text as Unicode key presses, for apps that ignore pastes.
