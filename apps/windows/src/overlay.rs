@@ -313,6 +313,7 @@ const ICON_MEETING: &str = "\u{E716}";
 const ICON_COPY: &str = "\u{E8C8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_CURSOR: &str = "\u{E8D2}";
+const ICON_RETRY: &str = "\u{E72C}";
 
 fn register_class(name: PCWSTR, proc_: WNDPROC) {
     unsafe {
@@ -674,11 +675,20 @@ unsafe extern "system" fn pill_proc(window: HWND, msg: u32, wparam: WPARAM, lpar
 /// Shown on the right edge of the screen when a dictation had nowhere to
 /// go: the text, a button to copy it, and one to keep it as a note. It
 /// never takes focus, so clicking into a field and pasting works straight away.
+/// Where "Add to notes" is: ready, done, or failed and offering to try again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteState {
+    Idle,
+    Added,
+    Failed,
+}
+
 pub struct CopyBar {
     pub window: HWND,
     owner: HWND,
     pub text: String,
     pub copied: bool,
+    pub note: NoteState,
     buttons: Vec<(RECT, usize)>,
     pub shown: bool,
 }
@@ -693,7 +703,7 @@ impl CopyBar {
         register_class(w!("FnSpeakCopyBar"), Some(bar_proc));
         let window = create_layered(w!("FnSpeakCopyBar"), w!("FnSpeak copy bar"), owner);
         set_click_through(window, false);
-        let mut bar = Box::new(CopyBar { window, owner, text: String::new(), copied: false, buttons: vec![], shown: false });
+        let mut bar = Box::new(CopyBar { window, owner, text: String::new(), copied: false, note: NoteState::Idle, buttons: vec![], shown: false });
         unsafe { BAR = Some(&mut *bar as *mut CopyBar) };
         bar
     }
@@ -701,6 +711,7 @@ impl CopyBar {
     pub fn show(&mut self, text: &str) {
         self.text = text.to_string();
         self.copied = false;
+        self.note = NoteState::Idle;
         self.shown = true;
         unsafe {
             let _ = KillTimer(Some(self.window), TIMER_HIDE);
@@ -723,6 +734,17 @@ impl CopyBar {
         self.redraw();
         unsafe {
             SetTimer(Some(self.window), TIMER_HIDE, 900, None);
+        }
+    }
+
+    /// The text was kept as a note, or couldn't be: say so, and go if it was.
+    pub fn mark_note(&mut self, saved: bool) {
+        self.note = if saved { NoteState::Added } else { NoteState::Failed };
+        self.redraw();
+        if saved {
+            unsafe {
+                SetTimer(Some(self.window), TIMER_HIDE, 900, None);
+            }
         }
     }
 
@@ -766,7 +788,7 @@ impl CopyBar {
         let copy = RECT { left: pad, top: buttons_top, right: pad + half, bottom: buttons_top + button_h };
         let note = RECT { left: pad + half + s(8.0), top: buttons_top, right: width - pad, bottom: buttons_top + button_h };
         canvas.rounded(copy, button_h / 2, rgb(255, 255, 255));
-        canvas.rounded(note, button_h / 2, rgb(46, 46, 46));
+        canvas.rounded(note, button_h / 2, rgb(60, 60, 60));
         let copy_label = if self.copied { format!("{ICON_CHECK}  Copied") } else { format!("{ICON_COPY}  Copy") };
         let (glyph, word) = copy_label.split_at(copy_label.find(' ').unwrap_or(0));
         let glyph_w = s(18.0);
@@ -774,8 +796,15 @@ impl CopyBar {
         let start = copy.left + (half - glyph_w - word_w) / 2;
         canvas.text(fonts.small_icons, glyph, RECT { left: start, top: copy.top, right: start + glyph_w, bottom: copy.bottom }, rgb(0, 0, 0), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         canvas.text(fonts.bold, word.trim(), RECT { left: start + glyph_w, top: copy.top, right: copy.right, bottom: copy.bottom }, rgb(0, 0, 0), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        // Notes aren't on Windows yet; the button is there, dimmed.
-        canvas.text(fonts.bold, "Add to notes", note, rgb(120, 120, 120), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        let (note_glyph, note_word) = match self.note {
+            NoteState::Idle => (ICON_NOTE, "Add to notes"),
+            NoteState::Added => (ICON_CHECK, "Added"),
+            NoteState::Failed => (ICON_RETRY, "Try again"),
+        };
+        let note_w = measure(canvas.dc, fonts.bold, note_word).0;
+        let note_start = note.left + (note.right - note.left - glyph_w - note_w) / 2;
+        canvas.text(fonts.small_icons, note_glyph, RECT { left: note_start, top: note.top, right: note_start + glyph_w, bottom: note.bottom }, rgb(255, 255, 255), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        canvas.text(fonts.bold, note_word, RECT { left: note_start + glyph_w, top: note.top, right: note.right, bottom: note.bottom }, rgb(255, 255, 255), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         self.buttons = vec![(close, CLICK_CLOSE_BAR), (copy, CLICK_COPY), (note, CLICK_ADD_NOTE)];
         canvas.cut(Shape { rect: (0.0, 0.0, width as f32, height as f32), radius: s(16.0) as f32, border: 0.5 * scale, border_alpha: 0.9 });
         // On the right edge, centred top to bottom.

@@ -12,13 +12,13 @@ use crate::insert::{self, Method, Outcome};
 use crate::links::{self, Link};
 use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
-use crate::overlay::{self, CopyBar, Look, Pill, State};
+use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
 use crate::request::Request;
 use crate::{audio, ipc, keyboard, paths, scheme, sounds, win};
 use fnspeak_core::notes::NoteSource;
 use fnspeak_ffi::{Context, Dictation};
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -66,6 +66,9 @@ const CMD_PAUSE: usize = 103;
 const CMD_QUIT: usize = 104;
 const CMD_ACCOUNT: usize = 105;
 const CMD_CLEAR_RECENTS: usize = 106;
+const CMD_NEW_NOTE: usize = 107;
+const CMD_NOTES: usize = 108;
+const CMD_SAVE_LAST: usize = 109;
 const CMD_MODE: usize = 110; // + index
 const CMD_RECENT: usize = 200; // + index
 
@@ -86,6 +89,12 @@ struct Pending {
     app_pid: u32,
     started_target: Arc<Mutex<Target>>,
     released: Instant,
+}
+
+/// A dictation in the menu's recent list.
+struct Recent {
+    id: u64,
+    text: String,
 }
 
 /// What was last inserted, for swap-to-raw.
@@ -112,7 +121,10 @@ struct App {
     silent_since: Option<Instant>,
     last_insert: Option<LastInsert>,
     last_dictation: Option<String>,
-    recent: VecDeque<String>,
+    recent: VecDeque<Recent>,
+    next_recent: u64,
+    /// Recent dictations already kept as notes, so none is saved twice.
+    saved_dictations: HashSet<u64>,
     learned: Vec<(String, String)>,
     /// notes.db, for the notes FnSpeak saves from here.
     notes: Option<Store>,
@@ -246,6 +258,8 @@ pub fn run(link: Option<String>) -> i32 {
         last_insert: None,
         last_dictation: None,
         recent: VecDeque::new(),
+        next_recent: 1,
+        saved_dictations: HashSet::new(),
         learned: Vec::new(),
         notes: Store::open(),
         notes_bar,
@@ -408,12 +422,22 @@ impl App {
             }
             add(MF_SEPARATOR, 0, "");
             add(MF_STRING | if self.settings.paused { MF_CHECKED } else { MF_UNCHECKED }, CMD_PAUSE, "Pause dictation");
+            add(MF_SEPARATOR, 0, "");
+            // The notes items, as NotesController.addMenuItems has them.
+            match self.notes_hotkey {
+                Some(key) => add(MF_STRING, CMD_NEW_NOTE, &format!("New note ({})", key.display_name())),
+                None => add(MF_STRING, CMD_NEW_NOTE, "New note"),
+            }
+            add(MF_STRING, CMD_NOTES, "Notes…");
+            let can_save = self.recent.front().is_some_and(|r| !self.saved_dictations.contains(&r.id));
+            add(MF_STRING | if can_save { MF_ENABLED } else { MF_GRAYED }, CMD_SAVE_LAST, "Save last dictation as note");
+            add(MF_SEPARATOR, 0, "");
             let recents = CreatePopupMenu().unwrap_or_default();
             if self.recent.is_empty() {
                 let _ = AppendMenuW(recents, MF_STRING | MF_GRAYED, 0, w!("Nothing yet"));
             } else {
-                for (i, text) in self.recent.iter().enumerate() {
-                    let one_line = text.replace('\n', " ");
+                for (i, item) in self.recent.iter().enumerate() {
+                    let one_line = item.text.replace('\n', " ");
                     let title = if one_line.chars().count() > 48 { format!("{}…", one_line.chars().take(47).collect::<String>()) } else { one_line };
                     let _ = AppendMenuW(recents, MF_STRING, CMD_RECENT + i, &HSTRING::from(title.replace('&', "&&")));
                 }
@@ -445,6 +469,13 @@ impl App {
             CMD_HISTORY => ipc::open_window("history"),
             CMD_ACCOUNT => ipc::open_window("account"),
             CMD_PAUSE => self.toggle_pause(),
+            CMD_NEW_NOTE => self.new_note(),
+            CMD_NOTES => ipc::open_window("notesPage"),
+            CMD_SAVE_LAST => {
+                if let Some(id) = self.recent.front().map(|r| r.id) {
+                    self.keep_dictation(id);
+                }
+            }
             CMD_CLEAR_RECENTS => self.recent.clear(),
             CMD_QUIT => self.quit(),
             id if (CMD_MODE..CMD_MODE + MODES.len()).contains(&id) => {
@@ -453,7 +484,7 @@ impl App {
                 self.worker.send(Job::Reconfigure(Box::new(self.settings.clone())));
             }
             id if (CMD_RECENT..CMD_RECENT + 10).contains(&id) => {
-                if let Some(text) = self.recent.get(id - CMD_RECENT).cloned() {
+                if let Some(text) = self.recent.get(id - CMD_RECENT).map(|r| r.text.clone()) {
                     std::thread::spawn(move || insert::copy_text(&text));
                 }
             }
@@ -832,8 +863,50 @@ impl App {
         if text.is_empty() {
             return;
         }
-        self.recent.push_front(text);
+        let id = self.next_recent;
+        self.next_recent += 1;
+        let long = crate::notes::text::word_count(&text) >= self.settings.dictation_note_min_words.max(1) as usize;
+        self.recent.push_front(Recent { id, text });
         self.recent.truncate(5);
+        // With the setting on, long dictations are kept as notes as well.
+        if self.settings.save_dictations_as_notes && long {
+            self.keep_dictation(id);
+        }
+    }
+
+    /// Keep a recent dictation as a note, once. False if it couldn't be saved.
+    fn keep_dictation(&mut self, id: u64) -> bool {
+        if !self.saved_dictations.insert(id) {
+            return true;
+        }
+        let Some(text) = self.recent.iter().find(|r| r.id == id).map(|r| r.text.clone()) else { return false };
+        let saved = self.save_note(&text, NoteSource::Dictation).is_ok();
+        if !saved {
+            self.saved_dictations.remove(&id);
+        }
+        saved
+    }
+
+    /// The copy bar's "Add to notes": keep a dictation that had nowhere to
+    /// go. If it was already kept as a long dictation, that one counts
+    /// (NotesController.addDictation).
+    fn add_copy_bar_to_notes(&mut self) {
+        if self.bar.note == NoteState::Added {
+            return;
+        }
+        let text = self.bar.text.clone();
+        let item = self.recent.iter().find(|r| r.text.trim() == text).map(|r| r.id);
+        let saved = match item {
+            Some(id) if self.saved_dictations.contains(&id) => true,
+            _ => {
+                let saved = self.save_note(&text, NoteSource::Dictation).is_ok();
+                if let (true, Some(id)) = (saved, item) {
+                    self.saved_dictations.insert(id);
+                }
+                saved
+            }
+        };
+        self.bar.mark_note(saved);
     }
 
     fn swap_to_raw(&mut self) {
@@ -921,9 +994,8 @@ impl App {
                 }
             }
             overlay::CLICK_NOTE => self.new_note(),
-            overlay::CLICK_MEETING | overlay::CLICK_ADD_NOTE => {
-                self.pill.show(State::Message("Notes and meetings aren't on Windows yet".into()));
-            }
+            overlay::CLICK_ADD_NOTE => self.add_copy_bar_to_notes(),
+            overlay::CLICK_MEETING => self.pill.show(State::Message("Meetings aren't on Windows yet".into())),
             overlay::CLICK_COPY => {
                 let text = self.bar.text.clone();
                 if insert::copy_text(&text) == Outcome::Copied {
