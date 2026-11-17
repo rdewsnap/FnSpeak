@@ -20,7 +20,15 @@ pub fn run(args: &[String]) -> i32 {
     win::attach_console();
     crate::logging::init("cli");
     let result = match args[0].as_str() {
-        "--transcribe" => args.get(1).ok_or_else(|| "usage: FnSpeak.exe --transcribe <file.wav> [--batch]".to_string()).and_then(|f| transcribe(f, args.iter().any(|a| a == "--batch"))),
+        "--transcribe" => {
+            let files: Vec<&String> = args[1..].iter().take_while(|a| !a.starts_with("--")).collect();
+            let repeat = flag_value(args, "--repeat").unwrap_or(1.0).max(1.0) as usize;
+            if files.is_empty() {
+                Err("usage: FnSpeak.exe --transcribe <file.wav>... [--batch] [--repeat N]".to_string())
+            } else {
+                transcribe(&files, args.iter().any(|a| a == "--batch"), repeat)
+            }
+        }
         "--list-devices" => {
             list_devices();
             Ok(())
@@ -66,7 +74,8 @@ const HELP: &str = "FnSpeak for Windows
 
   FnSpeak.exe                          run the tray app
   FnSpeak.exe --window [page]          open the main window (home, history, dictation, cleanup, …)
-  FnSpeak.exe --transcribe FILE.wav    transcribe a WAV file the way the app would (--batch: in one go)
+  FnSpeak.exe --transcribe FILE.wav... transcribe WAV files the way the app would
+              [--batch] [--repeat N]   (--batch: in one go; --repeat: each file N times)
   FnSpeak.exe --list-devices           list microphones
   FnSpeak.exe --record-test SECONDS    record from the chosen microphone, print level and transcript
   FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
@@ -161,23 +170,29 @@ fn print_dictation(d: &fnspeak_ffi::Dictation, wall: Duration) {
     );
 }
 
-/// Transcribe a file. By default the audio goes in in quarter-second chunks
-/// the way the microphone delivers it, so the live path is what's tested.
-fn transcribe(path: &str, batch: bool) -> Result<(), String> {
-    let audio = read_wav(path)?;
-    println!("audio: {:.2} s at 16 kHz, peak level {:.2}", audio.len() as f32 / audio::SAMPLE_RATE as f32, resample::level(&audio));
+/// Transcribe files with one engine, `repeat` times each, so the first run
+/// (model just loaded) and the warm ones can be told apart. By default the
+/// audio goes in in quarter-second chunks the way the microphone delivers
+/// it, so the live path is what's tested.
+fn transcribe(paths: &[&String], batch: bool, repeat: usize) -> Result<(), String> {
+    let clips: Vec<(&String, Vec<f32>)> = paths.iter().map(|p| read_wav(p).map(|a| (*p, a))).collect::<Result<_, _>>()?;
     let engine = load_engine()?;
-    let started = Instant::now();
-    let dictation = if batch {
-        engine.dictate(audio, context()).map_err(|e| e.to_string())?
-    } else {
-        engine.begin_dictation(context()).map_err(|e| e.to_string())?;
-        for chunk in audio.chunks(audio::CHUNK_SAMPLES) {
-            engine.push_audio(chunk.to_vec()).map_err(|e| e.to_string())?;
+    for (path, audio) in &clips {
+        for run in 1..=repeat {
+            println!("\n{path} (run {run}): {:.2} s at 16 kHz, peak level {:.2}", audio.len() as f32 / audio::SAMPLE_RATE as f32, resample::level(audio));
+            let started = Instant::now();
+            let dictation = if batch {
+                engine.dictate(audio.clone(), context()).map_err(|e| e.to_string())?
+            } else {
+                engine.begin_dictation(context()).map_err(|e| e.to_string())?;
+                for chunk in audio.chunks(audio::CHUNK_SAMPLES) {
+                    engine.push_audio(chunk.to_vec()).map_err(|e| e.to_string())?;
+                }
+                engine.finish_dictation().map_err(|e| e.to_string())?
+            };
+            print_dictation(&dictation, started.elapsed());
         }
-        engine.finish_dictation().map_err(|e| e.to_string())?
-    };
-    print_dictation(&dictation, started.elapsed());
+    }
     engine.shutdown();
     Ok(())
 }
