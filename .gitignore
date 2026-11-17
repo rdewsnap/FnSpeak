@@ -20,6 +20,8 @@ apps/mac/Sources/fnspeak_ffiFFI/
 /bench/manifest.tts.jsonl
 
 
+# Local folders kept out of the repo.
+
 # Agent worktrees
 /.claude/
 /bench/manifest.*.tts.jsonl

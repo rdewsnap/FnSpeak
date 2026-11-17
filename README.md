@@ -116,7 +116,7 @@ cargo run -p fnspeak-bench -- --manifest bench/manifest.example.jsonl --vocab be
 
 Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 bench/clips/vocab-01.wav`, and run with `--features whisper,parakeet` for the full pipeline. `--beam N` sets Whisper's beam size (1 is greedy), and the table reports STT and cleanup latency separately. Add `--live` to also run the clips the way the app does, transcribing at pauses while the audio comes in, so the latency shown is what's left after you let go of the key.
 
-I've also started on a smaller cleanup model so slower Macs can do cleanup locally. Your own recordings are never used for it.
+There is also a small fine-tuned cleanup model, so slower Macs can do cleanup locally. It never learns from your recordings, and it comes under its own [model license](MODEL-LICENSE.md).
 
 ## Connecting an AI assistant
 
@@ -154,5 +154,7 @@ Contributions welcome; see CONTRIBUTING.md for how branches work here. First-tim
 FnSpeak is free software under the [GNU Affero General Public License](LICENSE), version 3 or later. © 2026 Ryan Dewsnap.
 
 Use it for anything, at home or at work, at no cost. If you distribute a modified version, or run one as a service for other people, you have to publish your source under the same license.
+
+The fine-tuned cleanup model is not covered by the AGPL either. Its weights have their own [model license](MODEL-LICENSE.md): free to use for your own dictation, at home or at work, but not to sell or build into a commercial product.
 
 The name FnSpeak and the keycap icon are not covered by the license. Forks need their own name and icon. See [TRADEMARKS.md](TRADEMARKS.md).
