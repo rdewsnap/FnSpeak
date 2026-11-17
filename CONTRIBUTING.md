@@ -7,6 +7,7 @@ FnSpeak has one maintainer, so review time is short.
 - **Bug fixes are welcome.** Keep each pull request to one problem, and say how you tested it.
 - **Features need an issue first.** Open a feature request and wait for a yes before writing code. Feature pull requests that arrive without one will be closed.
 - **Keep refactors and cleanups separate** from fixes.
+- **Follow [STYLE.md](STYLE.md).** CI checks formatting and licence headers.
 
 A pull request may be closed without a detailed review.
 
