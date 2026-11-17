@@ -607,8 +607,8 @@ fn phone(ui: &mut egui::Ui) {
 fn account(ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
         kit::section(ui, Some("Sign in"), |rows| {
-            rows.unavailable("Email me a sign-in link");
             rows.unavailable("Continue with Google");
+            rows.unavailable("Email me a sign-in link");
             rows.note("Accounts, sync and team glossaries aren't on Windows yet. Everything else works without one.");
         });
     });
@@ -862,16 +862,21 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
     }
     kit::form(ui, |ui| {
         kit::section(ui, Some("Speech engine"), |rows| {
-            let mut engines = vec![("parakeet".to_string(), "Parakeet (faster)".to_string())];
-            engines.push(("whisper".into(), if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)".into() } else { "Whisper (not in this build)".into() }));
+            // In the Mac's order. Parakeet stays the default here: Whisper on
+            // a CPU takes several seconds a dictation.
+            let whisper = if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)" } else { "Whisper (not in this build)" };
+            let engines = vec![("whisper".to_string(), whisper.to_string()), ("parakeet".to_string(), "Parakeet (faster)".to_string())];
             rows.picker("Engine", &mut app.settings.speech_engine, &engines, 320.0);
-            match paths::parakeet_model() {
-                Some(model) => rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                None => rows.row(|ui| model_download_row(app, ui, Item::Parakeet, "Fast, and runs well on the CPU.")),
+            if app.settings.speech_engine == "whisper" {
+                rows.note("Whisper runs on the CPU here, and takes several seconds a dictation where Parakeet takes a fraction of one.");
             }
             match paths::whisper_model() {
                 Some(model) => rows.value("Whisper model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 None => rows.row(|ui| model_download_row(app, ui, Item::Whisper, "Uses your vocabulary while listening.")),
+            }
+            match paths::parakeet_model() {
+                Some(model) => rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => rows.row(|ui| model_download_row(app, ui, Item::Parakeet, "Fast, and runs well on the CPU.")),
             }
             rows.row(|ui| {
                 ui.horizontal(|ui| {
@@ -948,7 +953,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
 // ---- About ----
 
 fn about(ui: &mut egui::Ui) {
-    let credits = [("sherpa-onnx", "Apache 2.0", "https://github.com/k2-fsa/sherpa-onnx"), ("whisper.cpp", "MIT", "https://github.com/ggml-org/whisper.cpp"), ("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"), ("egui", "MIT or Apache 2.0", "https://github.com/emilk/egui")];
+    let credits = [("whisper.cpp", "MIT", "https://github.com/ggml-org/whisper.cpp"), ("sherpa-onnx", "Apache 2.0", "https://github.com/k2-fsa/sherpa-onnx"), ("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"), ("egui", "MIT or Apache 2.0", "https://github.com/emilk/egui")];
     kit::form(ui, |ui| {
         kit::section(ui, None, |rows| {
             rows.row(|ui| {
