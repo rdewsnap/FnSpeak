@@ -1,0 +1,1015 @@
+//! The tray app: the notification-area icon and its menu, and the dictation
+//! flow from AppDelegate.swift. Everything here runs on the main thread's
+//! Win32 message loop. The hook, the microphone, the engine, UI Automation
+//! and inserting each have threads of their own and report back by posting
+//! messages, so nothing here waits on them for long.
+
+use crate::config::Settings;
+use crate::context::{self, Target};
+use crate::engine::{self, Event, Job, Status, Worker};
+use crate::hotkey::{self, Action, Config};
+use crate::insert::{self, Method, Outcome};
+use crate::overlay::{self, CopyBar, Look, Pill, State};
+use crate::{audio, ipc, keyboard, paths, sounds, win};
+use fnspeak_ffi::{Context, Dictation};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const WM_TRAY: u32 = WM_APP + 40;
+const WM_ENGINE: u32 = WM_APP + 41;
+const WM_INSERTED: u32 = WM_APP + 42;
+const WM_MIC_ERROR: u32 = WM_APP + 43;
+
+// Power and tray-icon notifications, from WinUser.h and shellapi.h.
+const PBT_APMSUSPEND: u32 = 0x4;
+const PBT_APMRESUMESUSPEND: u32 = 0x7;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x12;
+const NIN_SELECT_: u32 = WM_USER;
+const NIN_KEYSELECT_: u32 = WM_USER + 1;
+
+const TIMER_LEVEL: usize = 10;
+const TIMER_WATCH: usize = 11;
+
+// Menu commands.
+const CMD_OPEN: usize = 100;
+const CMD_SETTINGS: usize = 101;
+const CMD_HISTORY: usize = 102;
+const CMD_PAUSE: usize = 103;
+const CMD_QUIT: usize = 104;
+const CMD_ACCOUNT: usize = 105;
+const CMD_CLEAR_RECENTS: usize = 106;
+const CMD_MODE: usize = 110; // + index
+const CMD_RECENT: usize = 200; // + index
+
+/// Under ~0.3 s there's nothing to transcribe.
+const MIN_SAMPLES: usize = 4_800;
+const MODES: [(&str, &str); 4] = [("local", "Local cleanup"), ("cloud", "Cloud cleanup"), ("filterOnly", "Filter only"), ("raw", "Raw")];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Idle,
+    Listening,
+    Processing,
+}
+
+/// A dictation between release and insert.
+struct Pending {
+    context: Context,
+    app_pid: u32,
+    started_target: Arc<Mutex<Target>>,
+    released: Instant,
+}
+
+/// What was last inserted, for swap-to-raw.
+struct LastInsert {
+    text: String,
+    raw: String,
+    pid: u32,
+}
+
+struct App {
+    window: HWND,
+    settings: Settings,
+    worker: Worker,
+    status: Status,
+    pill: Box<Pill>,
+    bar: Box<CopyBar>,
+    phase: Phase,
+    recording: Option<audio::Recording>,
+    /// The context and focus of the dictation being recorded.
+    current: Option<Pending>,
+    pending: HashMap<u64, Pending>,
+    next_id: u64,
+    heard_speech: bool,
+    silent_since: Option<Instant>,
+    last_insert: Option<LastInsert>,
+    last_dictation: Option<String>,
+    recent: VecDeque<String>,
+    learned: Vec<(String, String)>,
+    icon_added: bool,
+    taskbar_created: u32,
+    msg_settings: u32,
+    msg_reload: u32,
+    msg_suspend: u32,
+    msg_show: u32,
+    msg_pause: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+/// Events from other threads, drained on WM_ENGINE / WM_INSERTED.
+fn inbox() -> &'static Mutex<VecDeque<Inbox>> {
+    static INBOX: OnceLock<Mutex<VecDeque<Inbox>>> = OnceLock::new();
+    INBOX.get_or_init(Default::default)
+}
+
+enum Inbox {
+    Engine(Event),
+    Inserted { outcome: Outcome, text: String, raw: String, pid: u32, watch: bool, copy_bar: bool },
+}
+
+fn post_inbox(window: isize, item: Inbox, msg: u32) {
+    inbox().lock().unwrap_or_else(|e| e.into_inner()).push_back(item);
+    unsafe {
+        let _ = PostMessageW(Some(HWND(window as *mut _)), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn hotkey_config(s: &Settings) -> Config {
+    Config { hotkey: s.hotkey(), style: hotkey::Style::from_name(&s.trigger_style), escape_cancels: s.escape_cancels, keep: s.keep_hotkey }
+}
+
+fn look(s: &Settings) -> Look {
+    Look { position: s.overlay_position.clone(), size: s.overlay_size.clone(), show_when_idle: s.show_pill_when_idle }
+}
+
+/// The app itself ends every child with it (llama-server), whether it
+/// quits or is killed: Windows doesn't hand orphans on to anyone.
+fn join_kill_on_close_job() {
+    unsafe {
+        let Ok(job) = CreateJobObjectW(None, None) else { return };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        if set.is_err() || AssignProcessToJobObject(job, GetCurrentProcess()).is_err() {
+            log::warn!("Couldn't set up the job object; a crash could leave llama-server running");
+            let _ = CloseHandle(job);
+        }
+        // The handle stays open for the life of the process on purpose.
+    }
+}
+
+pub fn run() -> i32 {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    // One tray app at a time. A second launch opens the window instead.
+    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\FnSpeak.Tray")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        log::info!("FnSpeak is already running; opening its window");
+        ipc::tell_tray(ipc::SHOW, 0);
+        return 0;
+    }
+    join_kill_on_close_job();
+    log::info!("FnSpeak {} starting", env!("CARGO_PKG_VERSION"));
+
+    let window = match create_window() {
+        Some(w) => w,
+        None => {
+            log::error!("Couldn't create the tray window");
+            return 1;
+        }
+    };
+    let settings = Settings::load(&paths::settings_file());
+    let window_value = window.0 as isize;
+    let worker = Worker::spawn(move |event| post_inbox(window_value, Inbox::Engine(event), WM_ENGINE));
+    let shared = keyboard::shared();
+    shared.paused.store(settings.paused, Ordering::Relaxed);
+    keyboard::start(window, hotkey_config(&settings));
+    let pill = Pill::new(window, look(&settings));
+    let bar = CopyBar::new(window);
+    unsafe {
+        let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+    }
+    let mut app = App {
+        window,
+        status: Status::Loading,
+        pill,
+        bar,
+        phase: Phase::Idle,
+        recording: None,
+        current: None,
+        pending: HashMap::new(),
+        next_id: 1,
+        heard_speech: false,
+        silent_since: None,
+        last_insert: None,
+        last_dictation: None,
+        recent: VecDeque::new(),
+        learned: Vec::new(),
+        icon_added: false,
+        taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+        msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
+        msg_reload: ipc::message(ipc::RELOAD_ENGINE),
+        msg_suspend: ipc::message(ipc::SUSPEND_HOTKEY),
+        msg_show: ipc::message(ipc::SHOW),
+        msg_pause: ipc::message(ipc::TOGGLE_PAUSE),
+        worker,
+        settings,
+    };
+    app.update_icon();
+    app.write_status();
+    // Engine start-up runs on its own threads; the tray is usable at once.
+    app.worker.send(Job::Load(Box::new(app.settings.clone())));
+    let first_run = !app.settings.onboarded;
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    if first_run {
+        ipc::open_window("onboarding");
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    log::info!("FnSpeak quit");
+    unsafe {
+        if let Ok(m) = mutex {
+            let _ = CloseHandle(m);
+        }
+    }
+    0
+}
+
+fn create_window() -> Option<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance.into(), lpszClassName: ipc::TRAY_CLASS, ..Default::default() };
+        RegisterClassW(&class);
+        // A hidden top-level window rather than a message-only one, so it
+        // hears TaskbarCreated, session and power broadcasts.
+        CreateWindowExW(WS_EX_TOOLWINDOW, ipc::TRAY_CLASS, w!("FnSpeak tray"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()
+    }
+}
+
+fn app_icon() -> HICON {
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let size = GetSystemMetrics(SM_CXSMICON);
+        LoadImageW(Some(instance.into()), windows::core::PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
+    }
+}
+
+fn fill_tip(buf: &mut [u16], text: &str) {
+    for (slot, unit) in buf.iter_mut().zip(text.encode_utf16().chain(std::iter::once(0))) {
+        *slot = unit;
+    }
+    if let Some(last) = buf.last_mut() {
+        *last = 0;
+    }
+}
+
+impl App {
+    fn key_name(&self) -> String {
+        self.settings.hotkey().display_name()
+    }
+
+    fn status_line(&self) -> String {
+        if self.settings.paused {
+            return "Paused".into();
+        }
+        let key = self.key_name();
+        match &self.status {
+            Status::Loading => "Loading speech model…".into(),
+            Status::Ready { .. } => {
+                if self.settings.trigger_style == "toggle" {
+                    format!("Ready — press {key} to dictate")
+                } else {
+                    format!("Ready — hold {key} to dictate")
+                }
+            }
+            Status::Failed(m) => format!("Problem: {m}"),
+        }
+    }
+
+    // ---- The notification-area icon ----
+
+    fn update_icon(&mut self) {
+        let mut data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
+        if !self.settings.show_in_menu_bar {
+            if self.icon_added {
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+                }
+                self.icon_added = false;
+            }
+            return;
+        }
+        data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP;
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = app_icon();
+        let tip = if self.settings.paused { "FnSpeak — Paused".to_string() } else { format!("FnSpeak — {}", self.status_line()) };
+        fill_tip(&mut data.szTip, &tip);
+        unsafe {
+            if self.icon_added {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+            } else {
+                self.icon_added = Shell_NotifyIconW(NIM_ADD, &data).as_bool();
+                data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+            }
+        }
+    }
+
+    fn remove_icon(&mut self) {
+        let data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.window, uID: 1, ..Default::default() };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+        self.icon_added = false;
+    }
+
+    fn show_menu(&mut self) {
+        unsafe {
+            let menu = CreatePopupMenu().unwrap_or_default();
+            let add = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
+                let _ = AppendMenuW(menu, flags, id, &HSTRING::from(text));
+            };
+            add(MF_STRING, CMD_OPEN, "Open FnSpeak");
+            add(MF_SEPARATOR, 0, "");
+            add(MF_STRING | MF_GRAYED, 0, &self.status_line());
+            if let Status::Ready { cleanup_warning: Some(w) } = &self.status {
+                add(MF_STRING | MF_GRAYED, 0, w);
+            }
+            if let Some(last) = &self.last_dictation {
+                add(MF_STRING | MF_GRAYED, 0, last);
+            }
+            add(MF_SEPARATOR, 0, "");
+            for (i, (value, title)) in MODES.iter().enumerate() {
+                let checked = if self.settings.mode == *value { MF_CHECKED } else { MF_UNCHECKED };
+                add(MF_STRING | checked, CMD_MODE + i, title);
+            }
+            add(MF_SEPARATOR, 0, "");
+            add(MF_STRING | if self.settings.paused { MF_CHECKED } else { MF_UNCHECKED }, CMD_PAUSE, "Pause dictation");
+            let recents = CreatePopupMenu().unwrap_or_default();
+            if self.recent.is_empty() {
+                let _ = AppendMenuW(recents, MF_STRING | MF_GRAYED, 0, w!("Nothing yet"));
+            } else {
+                for (i, text) in self.recent.iter().enumerate() {
+                    let one_line = text.replace('\n', " ");
+                    let title = if one_line.chars().count() > 48 { format!("{}…", one_line.chars().take(47).collect::<String>()) } else { one_line };
+                    let _ = AppendMenuW(recents, MF_STRING, CMD_RECENT + i, &HSTRING::from(title.replace('&', "&&")));
+                }
+                let _ = AppendMenuW(recents, MF_SEPARATOR, 0, None);
+                let _ = AppendMenuW(recents, MF_STRING, CMD_HISTORY, w!("Show History…"));
+                let _ = AppendMenuW(recents, MF_STRING, CMD_CLEAR_RECENTS, w!("Clear This List"));
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, recents.0 as usize, w!("Recent dictations"));
+            add(MF_SEPARATOR, 0, "");
+            add(MF_STRING, CMD_ACCOUNT, "Account…");
+            add(MF_STRING, CMD_SETTINGS, "Settings…");
+            add(MF_STRING, CMD_QUIT, "Quit FnSpeak");
+
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // Without this the menu doesn't close when you click elsewhere.
+            let _ = SetForegroundWindow(self.window);
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.x, p.y, Some(0), self.window, None);
+            let _ = PostMessageW(Some(self.window), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+            self.command(chosen.0 as usize);
+        }
+    }
+
+    fn command(&mut self, id: usize) {
+        match id {
+            CMD_OPEN => ipc::open_window("home"),
+            CMD_SETTINGS => ipc::open_window(if self.settings.settings_tab.is_empty() { "general" } else { &self.settings.settings_tab }),
+            CMD_HISTORY => ipc::open_window("history"),
+            CMD_ACCOUNT => ipc::open_window("account"),
+            CMD_PAUSE => self.toggle_pause(),
+            CMD_CLEAR_RECENTS => self.recent.clear(),
+            CMD_QUIT => self.quit(),
+            id if (CMD_MODE..CMD_MODE + MODES.len()).contains(&id) => {
+                self.settings.mode = MODES[id - CMD_MODE].0.into();
+                self.save_settings();
+                self.worker.send(Job::Reconfigure(Box::new(self.settings.clone())));
+            }
+            id if (CMD_RECENT..CMD_RECENT + 10).contains(&id) => {
+                if let Some(text) = self.recent.get(id - CMD_RECENT).cloned() {
+                    std::thread::spawn(move || insert::copy_text(&text));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.settings.save(&paths::settings_file()) {
+            log::error!("Couldn't save settings: {e}");
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        // The window may have changed other settings since we read them.
+        self.settings = Settings::load(&paths::settings_file());
+        self.settings.paused = !self.settings.paused;
+        self.save_settings();
+        keyboard::shared().paused.store(self.settings.paused, Ordering::Relaxed);
+        if self.settings.paused && self.phase == Phase::Listening {
+            self.cancel_recording();
+        }
+        self.update_icon();
+    }
+
+    fn quit(&mut self) {
+        self.cancel_recording();
+        keyboard::stop();
+        self.remove_icon();
+        self.pill.show(State::Hidden);
+        unsafe {
+            let _ = ShowWindow(self.pill.window, SW_HIDE);
+        }
+        // Stop the cleanup servers and free the models before exiting,
+        // with a few seconds' grace for a dictation in progress.
+        self.worker.send(Job::Shutdown);
+        unsafe {
+            SetTimer(Some(self.window), 99, 5000, None);
+        }
+    }
+
+    fn write_status(&self) {
+        let (engine, message, warning) = match &self.status {
+            Status::Loading => ("loading", String::new(), None),
+            Status::Ready { cleanup_warning } => ("ready", String::new(), cleanup_warning.clone()),
+            Status::Failed(m) => ("failed", m.clone(), None),
+        };
+        ipc::write_status(&ipc::Status {
+            engine: engine.into(),
+            message,
+            cleanup_warning: warning,
+            pid: std::process::id(),
+            last_dictation: self.last_dictation.clone(),
+            hook_installed: true,
+        });
+    }
+
+    // ---- Settings from the window ----
+
+    fn settings_changed(&mut self) {
+        let old = std::mem::replace(&mut self.settings, Settings::load(&paths::settings_file()));
+        let s = &self.settings.clone();
+        keyboard::shared().paused.store(s.paused, Ordering::Relaxed);
+        keyboard::set_config(hotkey_config(s));
+        self.pill.set_look(look(s));
+        if s.paused && !old.paused && self.phase == Phase::Listening {
+            self.cancel_recording();
+        }
+        let speech_changed = s.speech_engine != old.speech_engine;
+        let cleanup_changed = s.mode != old.mode
+            || s.cloud_provider != old.cloud_provider
+            || s.cloud_model != old.cloud_model
+            || s.cloud_light_model != old.cloud_light_model
+            || s.custom_base_url != old.custom_base_url
+            || s.cleanup_model != old.cleanup_model
+            || s.fast_cleanup_model != old.fast_cleanup_model
+            || s.llama_server_path != old.llama_server_path
+            || s.word_pack_choices != old.word_pack_choices
+            || s.history_days != old.history_days;
+        if speech_changed || matches!(self.status, Status::Failed(_)) {
+            self.worker.send(Job::Load(Box::new(s.clone())));
+        } else if cleanup_changed {
+            self.worker.send(Job::Reconfigure(Box::new(s.clone())));
+        }
+        self.update_icon();
+    }
+
+    // ---- Dictation ----
+
+    fn start_recording(&mut self) -> bool {
+        // A new dictation replaces the one waiting to be copied.
+        self.bar.hide();
+        // Whatever the user did to the last dictation, they're done with it.
+        self.finish_watching();
+        let front = context::foreground();
+        if self.settings.is_excluded(&front.app_id) {
+            self.pill.show(State::Message(format!("Dictation is off in {}", front.app_name)));
+            return false;
+        }
+        let read_field = self.settings.read_focused_field && !self.settings.is_excluded(&front.app_id);
+        let style = self.settings.writing_style(&front.app_id).and_then(|s| engine::writing_style(&s));
+        let context = Context {
+            app_id: front.app_id.clone(),
+            app_name: front.app_name.clone(),
+            window_title: front.window_title.clone(),
+            url: None,
+            text_before: String::new(),
+            style,
+        };
+        // The text before the cursor and what has focus come from UI
+        // Automation, which can be slow; the engine thread waits for them
+        // briefly before starting, with the audio queued behind.
+        let started_target = Arc::new(Mutex::new(Target::Unknown));
+        let (ctx_tx, ctx_rx) = channel::<Context>();
+        {
+            let mut context = context.clone();
+            let target_slot = started_target.clone();
+            std::thread::spawn(move || {
+                if read_field {
+                    context.text_before = context::text_before(600, context::CONTEXT_BUDGET);
+                }
+                let _ = ctx_tx.send(context);
+                *target_slot.lock().unwrap_or_else(|e| e.into_inner()) = context::target(context::CONTEXT_BUDGET);
+            });
+        }
+        self.worker.send(Job::BeginWith(ctx_rx, Box::new(context.clone())));
+
+        let worker = self.worker.clone();
+        let window = self.window.0 as isize;
+        match audio::start(
+            &self.settings.microphone_id,
+            move |chunk| worker.send(Job::Push(chunk)),
+            move |_| unsafe {
+                let _ = PostMessageW(Some(HWND(window as *mut _)), WM_MIC_ERROR, WPARAM(0), LPARAM(0));
+            },
+        ) {
+            Ok(recording) => {
+                self.recording = Some(recording);
+                self.current = Some(Pending { context, app_pid: front.pid, started_target, released: Instant::now() });
+                self.heard_speech = false;
+                self.silent_since = None;
+                keyboard::shared().heard_speech.store(false, Ordering::Relaxed);
+                if self.settings.sounds_enabled {
+                    sounds::play(&self.settings.start_sound, self.settings.sound_volume);
+                }
+                self.phase = Phase::Listening;
+                self.pill.show(State::Listening { hands_free: self.settings.trigger_style == "toggle", key: self.key_name() });
+                unsafe {
+                    SetTimer(Some(self.window), TIMER_LEVEL, 33, None);
+                }
+                true
+            }
+            Err(e) => {
+                log::error!("Couldn't start recording: {e}");
+                self.worker.send(Job::Cancel);
+                self.pill.show(State::Error("Couldn't start the microphone".into()));
+                false
+            }
+        }
+    }
+
+    fn stop_level_timer(&self) {
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_LEVEL);
+        }
+    }
+
+    fn cancel_recording(&mut self) {
+        if let Some(recording) = self.recording.take() {
+            recording.stop();
+        }
+        self.stop_level_timer();
+        self.worker.send(Job::Cancel);
+        self.current = None;
+        if self.phase == Phase::Listening {
+            self.phase = Phase::Idle;
+        }
+        self.pill.show(State::Hidden);
+    }
+
+    fn finish_recording(&mut self) {
+        let released = Instant::now();
+        self.stop_level_timer();
+        let Some(recording) = self.recording.take() else { return };
+        let (audio_data, rest) = recording.stop();
+        if !rest.is_empty() {
+            self.worker.send(Job::Push(rest));
+        }
+        if self.settings.sounds_enabled {
+            sounds::play(&self.settings.stop_sound, self.settings.sound_volume);
+        }
+        self.phase = Phase::Idle;
+        let Some(mut current) = self.current.take() else {
+            self.worker.send(Job::Cancel);
+            return self.pill.show(State::Hidden);
+        };
+        if audio_data.len() <= MIN_SAMPLES {
+            self.worker.send(Job::Cancel);
+            return self.pill.show(State::Hidden);
+        }
+        match &self.status {
+            Status::Ready { .. } => {}
+            Status::Failed(m) => {
+                self.worker.send(Job::Cancel);
+                return self.pill.show(State::Error(engine::reason(m)));
+            }
+            Status::Loading => {
+                self.worker.send(Job::Cancel);
+                return self.pill.show(State::Message("Still loading the speech model".into()));
+            }
+        }
+        self.pill.show(State::Working);
+        self.phase = Phase::Processing;
+        let id = self.next_id;
+        self.next_id += 1;
+        current.released = released;
+        let context = current.context.clone();
+        self.pending.insert(id, current);
+        self.worker.send(Job::Finish { audio: audio_data, context: Box::new(context), send_command: self.settings.allow_send_command, id });
+    }
+
+    fn on_level(&mut self) {
+        let Some(recording) = &self.recording else { return };
+        let level = recording.meter.level();
+        self.pill.set_level(level);
+        if level > 0.12 {
+            self.heard_speech = true;
+            keyboard::shared().heard_speech.store(true, Ordering::Relaxed);
+            self.silent_since = None;
+            return;
+        }
+        if self.phase != Phase::Listening || !self.settings.auto_stop_enabled || !self.heard_speech {
+            return;
+        }
+        // Only a pause after speech counts, not the quiet before you start.
+        let since = *self.silent_since.get_or_insert_with(Instant::now);
+        if since.elapsed().as_secs_f64() >= self.settings.auto_stop_seconds {
+            keyboard::recording_ended();
+            self.finish_recording();
+        }
+    }
+
+    fn on_dictated(&mut self, id: u64, result: Result<Dictation, String>) {
+        let pending = self.pending.remove(&id);
+        if self.pending.is_empty() && self.phase == Phase::Processing {
+            self.phase = Phase::Idle;
+        }
+        let dictation = match result {
+            Ok(d) => d,
+            Err(e) => {
+                log::error!("Dictation failed: {e}");
+                return self.pill.show(State::Error(engine::reason(&e)));
+            }
+        };
+        let Some(pending) = pending else { return };
+        let cleaner = dictation.cleaner.clone().unwrap_or_else(|| if dictation.skipped_cleanup { "nothing to clean up".into() } else { "no model".into() });
+        log::info!(
+            "Dictation ok: stt {} ms after release ({} ms while talking), cleanup {} ms ({cleaner}), {} ms from release to text",
+            dictation.stt_ms,
+            dictation.stt_live_ms,
+            dictation.cleanup_ms,
+            pending.released.elapsed().as_millis()
+        );
+        log::debug!("Dictation of {} characters", dictation.text.chars().count());
+        self.last_dictation = Some(format!("Last: {} ms ({cleaner})", dictation.total_ms));
+        self.write_status();
+        let send = dictation.press_enter && self.settings.allow_send_command;
+        if dictation.insert.is_empty() {
+            // "Send it" on its own sends what's already typed.
+            if send {
+                insert::press_return();
+            }
+            return self.pill.show(State::Hidden);
+        }
+        // Where it goes is decided off this thread: asking UI Automation
+        // what has focus can take a moment.
+        let method = Method::from_name(self.settings.insertion_override(&pending.context.app_id));
+        let watch = self.settings.learn_from_corrections && dictation.expanded_snippets == 0;
+        let window = self.window.0 as isize;
+        let started = *pending.started_target.lock().unwrap_or_else(|e| e.into_inner());
+        let start_pid = pending.app_pid;
+        let text = dictation.insert.clone();
+        let raw = dictation.raw.clone();
+        std::thread::spawn(move || {
+            let front = context::foreground();
+            let now = if context::is_shell_window(&front.class) { Target::Nothing } else { context::target(context::CONTEXT_BUDGET) };
+            let same_app = start_pid != 0 && start_pid == front.pid;
+            if context::has_nowhere_to_go(started, now, same_app) {
+                log::info!("Nothing to paste into; showing the copy bar");
+                post_inbox(window, Inbox::Inserted { outcome: Outcome::Copied, text: text.trim().to_string(), raw, pid: front.pid, watch: false, copy_bar: true }, WM_INSERTED);
+                return;
+            }
+            let outcome = insert::insert_text(&text, method, send);
+            post_inbox(window, Inbox::Inserted { outcome, text, raw, pid: front.pid, watch, copy_bar: false }, WM_INSERTED);
+        });
+    }
+
+    fn on_inserted(&mut self, outcome: Outcome, text: String, raw: String, pid: u32, watch: bool, copy_bar: bool) {
+        self.add_recent(&text);
+        if copy_bar {
+            self.pill.show(State::Hidden);
+            self.bar.show(&text);
+            return;
+        }
+        match outcome {
+            Outcome::Pasted => {
+                self.last_insert = Some(LastInsert { text: text.clone(), raw, pid });
+                keyboard::shared().swap_pid.store(pid, Ordering::Relaxed);
+                if watch {
+                    context::watch(&text);
+                    unsafe {
+                        SetTimer(Some(self.window), TIMER_WATCH, 1000, None);
+                    }
+                }
+                self.pill.show(State::Pasted);
+            }
+            Outcome::Copied => {
+                // The app in front runs as administrator, which Windows
+                // keeps a normal app from typing into.
+                self.pill.show(State::Message("Copied — that app runs as administrator, so press Ctrl+V".into()));
+                self.bar.show(text.trim());
+            }
+            Outcome::Failed => self.pill.show(State::Error("Couldn't paste. The text is in History".into())),
+        }
+    }
+
+    fn add_recent(&mut self, text: &str) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.recent.retain(|t| *t != text);
+        self.recent.push_front(text);
+        self.recent.truncate(5);
+    }
+
+    fn swap_to_raw(&mut self) {
+        let Some(last) = &self.last_insert else { return };
+        if last.raw.is_empty() || win::window_pid(win::foreground()) != last.pid {
+            return;
+        }
+        let count = insert::caret_length(&last.text);
+        let raw = last.raw.clone();
+        self.last_insert = Some(LastInsert { text: raw.clone(), raw: raw.clone(), pid: last.pid });
+        let watch = self.settings.learn_from_corrections;
+        std::thread::spawn(move || {
+            insert::replace_previous(count, &raw);
+            if watch {
+                context::watch(&raw);
+            }
+        });
+    }
+
+    fn finish_watching(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.window), TIMER_WATCH);
+        }
+        let worker = self.worker.clone();
+        let learn = self.settings.learn_from_corrections;
+        std::thread::spawn(move || {
+            if let Some((inserted, edited)) = context::watch_finish() {
+                if learn {
+                    worker.send(Job::LearnFromEdit { inserted, edited });
+                }
+            }
+        });
+    }
+
+    fn on_watch_tick(&mut self) {
+        let worker = self.worker.clone();
+        std::thread::spawn(move || {
+            if let Some((inserted, edited)) = context::watch_tick() {
+                worker.send(Job::LearnFromEdit { inserted, edited });
+            }
+        });
+    }
+
+    fn on_learned(&mut self, learned: Vec<(String, String)>) {
+        if !self.pill.is_idle() {
+            return;
+        }
+        let names = learned.iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>().join(", ");
+        self.learned = learned;
+        self.pill.show(State::Learned(format!("Learned {names}")));
+    }
+
+    fn on_hotkey(&mut self, action: Action) {
+        log::debug!("Hotkey: {action:?}");
+        match action {
+            Action::Start => {
+                if !self.start_recording() {
+                    keyboard::recording_ended();
+                }
+            }
+            Action::Finish => self.finish_recording(),
+            Action::Cancel => self.cancel_recording(),
+            Action::HandsFree => {
+                log::debug!("Hotkey: double-tap, hands-free");
+                self.pill.show(State::Listening { hands_free: true, key: self.key_name() });
+            }
+            Action::SwapToRaw => self.swap_to_raw(),
+            Action::Paused => self.pill.show(State::Message("Dictation is paused".into())),
+        }
+    }
+
+    fn on_overlay_click(&mut self, code: usize) {
+        match code {
+            overlay::CLICK_UNDO => {
+                let learned = std::mem::take(&mut self.learned);
+                self.worker.send(Job::Forget(learned));
+                self.pill.show(State::Hidden);
+            }
+            overlay::CLICK_DICTATE => {
+                // A hands-free dictation into whatever app is in front,
+                // finished with the hotkey or by going quiet.
+                if self.phase == Phase::Idle && self.start_recording() {
+                    keyboard::recording_started_elsewhere();
+                    self.pill.show(State::Listening { hands_free: true, key: self.key_name() });
+                }
+            }
+            overlay::CLICK_NOTE | overlay::CLICK_MEETING | overlay::CLICK_ADD_NOTE => {
+                self.pill.show(State::Message("Notes and meetings aren't on Windows yet".into()));
+            }
+            overlay::CLICK_COPY => {
+                let text = self.bar.text.clone();
+                if insert::copy_text(&text) == Outcome::Copied {
+                    self.bar.mark_copied();
+                }
+            }
+            overlay::CLICK_CLOSE_BAR => self.bar.hide(),
+            _ => {}
+        }
+    }
+
+    fn on_engine(&mut self, event: Event) {
+        match event {
+            Event::Status(status) => {
+                if let Status::Ready { cleanup_warning: Some(w) } = &status {
+                    log::warn!("{w}");
+                }
+                self.status = status;
+                self.update_icon();
+                self.write_status();
+            }
+            Event::Dictated { id, result } => self.on_dictated(id, result),
+            Event::Learned(learned) => self.on_learned(learned),
+            Event::ShutDown => unsafe {
+                PostQuitMessage(0);
+            },
+        }
+    }
+
+    /// The machine is going to sleep, the session locked or was taken over:
+    /// drop the recording, and forget which keys were down.
+    fn interrupted(&mut self, why: &str) {
+        log::info!("{why}: stopping any recording and resetting the hotkey");
+        if self.phase == Phase::Listening {
+            self.cancel_recording();
+        }
+        keyboard::reset();
+    }
+}
+
+unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            // NOTIFYICON_VERSION_4 puts the event in the low word of lParam.
+            let event = (lparam.0 & 0xFFFF) as u32;
+            match event {
+                WM_CONTEXTMENU | WM_RBUTTONUP => {
+                    with_app(|a| a.show_menu());
+                }
+                WM_LBUTTONUP | NIN_SELECT_ | NIN_KEYSELECT_ => {
+                    with_app(|a| a.show_menu());
+                }
+                WM_LBUTTONDBLCLK => ipc::open_window("home"),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        keyboard::WM_HOTKEY_ACTION => {
+            if let Some(action) = keyboard::action_from(wparam.0) {
+                with_app(|a| a.on_hotkey(action));
+            }
+            LRESULT(0)
+        }
+        keyboard::WM_HOTKEY_BLOCKED => {
+            with_app(|a| a.pill.show(State::Message("FnSpeak can't hear the hotkey in apps running as administrator".into())));
+            LRESULT(0)
+        }
+        overlay::WM_OVERLAY_CLICK => {
+            with_app(|a| a.on_overlay_click(wparam.0));
+            LRESULT(0)
+        }
+        WM_ENGINE | WM_INSERTED => {
+            let items: Vec<Inbox> = inbox().lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+            for item in items {
+                match item {
+                    Inbox::Engine(event) => {
+                        with_app(|a| a.on_engine(event));
+                    }
+                    Inbox::Inserted { outcome, text, raw, pid, watch, copy_bar } => {
+                        with_app(|a| a.on_inserted(outcome, text, raw, pid, watch, copy_bar));
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MIC_ERROR => {
+            // The microphone went away mid-recording: keep what was heard.
+            with_app(|a| {
+                if a.phase == Phase::Listening {
+                    keyboard::recording_ended();
+                    let short = a.recording.as_ref().map(|r| r.meter.peak() == 0.0).unwrap_or(true);
+                    a.finish_recording();
+                    if short {
+                        a.pill.show(State::Error("The microphone was disconnected".into()));
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_LEVEL => {
+                    with_app(|a| a.on_level());
+                }
+                TIMER_WATCH => {
+                    with_app(|a| a.on_watch_tick());
+                }
+                99 => PostQuitMessage(0),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            const WTS_CONSOLE_CONNECT: usize = 1;
+            const WTS_CONSOLE_DISCONNECT: usize = 2;
+            const WTS_REMOTE_CONNECT: usize = 3;
+            const WTS_REMOTE_DISCONNECT: usize = 4;
+            const WTS_SESSION_LOCK: usize = 7;
+            const WTS_SESSION_UNLOCK: usize = 8;
+            match wparam.0 {
+                WTS_SESSION_LOCK => {
+                    with_app(|a| a.interrupted("The session was locked"));
+                }
+                WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                    with_app(|a| a.interrupted("The session was disconnected"));
+                }
+                WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
+                    keyboard::reset();
+                    keyboard::reinstall();
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            match wparam.0 as u32 {
+                PBT_APMSUSPEND => {
+                    with_app(|a| a.interrupted("Going to sleep"));
+                }
+                PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => {
+                    keyboard::reset();
+                    keyboard::reinstall();
+                }
+                _ => {}
+            }
+            LRESULT(1)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            with_app(|a| {
+                a.remove_icon();
+                a.worker.send(Job::Shutdown);
+            });
+            std::thread::sleep(Duration::from_millis(500));
+            LRESULT(0)
+        }
+        _ => {
+            let handled = with_app(|a| {
+                if msg == a.taskbar_created {
+                    // Explorer restarted: the icon has to be added again.
+                    a.icon_added = false;
+                    a.update_icon();
+                    true
+                } else if msg == a.msg_settings {
+                    a.settings_changed();
+                    true
+                } else if msg == a.msg_reload {
+                    a.settings = Settings::load(&paths::settings_file());
+                    a.worker.send(Job::Load(Box::new(a.settings.clone())));
+                    true
+                } else if msg == a.msg_suspend {
+                    keyboard::shared().suspended.store(wparam.0 != 0, Ordering::Relaxed);
+                    true
+                } else if msg == a.msg_show {
+                    ipc::open_window("home");
+                    true
+                } else if msg == a.msg_pause {
+                    a.toggle_pause();
+                    true
+                } else {
+                    false
+                }
+            });
+            if handled == Some(true) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(window, msg, wparam, lparam)
+            }
+        }
+    }
+}

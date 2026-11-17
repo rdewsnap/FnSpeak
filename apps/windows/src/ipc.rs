@@ -1,0 +1,117 @@
+//! How the tray app and the main window talk. They're two processes: the
+//! window writes settings.json and posts a registered message to the tray's
+//! hidden window; the tray writes status.json for the window to show.
+
+use crate::paths;
+use serde::{Deserialize, Serialize};
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, PostMessageW, RegisterWindowMessageW, ASFW_ANY};
+
+pub const TRAY_CLASS: windows::core::PCWSTR = w!("FnSpeakTray");
+
+/// Settings changed; read them again.
+pub const SETTINGS_CHANGED: &str = "FnSpeak.SettingsChanged";
+/// Load the speech model and cleanup again (a model arrived, Reload models).
+pub const RELOAD_ENGINE: &str = "FnSpeak.ReloadEngine";
+/// wParam 1: the hotkey recorder is listening, leave keys alone. 0: done.
+pub const SUSPEND_HOTKEY: &str = "FnSpeak.SuspendHotkey";
+/// A second copy was started: open the main window.
+pub const SHOW: &str = "FnSpeak.Show";
+/// Toggle pause from the window.
+pub const TOGGLE_PAUSE: &str = "FnSpeak.TogglePause";
+
+pub fn message(name: &str) -> u32 {
+    unsafe { RegisterWindowMessageW(&HSTRING::from(name)) }
+}
+
+pub fn tray_window() -> Option<HWND> {
+    unsafe { FindWindowW(TRAY_CLASS, None) }.ok().filter(|h| !h.0.is_null())
+}
+
+/// Post a registered message to the tray. False if it isn't running.
+pub fn tell_tray(name: &str, wparam: usize) -> bool {
+    let Some(tray) = tray_window() else { return false };
+    unsafe { PostMessageW(Some(tray), message(name), WPARAM(wparam), LPARAM(0)) }.is_ok()
+}
+
+/// What the tray reports for the window to show.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Status {
+    /// `loading`, `ready` or `failed`.
+    pub engine: String,
+    pub message: String,
+    pub cleanup_warning: Option<String>,
+    /// The tray's process id, to tell a stale file from a live one.
+    pub pid: u32,
+    /// "Last: 410 ms (local:qwen)", as in the Mac's menu.
+    pub last_dictation: Option<String>,
+    /// The keyboard hook is in place.
+    pub hook_installed: bool,
+}
+
+fn status_file() -> std::path::PathBuf {
+    paths::data_dir().join("status.json")
+}
+
+pub fn write_status(status: &Status) {
+    let _ = std::fs::create_dir_all(paths::data_dir());
+    if let Ok(text) = serde_json::to_string(status) {
+        let tmp = status_file().with_extension("json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, status_file());
+        }
+    }
+}
+
+/// The tray's status, or None when it isn't running.
+pub fn read_status() -> Option<Status> {
+    tray_window()?;
+    std::fs::read_to_string(status_file()).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+fn page_file() -> std::path::PathBuf {
+    paths::data_dir().join("open-page")
+}
+
+/// The page a running window should switch to, taken once.
+pub fn take_requested_page() -> Option<String> {
+    let page = std::fs::read_to_string(page_file()).ok()?;
+    let _ = std::fs::remove_file(page_file());
+    Some(page.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// Open the main window on `page`, or bring the open one forward and
+/// switch it there.
+pub fn open_window(page: &str) {
+    let _ = std::fs::create_dir_all(paths::data_dir());
+    let _ = std::fs::write(page_file(), page);
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    if let Some(existing) = window_handle() {
+        crate::ui::bring_forward(existing);
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut command = std::process::Command::new(exe);
+    command.arg("--window").arg(page);
+    {
+        use std::os::windows::process::CommandExt;
+        // Out of the tray's job, so quitting the tray doesn't close an open
+        // window mid-edit.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        command.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
+    }
+    if let Err(e) = command.spawn() {
+        log::error!("Couldn't open the main window: {e}");
+    }
+}
+
+pub const WINDOW_TITLE: &str = "FnSpeak";
+
+/// The main window, if one is open.
+pub fn window_handle() -> Option<HWND> {
+    unsafe { FindWindowW(None, &HSTRING::from(WINDOW_TITLE)) }.ok().filter(|h| !h.0.is_null() && crate::win::class_name(*h) != "FnSpeakTray" && crate::win::class_name(*h) != "FnSpeakPill" && crate::win::class_name(*h) != "FnSpeakCopyBar")
+}
