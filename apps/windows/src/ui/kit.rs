@@ -257,14 +257,6 @@ pub fn heading(ui: &mut Ui, text: &str) {
 /// "Not available on Windows yet", for a row whose feature isn't ported.
 pub const NOT_ON_WINDOWS: &str = "Not available on Windows yet.";
 
-/// A label for something Windows can't do yet, outside a section.
-pub fn row_unavailable(ui: &mut Ui, label: &str) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).font(fonts::body()).color(p().text_faint));
-        ui.label(egui::RichText::new(NOT_ON_WINDOWS).font(fonts::support()).color(p().text_faint));
-    });
-}
-
 /// A quiet rounded panel on the page.
 pub fn card<R>(ui: &mut Ui, padding: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let pal = p();

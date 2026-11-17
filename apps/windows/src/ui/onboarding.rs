@@ -35,17 +35,20 @@ impl Step {
 pub struct Onboarding {
     step: Step,
     choice: Option<String>,
+    /// Meetings need models that dictation doesn't, so they're only fetched
+    /// for someone who says they'll record meetings.
+    records_meetings: bool,
     shown_models: Vec<Item>,
     practice: String,
 }
 
 impl Onboarding {
     pub fn new() -> Onboarding {
-        Onboarding { step: Step::Permissions, choice: None, shown_models: Vec::new(), practice: String::new() }
+        Onboarding { step: Step::Permissions, choice: None, records_meetings: false, shown_models: Vec::new(), practice: String::new() }
     }
 }
 
-fn needed(choice: &str) -> Vec<Item> {
+fn needed(choice: &str, records_meetings: bool) -> Vec<Item> {
     let mut items = Vec::new();
     if !Item::Parakeet.is_present() {
         items.push(Item::Parakeet);
@@ -56,6 +59,18 @@ fn needed(choice: &str) -> Vec<Item> {
     // The Mac bundles llama-server; here it's a small download of its own.
     if choice == "local" && !Item::LlamaServer.is_present() {
         items.push(Item::LlamaServer);
+    }
+    if records_meetings {
+        if !Item::Speakers.is_present() {
+            items.push(Item::Speakers);
+        }
+        // The cleanup download is a general model and writes summaries
+        // itself. Only a PC that already has a cleanup-only model needs a
+        // second one for them.
+        let lacks_summary_model = crate::paths::cleanup_model("").is_some_and(|m| crate::paths::is_fine_tune(&m) && crate::paths::summary_model(Some(&m)).is_none());
+        if choice == "local" && lacks_summary_model {
+            items.push(Item::General);
+        }
     }
     items
 }
@@ -131,11 +146,17 @@ pub fn show(app: &mut App, flow: &mut Onboarding, ui: &mut egui::Ui) -> bool {
                     }
                     kit::note(ui, "You can change this any time in Settings.");
                     ui.separator();
-                    kit::row_unavailable(ui, "I'll record meetings with FnSpeak too");
+                    ui.horizontal(|ui| {
+                        if kit::switch(ui, &mut flow.records_meetings, true) {
+                            flow.shown_models.clear();
+                        }
+                        kit::body(ui, "I'll record meetings with FnSpeak too");
+                    });
+                    kit::note(ui, "Adds what meetings need to the downloads: a small model that tells the people on a call apart, and one that can write summaries if this PC doesn't have one. Leave it off and you can still get them later in Settings → Meetings.");
                 }
                 Step::Models => {
                     if flow.shown_models.is_empty() {
-                        flow.shown_models = needed(flow.choice.as_deref().unwrap_or(""));
+                        flow.shown_models = needed(flow.choice.as_deref().unwrap_or(""), flow.records_meetings);
                     }
                     kit::body(ui, "FnSpeak runs its models on this PC, so they're downloaded once, now. Your voice never leaves the machine.");
                     let items = flow.shown_models.clone();
@@ -228,7 +249,7 @@ fn move_by(flow: &mut Onboarding, delta: i32) {
     let index = STEPS.iter().position(|s| *s == flow.step).unwrap_or(0) as i32;
     let Some(mut next) = STEPS.get((index + delta).max(0) as usize).copied() else { return };
     // Nothing to download: skip that step in either direction.
-    if next == Step::Models && flow.shown_models.is_empty() && needed(flow.choice.as_deref().unwrap_or("")).is_empty() {
+    if next == Step::Models && flow.shown_models.is_empty() && needed(flow.choice.as_deref().unwrap_or(""), flow.records_meetings).is_empty() {
         let Some(beyond) = STEPS.get((index + delta * 2).max(0) as usize).copied() else { return };
         next = beyond;
     }

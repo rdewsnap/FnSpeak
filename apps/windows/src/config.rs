@@ -324,8 +324,8 @@ pub struct Settings {
     pub calendar_prompt_hidden: bool,
     pub settings_tab: String,
 
-    // Notes, meetings and connectors, under the Mac's names. Meetings and
-    // most connectors aren't on Windows yet; their settings round-trip.
+    // Notes, meetings and connectors, under the Mac's names. Most
+    // connectors aren't on Windows yet; their settings round-trip.
     pub notes_hotkey_key_code: u32,
     pub notes_hotkey_modifiers: u32,
     pub notes_bar_position: String,

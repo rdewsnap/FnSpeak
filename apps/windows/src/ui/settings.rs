@@ -667,26 +667,72 @@ fn export_section(app: &mut App, rows: &mut kit::Rows) {
     }
 }
 
-// ---- Not on Windows yet ----
+// ---- Meetings ----
 
-fn meetings(_app: &mut App, ui: &mut egui::Ui) {
+/// After MeetingsTab.swift. Calendars aren't on Windows yet.
+fn meetings(app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
-        kit::section(ui, Some("Calendar"), |rows| rows.unavailable("Connect Calendar"));
+        kit::section(ui, Some("Calendar"), |rows| {
+            rows.unavailable("Connect Calendar");
+            rows.note("Once calendars are connected, FnSpeak names a meeting and lists who's in it from the event happening now.");
+        });
         kit::section(ui, Some("Starting"), |rows| {
-            rows.unavailable("Suggest recording when a call starts");
-            rows.unavailable("Ask for a title when starting");
+            rows.toggle("Suggest recording when a call starts", &mut app.settings.meeting_auto_detect);
+            rows.note("When Zoom, Teams, Slack, Webex or a Meet tab looks like a call, FnSpeak offers to record it, on the pill and in a notification. It never starts recording by itself.");
+            rows.toggle("Ask for a title when starting", &mut app.settings.meeting_ask_title);
+            rows.note("Otherwise a meeting is named by the date and time, and you can rename it after.");
         });
-        kit::section(ui, Some("Audio"), |rows| rows.unavailable("Record the other side of the call (system audio)"));
-        kit::section(ui, Some("Saving"), |rows| {
-            rows.unavailable("Export folder");
-            rows.unavailable("Delete transcripts after");
+        kit::section(ui, Some("Audio"), |rows| {
+            rows.toggle("Record the other side of the call (system audio)", &mut app.settings.meeting_system_audio);
+            if app.settings.meeting_system_audio {
+                rows.note("FnSpeak records what this PC plays, leaving out its own sounds. Without it, meetings still record your microphone.");
+                rows.row(|ui| model_download_row(app, ui, Item::Speakers, "Labels each voice on the other side as Speaker 1, Speaker 2 and so on, starting with your next meeting. Runs on this PC."));
+            }
+            rows.note("There's no echo cancellation on Windows yet: on a call through speakers, the other side can show up under “Me” too, so wear headphones. Dictation keeps working during a meeting.");
         });
-        kit::section(ui, Some("Summaries"), |rows| rows.note("Meeting recording isn't on Windows yet."));
+        kit::section(ui, Some("Saving"), |rows| meeting_saving(app, rows));
+        kit::section(ui, Some("Summaries"), |rows| {
+            rows.note("Summaries are written by the cleanup model you chose in Cleanup, and follow the language of the transcript. With Filter only or Raw there's no model, so the transcript is saved with a placeholder summary; switch modes, then use Re-summarize.");
+        });
     });
 }
 
+const RETENTION: [(u32, &str); 5] = [(0, "Never"), (7, "7 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
+
+fn meeting_saving(app: &mut App, rows: &mut kit::Rows) {
+    meeting_folder_row(app, rows);
+    rows.toggle("Save each meeting as Markdown when it ends", &mut app.settings.meeting_auto_export);
+    let mut days = app.settings.meeting_retention_days.to_string();
+    let options: Vec<(String, String)> = RETENTION.iter().map(|(d, l)| (d.to_string(), l.to_string())).collect();
+    if rows.picker("Delete transcripts after", &mut days, &options, 120.0) {
+        app.settings.meeting_retention_days = days.parse().unwrap_or(0);
+    }
+    rows.note("No audio is ever stored: only transcripts, summaries and notes, in FnSpeak's data folder. Old meetings are removed at launch.");
+}
+
+/// Where Export Markdown suggests saving, and where meetings are saved by themselves.
+fn meeting_folder_row(app: &mut App, rows: &mut kit::Rows) {
+    let folder = app.settings.meeting_export_folder.clone();
+    rows.labeled("Export folder", |ui| {
+        if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+            if let Some(path) = data::choose_folder() {
+                app.settings.meeting_export_folder = path.display().to_string();
+            }
+        }
+        ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft)).on_hover_text(&folder);
+    });
+}
+
+// ---- Not on Windows yet ----
+
 /// The links other apps can send, as ConnectorsTab.swift lists them.
-const LINKS: [(&str, &str); 3] = [("fnspeak://note?text=…", "Save a note"), ("fnspeak://dictate", "Start or finish dictating"), ("fnspeak://open?page=notes", "Open a page")];
+const LINKS: [(&str, &str); 5] = [
+    ("fnspeak://note?text=…", "Save a note"),
+    ("fnspeak://dictate", "Start or finish dictating"),
+    ("fnspeak://meeting/start?title=…", "Start a meeting"),
+    ("fnspeak://meeting/stop", "Stop the meeting"),
+    ("fnspeak://open?page=notes", "Open a page"),
+];
 
 fn connectors(app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
@@ -696,7 +742,11 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
             rows.unavailable("iCloud");
         });
         kit::section(ui, Some("Apple Notes"), |rows| rows.unavailable("Put them in this folder"));
-        kit::section(ui, Some("Obsidian and Markdown"), |rows| rows.unavailable("Save each meeting as Markdown when it ends"));
+        kit::section(ui, Some("Obsidian and Markdown"), |rows| {
+            rows.toggle("Save each meeting as Markdown when it ends", &mut app.settings.meeting_auto_export);
+            meeting_folder_row(app, rows);
+            rows.note("Meetings are written as date title-meeting-id.md with front matter (title, date, participants, tags) followed by the summary, action items and transcript.");
+        });
         kit::section(ui, Some("Calendar events"), |rows| rows.unavailable("Add a summary to the calendar event when a meeting ends"));
         kit::section(ui, Some("Webhook"), |rows| rows.unavailable("Webhook URL"));
         kit::section(ui, Some("Shortcuts and links"), |rows| {
