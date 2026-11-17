@@ -108,6 +108,32 @@ pub struct Status {
     /// link), for the Account tab.
     pub account_note: Option<AccountNote>,
     pub phone_link: PhoneLinkStatus,
+    pub calendar: CalendarStatus,
+}
+
+/// What the calendars say, for Home, the Meetings tab and Connectors. Not
+/// the addresses: those stay encrypted in the Keys folder.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CalendarStatus {
+    pub feeds: Vec<FeedStatus>,
+    /// On now or within eight hours, three at most (UpcomingMeetings.meetings).
+    pub upcoming: Vec<crate::calendar::Upcoming>,
+    /// What's left of today (UpcomingMeetings.today).
+    pub today: Vec<crate::calendar::Upcoming>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FeedStatus {
+    pub id: String,
+    /// The calendar's own name, from the feed.
+    pub name: String,
+    /// Events in the last and next month, when the last fetch worked.
+    pub events: Option<usize>,
+    pub error: Option<String>,
+    /// When it was last fetched, Unix seconds.
+    pub checked_at: Option<i64>,
 }
 
 /// Where the phone link is, for the iPhone tab. The window reads the
@@ -172,6 +198,9 @@ pub struct MeetingState {
     pub summarizing: Vec<i64>,
     /// The last summary that couldn't be written: the meeting and why.
     pub summary_problem: Option<(i64, String)>,
+    /// The meeting is for the calendar event on now, with these people.
+    pub from_calendar: bool,
+    pub participants: Vec<String>,
 }
 
 fn status_file() -> std::path::PathBuf {

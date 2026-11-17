@@ -50,9 +50,15 @@ pub struct Controller {
     /// System audio is being recorded and hears FnSpeak's own sounds too.
     hears_own_sounds: bool,
     detector: Detector,
-    /// The call on offer ("Zoom call"), and whether it was waved away.
-    call: Option<String>,
+    /// The call on offer ("Zoom call", or the calendar event's title), until
+    /// when (the event's end; None for one noticed with no event), and
+    /// whether it was waved away.
+    call: Option<(String, Option<i64>)>,
     call_dismissed: bool,
+    /// The calendar event the meeting being set up or recorded is for:
+    /// its id and who's in it (MeetingController.Draft).
+    draft_event: Option<String>,
+    draft_participants: Vec<String>,
     worker: Worker,
     notify: Notify,
 }
@@ -104,8 +110,8 @@ pub enum Notice {
     SystemAudio(Result<bool, String>),
     /// System audio stopped by itself mid-meeting.
     SystemAudioStopped,
-    /// The call detector looked: the app that seems mid-call, if any.
-    CallChecked(Option<&'static str>),
+    /// The call detector looked.
+    CallChecked(super::detector::CallCheck),
 }
 
 pub type Notify = Arc<dyn Fn(Notice) + Send + Sync>;
@@ -139,6 +145,8 @@ impl Controller {
             detector: Detector::default(),
             call: None,
             call_dismissed: false,
+            draft_event: None,
+            draft_participants: Vec::new(),
             worker,
             notify,
         }
@@ -154,12 +162,13 @@ impl Controller {
         self.is_recording() && self.hears_own_sounds
     }
 
-    /// What the call detector found. Its Offer is for the tray to announce.
+    /// What the call detector found with nothing on the calendar. Its Offer
+    /// is for the tray to announce.
     pub fn call_checked(&mut self, call: Option<&str>) -> Change {
         let change = self.detector.check(call);
         match &change {
             Change::Offer(title) => {
-                self.call = Some(title.clone());
+                self.call = Some((title.clone(), None));
                 self.call_dismissed = false;
             }
             Change::Withdraw => self.call = None,
@@ -168,10 +177,35 @@ impl Controller {
         change
     }
 
-    /// The call the idle pill offers to record, unless it was waved away
-    /// or a meeting is under way.
+    /// A call app in use during a calendar event: offer the event by name,
+    /// until it ends (MeetingDetector.check with an event). Any call
+    /// noticed without one is over.
+    pub fn offer_event(&mut self, title: &str, until: i64) {
+        self.detector.check(None);
+        self.call = Some((title.to_string(), Some(until)));
+        self.call_dismissed = false;
+    }
+
+    /// Stop offering any call (suggestions were switched off).
+    pub fn withdraw_call(&mut self) {
+        self.detector.check(None);
+        self.call = None;
+    }
+
+    /// There's an event on now: stop counting towards an unscheduled call,
+    /// and withdraw one on offer.
+    pub fn during_event(&mut self) {
+        if self.detector.check(None) == Change::Withdraw {
+            self.call = None;
+        }
+    }
+
+    /// The call the idle pill offers to record, unless it was waved away,
+    /// its event is over, or a meeting is under way.
     pub fn prompt(&self) -> Option<String> {
-        self.call.clone().filter(|_| !self.call_dismissed && self.phase == Phase::Idle)
+        let (title, until) = self.call.clone()?;
+        let over = until.is_some_and(|end| end <= now());
+        (!self.call_dismissed && !over && self.phase == Phase::Idle).then_some(title)
     }
 
     /// "Not this one", or it was taken up.
@@ -198,10 +232,18 @@ impl Controller {
     }
 
     /// Start a meeting, or show the one under way. With a title (from a
-    /// link) recording starts straight away, without asking.
-    pub fn request_start(&mut self, title: Option<String>, settings: &Settings, engine: &engine::Status) -> Outcome {
+    /// link) recording starts straight away, without asking. `event` is the
+    /// calendar event on now, which names the meeting and says who's in it
+    /// (MeetingController.draftFromCalendar).
+    pub fn request_start(&mut self, title: Option<String>, settings: &Settings, engine: &engine::Status, event: Option<crate::calendar::Current>) -> Outcome {
         let title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let start = self.phase.start(settings.meeting_ask_title, title.is_some());
+        // The dock's Start recording after it asked keeps the draft it showed.
+        if self.phase == Phase::Idle {
+            self.draft_event = event.as_ref().map(|e| e.id.clone());
+            self.draft_participants = event.as_ref().map(|e| e.attendees.clone()).unwrap_or_default();
+        }
+        let event_title = event.map(|e| e.title);
         if start == Start::ShowDock {
             self.show_dock(None);
             return Outcome::Nothing;
@@ -220,12 +262,12 @@ impl Controller {
         if start == Start::AskTitle {
             self.finished = None;
             self.error = None;
-            self.title = default_title();
+            self.title = event_title.unwrap_or_else(default_title);
             self.system_audio = settings.meeting_system_audio;
             self.phase = Phase::Setup;
             self.show_dock(None);
         } else {
-            self.begin(title.unwrap_or_else(default_title), settings);
+            self.begin(title.or(event_title).unwrap_or_else(default_title), settings);
         }
         Outcome::Nothing
     }
@@ -235,6 +277,8 @@ impl Controller {
         if self.phase == Phase::Setup {
             self.phase = Phase::Idle;
             self.dock_out = false;
+            self.draft_event = None;
+            self.draft_participants.clear();
         }
     }
 
@@ -248,7 +292,7 @@ impl Controller {
         self.finished = None;
         self.system_audio = settings.meeting_system_audio;
         self.title = title.clone();
-        self.worker.send(Job::StartMeeting { title });
+        self.worker.send(Job::StartMeeting { title, calendar_event_id: self.draft_event.clone(), participants: self.draft_participants.clone() });
     }
 
     /// The engine started the meeting, or couldn't. Opens the audio.
@@ -318,6 +362,8 @@ impl Controller {
             self.id = None;
         }
         self.phase = Phase::Idle;
+        self.draft_event = None;
+        self.draft_participants.clear();
     }
 
     /// Write a finished meeting's summary again.
@@ -399,6 +445,8 @@ impl Controller {
             dock_tab_seq: self.dock_tab_seq,
             summarizing: self.summarizing.clone(),
             summary_problem: self.summary_problem.clone(),
+            from_calendar: self.draft_event.is_some() && self.phase != Phase::Idle,
+            participants: if self.phase == Phase::Idle { Vec::new() } else { self.draft_participants.clone() },
         }
     }
 }

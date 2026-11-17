@@ -13,15 +13,27 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, 
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
 use windows::core::Interface;
 
-/// The call app that looks mid-call while the microphone is in use by
-/// something other than FnSpeak, if any. Takes a few milliseconds; call it
-/// off the tray's thread.
-pub fn call_in_progress() -> Option<&'static str> {
+/// One look at the screen and the microphone.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CallCheck {
+    /// The call app that looks mid-call while the microphone is in use by
+    /// something other than FnSpeak, for when there's no calendar event.
+    pub in_call: Option<&'static str>,
+    /// The call app in use, for during a calendar event.
+    pub in_use: Option<&'static str>,
+}
+
+/// Takes a few milliseconds; call it off the tray's thread.
+pub fn check() -> CallCheck {
     let capturing = capturing_processes();
     let elsewhere = capturing.iter().any(|&pid| pid != 0 && exe_name(pid).is_some_and(|exe| exe != "fnspeak.exe"));
-    let call = if elsewhere { detect::app_in_call(&windows()) } else { None };
-    log::debug!("Call check: {} capturing, elsewhere {elsewhere}, call {call:?}", capturing.len());
-    call
+    let windows = windows();
+    let front = win::foreground();
+    let front = exe_name(win::window_pid(front)).map(|exe| Window::new(&exe, &win::window_text(front)));
+    let in_call = if elsewhere { detect::app_in_call(&windows) } else { None };
+    let in_use = detect::app_in_use(front.as_ref(), &windows, elsewhere);
+    log::debug!("Call check: {} capturing, elsewhere {elsewhere}, in a call {in_call:?}, in use {in_use:?}", capturing.len());
+    CallCheck { in_call, in_use }
 }
 
 fn exe_name(pid: u32) -> Option<String> {

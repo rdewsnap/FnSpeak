@@ -366,6 +366,31 @@ pub struct Settings {
     /// Let the iPhone keyboard dictate through this PC. The key is kept
     /// with the API keys.
     pub phone_link_enabled: bool,
+    /// The calendars FnSpeak reads, by their private iCalendar addresses.
+    /// The addresses themselves are kept encrypted with the API keys.
+    pub calendar_feeds: Vec<CalendarFeed>,
+    /// Calendars switched off without being removed (the Mac's accounts
+    /// switched off on the Connectors page).
+    pub calendar_ignored_accounts: Vec<String>,
+}
+
+/// A calendar read from its private address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CalendarFeed {
+    /// Random; names the encrypted address in the Keys folder.
+    pub id: String,
+    /// `google`, `outlook`, `icloud` or `other`.
+    pub service: String,
+    /// The calendar's name, from the feed, or what it was called when added.
+    pub label: String,
+}
+
+impl Settings {
+    /// The calendars in use: added and not switched off.
+    pub fn calendars_in_use(&self) -> impl Iterator<Item = &CalendarFeed> {
+        self.calendar_feeds.iter().filter(|f| !self.calendar_ignored_accounts.contains(&f.id))
+    }
 }
 
 /// Where FnSpeak Cloud lives, the Mac's `ServerClient.cloudURL`.
@@ -451,6 +476,8 @@ impl Default for Settings {
             sync_team_snippets: true,
             url_commands_enabled: true,
             phone_link_enabled: false,
+            calendar_feeds: Vec::new(),
+            calendar_ignored_accounts: Vec::new(),
         }
     }
 }

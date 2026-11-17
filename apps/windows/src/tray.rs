@@ -14,13 +14,14 @@ use crate::meetings::controller::{self as meeting, Controller as Meetings};
 use crate::meetings::phase::MenuItem as MeetingItem;
 use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
-use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
+use crate::overlay::{self, CopyBar, Look, NoteState, Pill, Prompt, State};
+use crate::meetings::detector::CallCheck;
 use crate::account::session::{self, SignedIn};
 use crate::phone::link::{self as phone, PhoneLink};
 use crate::phone::protocol::{self as phone_protocol, Request as PhoneRequest};
 use crate::request::Request;
 use crate::sync::runner::{self as sync, Runner};
-use crate::{audio, integrations, ipc, keyboard, paths, scheme, sounds, win};
+use crate::{audio, calendar, integrations, ipc, keyboard, paths, scheme, sounds, win};
 use fnspeak_core::notes::NoteSource;
 use fnspeak_ffi::{Context, Dictation};
 use std::cell::RefCell;
@@ -67,6 +68,10 @@ const TIMER_DETECT: usize = 15;
 const TIMER_SYNC: usize = 16;
 /// Look for changes to notes.db (from the window, a link, an AI tool) to sync.
 const TIMER_SYNC_WATCH: usize = 17;
+/// Work out what's on the calendar now, every minute as UpcomingMeetings does.
+const TIMER_CALENDAR: usize = 18;
+/// Fetch the calendars again.
+const TIMER_CALENDAR_FETCH: usize = 19;
 
 /// RegisterHotKey's id for the notes shortcut.
 const NOTES_HOTKEY: i32 = 1;
@@ -84,6 +89,8 @@ const CMD_NOTES: usize = 108;
 const CMD_SAVE_LAST: usize = 109;
 const CMD_MEETING: usize = 111;
 const CMD_MEETINGS: usize = 112;
+const CMD_JOIN_RECORD: usize = 113;
+const CMD_JOIN: usize = 114;
 const CMD_MODE: usize = 120; // + index
 const CMD_RECENT: usize = 200; // + index
 
@@ -158,6 +165,18 @@ struct App {
     synced_once: bool,
     account_note: Option<ipc::AccountNote>,
     phone: PhoneLink,
+    calendars: calendar::feeds::Runner,
+    /// Each calendar's events from its last good fetch, by feed id.
+    calendar_sources: HashMap<String, calendar::Source>,
+    calendar_status: HashMap<String, ipc::FeedStatus>,
+    calendar_upcoming: Vec<calendar::Upcoming>,
+    calendar_today: Vec<calendar::Upcoming>,
+    /// Meetings the pill offered and was told "not this one" (or took up).
+    dismissed_prompts: HashSet<String>,
+    /// Calendar events already offered as a call, so each is offered once.
+    suggested_events: HashSet<String>,
+    /// The calendar meeting the pill is offering now.
+    prompt_meeting: Option<calendar::Upcoming>,
     icon_added: bool,
     taskbar_created: u32,
     msg_settings: u32,
@@ -197,6 +216,8 @@ enum Inbox {
     SignedIn(Result<Option<SignedIn>, String>),
     /// From the phone link's threads.
     Phone(phone::Notice),
+    /// From the calendar fetcher.
+    Calendars(Vec<calendar::feeds::Fetched>),
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -306,6 +327,14 @@ pub fn run(link: Option<String>) -> i32 {
         synced_once: false,
         account_note: None,
         phone: PhoneLink::new(Arc::new(move |notice| post_inbox(window_value, Inbox::Phone(notice), WM_ENGINE))),
+        calendars: calendar::feeds::Runner::spawn(move |fetched| post_inbox(window_value, Inbox::Calendars(fetched), WM_ENGINE)),
+        calendar_sources: HashMap::new(),
+        calendar_status: HashMap::new(),
+        calendar_upcoming: Vec::new(),
+        calendar_today: Vec::new(),
+        dismissed_prompts: HashSet::new(),
+        suggested_events: HashSet::new(),
+        prompt_meeting: None,
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -330,7 +359,10 @@ pub fn run(link: Option<String>) -> i32 {
         SetTimer(Some(window), TIMER_DETECT, 10_000, None);
         SetTimer(Some(window), TIMER_SYNC, sync::INTERVAL.as_millis() as u32, None);
         SetTimer(Some(window), TIMER_SYNC_WATCH, 1000, None);
+        SetTimer(Some(window), TIMER_CALENDAR, 60_000, None);
+        SetTimer(Some(window), TIMER_CALENDAR_FETCH, calendar::feeds::FETCH_EVERY.as_millis() as u32, None);
     }
+    app.fetch_calendars();
     app.write_status();
     // Engine start-up runs on its own threads; the tray is usable at once.
     app.worker.send(Job::Load(Box::new(app.settings.clone())));
@@ -471,6 +503,21 @@ impl App {
             };
             add(MF_STRING, CMD_OPEN, "Open FnSpeak");
             add(MF_SEPARATOR, 0, "");
+            // The meeting that's on or about to start (addUpcomingMeeting).
+            let now = chrono::Utc::now().timestamp();
+            if let Some(meeting) = calendar::next(&self.calendar_upcoming, now) {
+                let title = if meeting.title.chars().count() > 40 { format!("{}…", meeting.title.chars().take(39).collect::<String>()) } else { meeting.title.clone() };
+                add(MF_STRING | MF_GRAYED, 0, &format!("{} · {}", title.replace('&', "&&"), meeting.when(now)));
+                let recording = self.meetings.is_recording();
+                if meeting.join_url.is_some() {
+                    let service = meeting.service().map(|s| format!(" on {s}")).unwrap_or_default();
+                    add(MF_STRING | if recording { MF_GRAYED } else { MF_ENABLED }, CMD_JOIN_RECORD, &format!("    Join{service} and Record"));
+                    add(MF_STRING, CMD_JOIN, &format!("    Join{service}"));
+                } else if !recording {
+                    add(MF_STRING, CMD_JOIN_RECORD, "    Record This Meeting");
+                }
+                add(MF_SEPARATOR, 0, "");
+            }
             add(MF_STRING | MF_GRAYED, 0, &self.status_line());
             if let Status::Ready { cleanup_warning: Some(w) } = &self.status {
                 add(MF_STRING | MF_GRAYED, 0, w);
@@ -544,6 +591,18 @@ impl App {
             CMD_NOTES => ipc::open_window("notesPage"),
             CMD_MEETING => self.toggle_meeting(),
             CMD_MEETINGS => ipc::open_window("meetingsPage"),
+            CMD_JOIN_RECORD | CMD_JOIN => {
+                let now = chrono::Utc::now().timestamp();
+                if let Some(meeting) = calendar::next(&self.calendar_upcoming, now).cloned() {
+                    if id == CMD_JOIN {
+                        if let Some(url) = &meeting.join_url {
+                            crate::ui::data::open_url(url);
+                        }
+                    } else {
+                        self.join_and_record(meeting);
+                    }
+                }
+            }
             CMD_SAVE_LAST => {
                 if let Some(id) = self.recent.front().map(|r| r.id) {
                     self.keep_dictation(id);
@@ -618,6 +677,7 @@ impl App {
             sync: self.sync_status.clone(),
             account_note: self.account_note.clone(),
             phone_link: self.phone.status(),
+            calendar: self.calendar_state(),
         });
     }
 
@@ -837,6 +897,21 @@ impl App {
             self.worker.send(Job::Reconfigure(Box::new(s.clone())));
         } else if refresh {
             self.worker.send(Job::Refresh(Box::new(s.clone())));
+        }
+        let feed_ids = |s: &Settings| s.calendar_feeds.iter().map(|f| f.id.clone()).collect::<Vec<_>>();
+        // A calendar added or removed; a name filled in from its feed isn't news.
+        if feed_ids(s) != feed_ids(&old) {
+            self.fetch_calendars();
+        } else if s.calendar_ignored_accounts != old.calendar_ignored_accounts {
+            self.refresh_calendar();
+            if s.index_calendar {
+                self.index_calendar();
+            }
+        }
+        if s.index_calendar && !old.index_calendar {
+            self.index_calendar();
+        } else if !s.index_calendar && old.index_calendar {
+            self.worker.send(Job::ReplaceCalendarTerms(Vec::new()));
         }
         if s.phone_link_enabled != old.phone_link_enabled {
             self.phone.set_enabled(s.phone_link_enabled);
@@ -1271,12 +1346,19 @@ impl App {
             overlay::CLICK_ADD_NOTE => self.add_copy_bar_to_notes(),
             overlay::CLICK_MEETING => self.start_meeting(None),
             overlay::CLICK_PROMPT_RECORD => {
-                let title = self.meetings.prompt();
-                self.meetings.dismiss_call();
-                self.start_meeting(title);
+                if let Some(title) = self.meetings.prompt() {
+                    self.meetings.dismiss_call();
+                    self.start_meeting(Some(title));
+                } else if let Some(meeting) = self.prompt_meeting.take() {
+                    self.join_and_record(meeting);
+                }
             }
             overlay::CLICK_PROMPT_DISMISS => {
-                self.meetings.dismiss_call();
+                if self.meetings.prompt().is_some() {
+                    self.meetings.dismiss_call();
+                } else if let Some(meeting) = self.prompt_meeting.take() {
+                    self.dismissed_prompts.insert(meeting.id);
+                }
                 self.meeting_changed();
             }
             overlay::CLICK_MEETING_PILL => {
@@ -1338,6 +1420,10 @@ impl App {
                 self.meeting_changed();
             }
             Request::SyncNow => self.request_sync(),
+            Request::RefreshCalendars => {
+                self.settings = Settings::load(&paths::settings_file());
+                self.fetch_calendars();
+            }
             Request::ResetPhonePairing => {
                 self.phone.reset_pairing(self.settings.phone_link_enabled);
                 self.write_status();
@@ -1369,7 +1455,7 @@ impl App {
             Some(since) => self.pill.show_meeting(since),
             None => self.pill.end_meeting(),
         }
-        self.pill.set_prompt(self.meetings.prompt());
+        self.update_prompt();
         let state = self.meetings.state();
         if state.dock_out {
             ipc::open_dock();
@@ -1378,9 +1464,11 @@ impl App {
         self.update_icon();
     }
 
-    /// Start a meeting, or show the one under way.
+    /// Start a meeting, or show the one under way. The calendar event on
+    /// now names it and says who's in it.
     fn start_meeting(&mut self, title: Option<String>) {
-        match self.meetings.request_start(title, &self.settings, &self.status) {
+        let event = self.current_event();
+        match self.meetings.request_start(title, &self.settings, &self.status, event) {
             meeting::Outcome::Message(m) => self.pill.show(State::Message(m)),
             meeting::Outcome::Error(m) => self.pill.show(State::Error(m)),
             meeting::Outcome::Nothing => {}
@@ -1398,7 +1486,8 @@ impl App {
     fn look_for_call(&mut self) {
         if !self.settings.meeting_auto_detect {
             if self.meetings.prompt().is_some() {
-                self.call_checked(None);
+                self.meetings.withdraw_call();
+                self.meeting_changed();
             }
             return;
         }
@@ -1407,20 +1496,139 @@ impl App {
         }
         let window = self.window.0 as isize;
         let _ = std::thread::Builder::new().name("call-check".into()).spawn(move || {
-            let call = crate::meetings::detector::call_in_progress();
-            post_inbox(window, Inbox::Meeting(meeting::Notice::CallChecked(call)), WM_ENGINE);
+            let check = crate::meetings::detector::check();
+            post_inbox(window, Inbox::Meeting(meeting::Notice::CallChecked(check)), WM_ENGINE);
         });
     }
 
     /// Offer a call on the pill and in a notification, as MeetingDetector
-    /// does, or stop offering one that ended.
-    fn call_checked(&mut self, call: Option<&str>) {
-        if let crate::meetings::detect::Change::Offer(title) = self.meetings.call_checked(call) {
+    /// does, or stop offering one that ended. During a calendar event a
+    /// call app in use is enough, and the event is offered by name, once.
+    fn call_checked(&mut self, check: CallCheck) {
+        if let Some(event) = self.current_event() {
+            self.meetings.during_event();
+            if let (Some(app), false) = (check.in_use, self.suggested_events.contains(&event.id)) {
+                self.suggested_events.insert(event.id.clone());
+                log::info!("A call app is in use during a calendar event");
+                self.meetings.offer_event(&event.title, event.end);
+                self.balloon("In a meeting? Start recording", &format!("“{}” is on your calendar and {app} looks like a call. FnSpeak can transcribe it and write a summary.", event.title));
+            }
+            return self.meeting_changed();
+        }
+        if let crate::meetings::detect::Change::Offer(title) = self.meetings.call_checked(check.in_call) {
             log::info!("Looks like a call: {title}");
             let app = title.trim_end_matches(" call");
             self.balloon("In a meeting? Start recording", &format!("{app} looks like a call. FnSpeak can transcribe it and write a summary."));
         }
         self.meeting_changed();
+    }
+
+    // ---- Calendars ----
+
+    /// The calendars in use, with their encrypted addresses read back.
+    fn calendar_feeds(&self) -> Vec<(String, String)> {
+        self.settings.calendars_in_use().filter_map(|f| calendar::feeds::read_url(&f.id).map(|url| (f.id.clone(), url))).collect()
+    }
+
+    /// Fetch every calendar in use, off this thread.
+    fn fetch_calendars(&mut self) {
+        let feeds = self.calendar_feeds();
+        // Calendars removed since are forgotten now.
+        let ids: Vec<String> = self.settings.calendar_feeds.iter().map(|f| f.id.clone()).collect();
+        self.calendar_sources.retain(|id, _| ids.contains(id));
+        self.calendar_status.retain(|id, _| ids.contains(id));
+        if feeds.is_empty() {
+            self.refresh_calendar();
+            return;
+        }
+        self.calendars.fetch(feeds);
+    }
+
+    fn on_calendars(&mut self, fetched: Vec<calendar::feeds::Fetched>) {
+        for f in fetched {
+            let status = self.calendar_status.entry(f.id.clone()).or_insert_with(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() });
+            status.checked_at = Some(f.at);
+            match f.result {
+                Ok((source, name)) => {
+                    status.name = name;
+                    status.events = Some(source.events.len());
+                    status.error = None;
+                    self.calendar_sources.insert(f.id, source);
+                }
+                // What was fetched before stays in use; the error is shown.
+                Err(e) => status.error = Some(e),
+            }
+        }
+        self.refresh_calendar();
+        if self.settings.index_calendar {
+            self.index_calendar();
+        }
+    }
+
+    /// Names from the calendars for the vocabulary, as PersonalIndexer does.
+    fn index_calendar(&mut self) {
+        let sources = self.sources_in_use();
+        let names = calendar::names(&sources, chrono::Utc::now());
+        self.worker.send(Job::ReplaceCalendarTerms(names));
+    }
+
+    fn sources_in_use(&self) -> Vec<calendar::Source> {
+        self.settings.calendars_in_use().filter_map(|f| self.calendar_sources.get(&f.id).cloned()).collect()
+    }
+
+    fn current_event(&self) -> Option<calendar::Current> {
+        calendar::current(&self.sources_in_use(), chrono::Utc::now())
+    }
+
+    /// Work out what's on and next from the last fetch, every minute as
+    /// UpcomingMeetings does, and show it.
+    fn refresh_calendar(&mut self) {
+        let sources = self.sources_in_use();
+        let now = chrono::Utc::now();
+        self.calendar_upcoming = calendar::upcoming(&sources, now, 8.0, 3);
+        let midnight = chrono::Local::now().date_naive().succ_opt().and_then(|d| d.and_hms_opt(0, 0, 0)).and_then(|t| chrono::TimeZone::from_local_datetime(&chrono::Local, &t).earliest());
+        let hours = midnight.map(|m| (m.timestamp() - now.timestamp()) as f64 / 3600.0).unwrap_or(8.0);
+        self.calendar_today = calendar::upcoming(&sources, now, hours, 6);
+        self.meeting_changed();
+    }
+
+    /// The meeting on the calendar worth offering on the pill: on now or
+    /// starting within ten minutes, and not waved away (updateMeetingPrompt).
+    fn calendar_prompt(&self) -> Option<calendar::Upcoming> {
+        let now = chrono::Utc::now().timestamp();
+        calendar::next(&self.calendar_upcoming, now).filter(|m| !self.dismissed_prompts.contains(&m.id) && (m.is_now(now) || m.start - now <= 10 * 60)).cloned()
+    }
+
+    /// What the idle pill offers: a call that was just noticed, or else the
+    /// meeting that's on or about to start.
+    fn update_prompt(&mut self) {
+        self.prompt_meeting = None;
+        if self.meetings.phase != crate::meetings::phase::Phase::Idle {
+            return self.pill.set_prompt(None);
+        }
+        if let Some(title) = self.meetings.prompt() {
+            return self.pill.set_prompt(Some(Prompt { title, when: String::new(), action: "Record".into() }));
+        }
+        let Some(meeting) = self.calendar_prompt() else { return self.pill.set_prompt(None) };
+        let now = chrono::Utc::now().timestamp();
+        let action = if meeting.join_url.is_some() { "Join and Record" } else { "Record" };
+        self.pill.set_prompt(Some(Prompt { title: meeting.title.clone(), when: meeting.when(now), action: action.into() }));
+        self.prompt_meeting = Some(meeting);
+    }
+
+    /// Open a meeting's call link, if it has one, and record it.
+    fn join_and_record(&mut self, meeting: calendar::Upcoming) {
+        self.dismissed_prompts.insert(meeting.id.clone());
+        if let Some(url) = &meeting.join_url {
+            crate::ui::data::open_url(url);
+        }
+        self.start_meeting(Some(meeting.title));
+    }
+
+    fn calendar_state(&self) -> ipc::CalendarStatus {
+        let mut feeds: Vec<ipc::FeedStatus> = self.settings.calendar_feeds.iter().map(|f| self.calendar_status.get(&f.id).cloned().unwrap_or_else(|| ipc::FeedStatus { id: f.id.clone(), ..Default::default() })).collect();
+        feeds.dedup_by(|a, b| a.id == b.id);
+        ipc::CalendarStatus { feeds, upcoming: self.calendar_upcoming.clone(), today: self.calendar_today.clone() }
     }
 
     /// A notification from the tray icon. Clicking it starts the meeting.
@@ -1683,6 +1891,10 @@ impl App {
                         self.on_link(url);
                     }
                 }
+                // Calendar names fetched while the engine loaded go in now.
+                if matches!(self.status, Status::Ready { .. }) && self.settings.index_calendar && !self.calendar_sources.is_empty() {
+                    self.index_calendar();
+                }
                 // The first time the engine is up, sync (SyncEngine.start).
                 if matches!(self.status, Status::Ready { .. }) && !self.synced_once {
                     self.synced_once = true;
@@ -1796,6 +2008,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     Inbox::SignedIn(result) => {
                         with_app(|a| a.signed_in(result));
                     }
+                    Inbox::Calendars(fetched) => {
+                        with_app(|a| a.on_calendars(fetched));
+                    }
                     Inbox::Phone(notice) => {
                         // A request that arrives as the tray goes away is
                         // dropped, and its connection tells the phone so.
@@ -1855,6 +2070,12 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                 }
                 TIMER_SYNC_WATCH => {
                     with_app(|a| a.watch_notes());
+                }
+                TIMER_CALENDAR => {
+                    with_app(|a| a.refresh_calendar());
+                }
+                TIMER_CALENDAR_FETCH => {
+                    with_app(|a| a.fetch_calendars());
                 }
                 TIMER_BAR_MIC => {
                     with_app(|a| a.notes_bar.set_listening(a.phase == Phase::Listening));

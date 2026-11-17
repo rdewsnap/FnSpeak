@@ -1,5 +1,6 @@
-//! Noticing a call, after MeetingDetector.swift. With no calendar on
-//! Windows, only its unscheduled check applies: a call app that is plainly
+//! Noticing a call, after MeetingDetector.swift. During a calendar event, a
+//! call app in use is enough, and the event is offered by name. With
+//! nothing on the calendar there's less to go on: a call app that is plainly
 //! mid-call (by its window titles) while something other than FnSpeak has
 //! the microphone, for two checks running. It only ever suggests; recording
 //! starts when you say so.
@@ -58,6 +59,30 @@ pub fn app_in_call(windows: &[Window]) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// The call app in use, during a calendar event (MeetingDetector's
+/// callAppInUse): a call app or a browser showing a call in front, or with
+/// the microphone in use elsewhere, one anywhere on screen. Looser than
+/// `app_in_call`, since the calendar already says there's a meeting.
+pub fn app_in_use(front: Option<&Window>, windows: &[Window], mic_elsewhere: bool) -> Option<&'static str> {
+    let named = |w: &Window| -> Option<&'static str> {
+        let exe = w.exe.as_str();
+        if let Some((_, name, _)) = CALL_WINDOWS.iter().find(|(e, _, _)| *e == exe) {
+            return Some(name);
+        }
+        if let Some((_, name)) = CALL_APPS.iter().find(|(e, _)| *e == exe) {
+            return Some(name);
+        }
+        BROWSERS.iter().find(|(e, _)| *e == exe).filter(|_| BROWSER_CALL_TITLES.iter().any(|t| w.title.contains(t))).map(|(_, name)| *name)
+    };
+    if let Some(app) = front.and_then(named) {
+        return Some(app);
+    }
+    if !mic_elsewhere {
+        return None;
+    }
+    windows.iter().find_map(named)
 }
 
 /// What changed after a check.
@@ -124,6 +149,21 @@ mod tests {
         assert_eq!(app_in_call(&[Window::new("firefox.exe", "Whereby — Mozilla Firefox")]), Some("Firefox"));
         // Not a browser, so a title alone means nothing.
         assert_eq!(app_in_call(&[Window::new("notepad.exe", "Meet - notes.txt")]), None);
+    }
+
+    #[test]
+    fn during_an_event_a_call_app_in_front_or_with_the_mic_counts() {
+        let zoom = Window::new("Zoom.exe", "Zoom Workplace");
+        let notes = Window::new("notepad.exe", "notes.txt");
+        // In front, even without a call window.
+        assert_eq!(app_in_use(Some(&zoom), std::slice::from_ref(&zoom), false), Some("Zoom"));
+        // Behind, only with the microphone in use elsewhere.
+        assert_eq!(app_in_use(Some(&notes), &[notes.clone(), zoom.clone()], false), None);
+        assert_eq!(app_in_use(Some(&notes), &[notes.clone(), zoom.clone()], true), Some("Zoom"));
+        let meet = Window::new("chrome.exe", "Meet - abc-defg-hij - Google Chrome");
+        assert_eq!(app_in_use(Some(&meet), std::slice::from_ref(&meet), false), Some("Google Chrome"));
+        let gmail = Window::new("chrome.exe", "Inbox - Gmail - Google Chrome");
+        assert_eq!(app_in_use(Some(&gmail), std::slice::from_ref(&gmail), true), None);
     }
 
     #[test]

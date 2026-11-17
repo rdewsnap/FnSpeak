@@ -50,6 +50,8 @@ pub enum Request {
     },
     /// The iPhone tab's Reset Pairing: a new key, which unpairs every phone.
     ResetPhonePairing,
+    /// Fetch the calendars again (one was added, removed or switched, or Refresh).
+    RefreshCalendars,
 }
 
 impl Request {
@@ -87,6 +89,7 @@ mod tests {
             Request::Share { kind: "note".into(), id: 3, team: Some("0190-team".into()) },
             Request::Share { kind: "meeting".into(), id: 8, team: None },
             Request::ResetPhonePairing,
+            Request::RefreshCalendars,
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }

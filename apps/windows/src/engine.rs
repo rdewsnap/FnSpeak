@@ -180,7 +180,7 @@ pub enum Job {
     Retitle { id: i64, current: String, export_folder: String },
     /// Start recording a meeting. The engine comes back with it, so the
     /// capture threads can feed it audio directly.
-    StartMeeting { title: String },
+    StartMeeting { title: String, calendar_event_id: Option<String>, participants: Vec<String> },
     /// Stop meeting `id`: transcribe what's left and write the summary, on
     /// a thread of its own. Dictation carries on meanwhile.
     FinishMeeting { id: i64 },
@@ -195,6 +195,8 @@ pub enum Job {
     /// snippets, with what the server has now (sync). Answers on `reply`.
     ReplaceTeamTerms(Vec<String>, Sender<Result<(), String>>),
     ReplaceTeamSnippets(Vec<fnspeak_ffi::TeamSnippetInput>, Sender<Result<(), String>>),
+    /// Names from the calendars, in place of the last ones (PersonalIndexer.indexCalendar).
+    ReplaceCalendarTerms(Vec<String>),
     Shutdown,
     Loaded(Result<(Arc<FnSpeakEngine>, Option<String>), String>),
 }
@@ -412,11 +414,11 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: Report) {
                 None if loading => queued_retitles.push((id, current, export_folder)),
                 None => log::info!("Kept note {id}'s first-line title: the engine isn't loaded"),
             },
-            Job::StartMeeting { title } => {
+            Job::StartMeeting { title, calendar_event_id, participants } => {
                 let result = match &engine {
                     None if loading => Err("Still loading the speech model".to_string()),
                     None => Err("The speech model isn't loaded".to_string()),
-                    Some(e) => e.start_meeting(title, None, Vec::new()).map(|m| Started { id: m.id, title: m.title, engine: e.clone() }).map_err(|err| err.to_string()),
+                    Some(e) => e.start_meeting(title, calendar_event_id, participants).map(|m| Started { id: m.id, title: m.title, engine: e.clone() }).map_err(|err| err.to_string()),
                 };
                 meeting = result.is_ok();
                 report(Event::MeetingStarted(result));
@@ -476,6 +478,14 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: Report) {
                     None => Err("The speech model isn't loaded".into()),
                 };
                 let _ = reply.send(result);
+            }
+            Job::ReplaceCalendarTerms(terms) => {
+                if let Some(e) = &engine {
+                    match e.replace_terms(fnspeak_ffi::TermSource::Calendar, terms) {
+                        Ok(n) => log::info!("Indexed {n} names from calendars"),
+                        Err(err) => log::warn!("Couldn't index calendar names: {err}"),
+                    }
+                }
             }
             Job::Shutdown => {
                 if let Some(e) = engine.take() {

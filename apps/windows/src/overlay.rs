@@ -332,6 +332,7 @@ const ICON_COPY: &str = "\u{E8C8}";
 const ICON_CLOSE: &str = "\u{E711}";
 const ICON_CURSOR: &str = "\u{E8D2}";
 const ICON_RETRY: &str = "\u{E72C}";
+const ICON_CALENDAR: &str = "\u{E787}";
 
 fn register_class(name: PCWSTR, proc_: WNDPROC) {
     unsafe {
@@ -381,6 +382,17 @@ fn show_no_activate(window: HWND) {
 
 // ---- The pill ----
 
+/// What the idle pill offers (Overlay.MeetingPrompt): a call that was
+/// noticed ("On a call? Zoom call", when empty) or a meeting on the
+/// calendar ("Weekly sync · in 5 min"), with one button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub title: String,
+    pub when: String,
+    /// "Record" or "Join and Record".
+    pub action: String,
+}
+
 pub struct Pill {
     pub window: HWND,
     owner: HWND,
@@ -396,8 +408,9 @@ pub struct Pill {
     spinner: usize,
     /// While set, the pill rests on the meeting state instead of hiding.
     meeting_since: Option<Instant>,
-    /// A call the idle pill offers to record ("Zoom call").
-    prompt: Option<String>,
+    /// A meeting the idle pill offers to record: a call that was noticed,
+    /// or one on the calendar about to start.
+    prompt: Option<Prompt>,
     /// The meeting clock's second as last drawn.
     drawn_second: u64,
 }
@@ -436,9 +449,9 @@ impl Pill {
         }
     }
 
-    /// Offer a call to record on the idle pill, or stop offering one. A call
-    /// to offer brings the pill out even when it's kept away.
-    pub fn set_prompt(&mut self, prompt: Option<String>) {
+    /// Offer a meeting to record on the idle pill, or stop offering one. A
+    /// meeting to offer brings the pill out even when it's kept away.
+    pub fn set_prompt(&mut self, prompt: Option<Prompt>) {
         if prompt == self.prompt {
             return;
         }
@@ -535,12 +548,14 @@ impl Pill {
         let (mut text_w, text_h) = measure(probe.dc, fonts.text, &label);
         text_w = text_w.min(max_text);
         // The record prompt: what it is, Record, and a close button.
-        let prompt = self.prompt.as_ref().filter(|_| self.state == State::Idle).map(|title| {
-            let title = if title.chars().count() > 30 { format!("{}…", title.chars().take(29).collect::<String>()) } else { title.clone() };
-            let label = format!("On a call? {title}");
+        let prompt = self.prompt.as_ref().filter(|_| self.state == State::Idle).map(|p| {
+            let title = if p.title.chars().count() > 30 { format!("{}…", p.title.chars().take(29).collect::<String>()) } else { p.title.clone() };
+            let label = if p.when.is_empty() { format!("On a call? {title}") } else { format!("{title} · {}", p.when) };
             let (w, h) = measure(probe.dc, fonts.text, &label);
-            (label, w, h, measure(probe.dc, fonts.bold, "Record").0 + s(18.0))
+            (label, w, h, measure(probe.dc, fonts.bold, &p.action).0 + s(18.0))
         });
+        let prompt_action = self.prompt.as_ref().map(|p| p.action.clone()).unwrap_or_default();
+        let prompt_icon = if self.prompt.as_ref().is_some_and(|p| !p.when.is_empty()) { ICON_CALENDAR } else { ICON_RECORD };
         // The meeting pill's clock, for when it's open under the pointer.
         let clock = self.meeting_since.map(|since| crate::meetings::text::timestamp(since.elapsed().as_millis() as i64)).unwrap_or_default();
         let (clock_w, clock_h) = measure(probe.dc, fonts.small_text, &clock);
@@ -611,13 +626,13 @@ impl Pill {
             State::Idle if prompt.is_some() => {
                 let Some((label, w, _, record_w)) = &prompt else { return };
                 let mut left = s(12.0);
-                canvas.text(fonts.icons, ICON_RECORD, RECT { left, top: 0, right: left + s(14.0), bottom: height }, rgb(178, 178, 178), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                canvas.text(fonts.icons, prompt_icon, RECT { left, top: 0, right: left + s(14.0), bottom: height }, rgb(178, 178, 178), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 left += s(14.0) + s(8.0);
                 canvas.text(fonts.text, label, RECT { left, top: 0, right: left + w, bottom: height }, white, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 left += w + s(8.0);
                 let record = RECT { left, top: mid - s(11.0), right: left + record_w, bottom: mid + s(11.0) };
                 canvas.rounded(record, s(11.0), rgb(64, 64, 64));
-                canvas.text(fonts.bold, "Record", record, white, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                canvas.text(fonts.bold, &prompt_action, record, white, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 left += record_w + s(4.0);
                 let close = RECT { left, top: mid - s(8.0), right: left + s(16.0), bottom: mid + s(8.0) };
                 canvas.text(fonts.small_icons, ICON_CLOSE, close, rgb(153, 153, 153), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
