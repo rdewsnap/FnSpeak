@@ -90,7 +90,9 @@ Meetings work as on the Mac, without the calendar. Start one from Home, the tray
 
 Connectors has the Mac's webhook: notes and finished meetings are posted as JSON (`note.created`, `note.updated` once you stop typing, `meeting.finished`), signed with HMAC-SHA256 when you set a secret, and retried twice. Notes and meetings can be saved as Markdown for Obsidian. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your notes, meetings and dictation history; Settings → MCP has the setup for Claude Desktop, Claude Code, ChatGPT and Codex, Cursor, VS Code and Windsurf, and adds it to Claude Desktop or Cursor for you.
 
-Not on Windows yet: calendars, Apple Notes and the other Apple-only connectors, echo cancellation for meetings, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available.
+The optional account works as on the Mac (Settings → Account): sign in with an emailed link, which opens FnSpeak and only works on the PC that asked for it, or with Google when the server offers it. The session token is encrypted for your Windows account. Signed in, notes and meetings sync between your PCs and Macs (newest edit wins, deletions travel), teams share a glossary that's pulled into your vocabulary and snippets that expand in your dictations, a note or meeting can be shared with a team, and Cleanup can use FnSpeak Cloud. To use your own server, open "Use a self-hosted server" at the bottom of the Account tab, or set `serverURL` in `settings.json`.
+
+Not on Windows yet: calendars, Apple Notes and the other Apple-only connectors, echo cancellation for meetings, and the iPhone link. Their settings are in the same places, marked as not available.
 
 For testing, `FNSPEAK_DATA_DIR` runs FnSpeak on another data folder: its settings, notes and logs go there, and it keeps apart from the installed FnSpeak (and leaves `fnspeak://` links registered to it), so a test copy can run alongside.
 
