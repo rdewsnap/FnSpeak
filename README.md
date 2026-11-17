@@ -52,6 +52,35 @@ If Fn opens the emoji picker, set System Settings → Keyboard → "Press 🌐 k
 | ⌃⌥Z | swap the last dictation for the raw transcript |
 | ⌥Space | notes bar |
 
+## Windows
+
+There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets and per-app writing styles are all there, laid out like the Mac's. Speech runs on Parakeet on the CPU, which is fast enough that I haven't missed a GPU.
+
+First launch walks you through the microphone, the cleanup mode and the speech model download (about 650 MB). Settings live in `%APPDATA%\FnSpeak`, models in `%LOCALAPPDATA%\FnSpeak\Models`, and the log is `%LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log`.
+
+To build it you need Rust (rustup, MSVC toolchain), the Visual Studio C++ build tools and LLVM (`winget install LLVM.LLVM`, for the speech library's bindings):
+
+```powershell
+scripts\build-windows.ps1            # build\FnSpeak\FnSpeak.exe with its DLLs and word packs
+scripts\fetch-models.ps1             # optional: the app downloads Parakeet itself
+build\FnSpeak\FnSpeak.exe
+```
+
+`-Whisper` adds Whisper as a second engine (needs CMake). For local cleanup, drop `llama-server.exe` from a llama.cpp Windows release next to FnSpeak or pick it in Settings → Cleanup, and put a GGUF in the models folder. Cloud cleanup keys are encrypted for your Windows account.
+
+| | |
+|---|---|
+| Hold Right Ctrl | dictate while held |
+| Double-tap Right Ctrl | hands-free, press it again to stop |
+| Esc | cancel |
+| Ctrl+Alt+Z | swap the last dictation for the raw transcript |
+
+Right Alt, Ctrl+Win, Ctrl+Space or any key you record work too (Settings → Dictation). FnSpeak keeps a lone press of the key to itself, so Right Alt doesn't open menus and Win doesn't open Start, but Right Ctrl+C is still copy.
+
+A few command-line switches help when something's off: `FnSpeak.exe --transcribe clip.wav` runs a file through the same engine and settings, `--list-devices` lists microphones, `--record-test 5` records five seconds and prints the level and transcript, and `--quit` stops the running app.
+
+Not on Windows yet: notes and the notes bar, meetings, calendars and the other connectors, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your dictation history.
+
 ## How it works
 
 Audio goes to Whisper (whisper.cpp) or Parakeet (sherpa-onnx, faster), with your vocabulary passed in as a prompt. A rule-based filter strips um/uh, `I-I`, `the the`. Misheard names get matched by sound against your vocabulary (`PG vector` → `pgvector`). Commands and symbols for the app you're in are written by fixed rules, so they work with cleanup off. Then a small language model handles the judgment calls: `like`, `you know`, restarts, and corrections that reach back a few sentences. Last, a guardrail rejects any rewrite that adds words you didn't say, or that drops, spells out or invents a command or symbol. A dictation that's already clean, with no fillers, corrections or lists in it, skips the model altogether, which is most of them and saves about half the wait.
@@ -86,11 +115,12 @@ Everything above works with no account. If you want your notes on two Macs, a sh
 
 ```
 crates/fnspeak-core     the pipeline: STT, filter, vocabulary, cleanup, commands, notes, meetings
-crates/fnspeak-ffi      UniFFI bindings for the Mac app
+crates/fnspeak-ffi      the engine the apps drive: UniFFI bindings for the Mac app, a Rust library for Windows
 crates/fnspeak-mcp      the local MCP server
 crates/fnspeak-bench    benchmark CLI
 crates/fnspeak-server   optional backend: accounts, teams, sync, hosted cleanup
 apps/mac                  the menu bar app (Swift)
+apps/windows              the Windows tray app (Rust)
 prompts/                  model prompts
 wordpacks/                known names shared by both apps (phone apps today)
 deploy/                   Dockerfile, compose, Fly config
