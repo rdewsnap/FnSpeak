@@ -210,11 +210,11 @@ pub fn app_label(exe: &str, running: &[(String, String)]) -> String {
 
 // ---- File dialogs ----
 
-fn dialog(save: bool, folder: bool, filter: Option<(&str, &str)>, default_name: Option<&str>) -> Option<PathBuf> {
+fn dialog(save: bool, folder: bool, filter: Option<(&str, &str)>, default_name: Option<&str>, start_in: Option<&str>) -> Option<PathBuf> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-    use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
     use windows::core::Interface;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -235,6 +235,11 @@ fn dialog(save: bool, folder: bool, filter: Option<(&str, &str)>, default_name: 
         if let Some(default_name) = default_name {
             let _ = dialog.SetFileName(&HSTRING::from(default_name));
         }
+        if let Some(start_in) = start_in.filter(|f| std::path::Path::new(f).is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start_in), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
         dialog.Show(None).ok()?;
         let item = dialog.GetResult().ok()?;
         let path = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -245,15 +250,20 @@ fn dialog(save: bool, folder: bool, filter: Option<(&str, &str)>, default_name: 
 }
 
 pub fn choose_file(name: &str, spec: &str) -> Option<PathBuf> {
-    dialog(false, false, Some((name, spec)), None)
+    dialog(false, false, Some((name, spec)), None, None)
 }
 
 pub fn choose_folder() -> Option<PathBuf> {
-    dialog(false, true, None, None)
+    dialog(false, true, None, None, None)
 }
 
 pub fn save_file(name: &str, spec: &str, default_name: &str) -> Option<PathBuf> {
-    dialog(true, false, Some((name, spec)), Some(default_name))
+    dialog(true, false, Some((name, spec)), Some(default_name), None)
+}
+
+/// A save dialog that opens in `folder`, when it's there.
+pub fn save_file_in(name: &str, spec: &str, default_name: &str, folder: &str) -> Option<PathBuf> {
+    dialog(true, false, Some((name, spec)), Some(default_name), Some(folder))
 }
 
 /// Memory and GPU, for the cleanup recommendation.

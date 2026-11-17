@@ -1319,10 +1319,15 @@ impl App {
         }
     }
 
-    /// Open the chosen search hit on the Notes page.
+    /// Open the chosen search hit: a note on the Notes page, a meeting on
+    /// the Meetings page.
     fn open_bar_hit(&mut self) {
         let Some(hit) = self.notes_bar.selected_hit() else { return };
-        let page = hit.note_id.map(|id| format!("note:{id}")).unwrap_or_else(|| "notesPage".into());
+        let page = match (hit.note_id, hit.meeting_id) {
+            (Some(id), _) => format!("note:{id}"),
+            (None, Some(id)) => format!("meeting:{id}"),
+            (None, None) => "notesPage".into(),
+        };
         self.notes_bar.reset();
         self.hide_notes_bar(false);
         ipc::open_window(&page);

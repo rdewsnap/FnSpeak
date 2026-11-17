@@ -8,7 +8,7 @@
 
 use super::{export, text};
 use crate::paths;
-use fnspeak_core::notes::{Note, NoteDraft, NoteSource, NotesStore, SearchHit};
+use fnspeak_core::notes::{Meeting, Note, NoteDraft, NoteSource, NotesStore, SearchHit, Segment};
 use std::path::Path;
 
 pub struct Store {
@@ -72,9 +72,54 @@ impl Store {
         self.db.search(query, limit).unwrap_or_default()
     }
 
-    /// A meeting found by search, as Markdown.
+    /// A meeting as Markdown, for copying and exporting.
     pub fn meeting_markdown(&self, id: i64) -> Option<String> {
         self.db.export_meeting_markdown(id).ok()
+    }
+
+    // ---- Meetings ----
+    //
+    // Recording and summarizing need the engine, so they're the tray's;
+    // reading and editing a stored meeting is plain SQLite, done here by
+    // whichever process wants it.
+
+    /// Most recent first.
+    pub fn meetings(&self, limit: usize) -> Vec<Meeting> {
+        self.db.recent_meetings(limit).unwrap_or_default()
+    }
+
+    /// A meeting and its transcript in order.
+    pub fn meeting(&self, id: i64) -> Option<(Meeting, Vec<Segment>)> {
+        self.db.meeting(id).ok().flatten()
+    }
+
+    pub fn segments(&self, id: i64) -> Vec<Segment> {
+        self.db.segments(id).unwrap_or_default()
+    }
+
+    pub fn rename_meeting(&self, id: i64, title: &str) -> Result<Meeting, String> {
+        self.db.rename_meeting(id, title).map_err(|e| e.to_string())
+    }
+
+    /// Save the meeting's pad: it goes into the summary next time one is written.
+    pub fn set_meeting_notes(&self, id: i64, notes: &str) -> Result<(), String> {
+        self.db.set_meeting_notes(id, notes).map_err(|e| e.to_string())
+    }
+
+    pub fn set_action_item_done(&self, id: i64, index: usize, done: bool) -> Result<Meeting, String> {
+        self.db.set_action_item_done(id, index, done).map_err(|e| e.to_string())
+    }
+
+    /// Blank names are dropped.
+    pub fn set_participants(&self, id: i64, names: &[String]) -> Result<Meeting, String> {
+        let names: Vec<String> = names.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+        self.db.set_participants(id, &names).map_err(|e| e.to_string())
+    }
+
+    /// Delete a meeting and its transcript; notes taken in it are kept.
+    /// Don't call it for the meeting being recorded.
+    pub fn delete_meeting(&self, id: i64) -> bool {
+        self.db.delete_meeting(id).unwrap_or(false)
     }
 
     /// Write every note to the export folder. How many were written.

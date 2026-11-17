@@ -31,8 +31,6 @@ const SEARCH_LIMIT: usize = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Selection {
     Note(i64),
-    /// A meeting found by search, shown read-only.
-    Meeting(i64),
 }
 
 #[derive(Default)]
@@ -46,8 +44,6 @@ pub struct State {
     editor: Option<Editor>,
     /// Just deleted, for the Undo toast.
     deleted: Option<(Note, Instant)>,
-    /// The meeting being shown and its Markdown.
-    meeting: Option<(i64, Option<String>)>,
 }
 
 /// The open note as it is on screen.
@@ -78,6 +74,8 @@ impl Editor {
 enum Action {
     New,
     Select(Selection),
+    /// A meeting found by search: it opens on the Meetings page.
+    OpenMeeting(i64),
     Delete(i64),
     TogglePin(i64),
     CopyMarkdown,
@@ -254,6 +252,11 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
             flush(app);
             app.notes_page.selection = Some(selection);
         }
+        Action::OpenMeeting(id) => {
+            flush(app);
+            app.go(super::Tab::MeetingsPage);
+            super::meetings::select(app, id);
+        }
         Action::Delete(id) => delete(app, id),
         Action::TogglePin(id) => {
             flush(app);
@@ -375,18 +378,18 @@ fn all_notes(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
 }
 
 /// Text laid out to fit `width`, on at most `rows` lines.
-fn galley(ui: &egui::Ui, job: LayoutJob, width: f32, rows: usize) -> Arc<egui::Galley> {
+pub(super) fn galley(ui: &egui::Ui, job: LayoutJob, width: f32, rows: usize) -> Arc<egui::Galley> {
     let mut job = job;
     job.wrap = TextWrapping { max_width: width, max_rows: rows, break_anywhere: rows == 1, overflow_character: Some('…') };
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-fn plain(text: &str, font: FontId, color: Color32) -> LayoutJob {
+pub(super) fn plain(text: &str, font: FontId, color: Color32) -> LayoutJob {
     LayoutJob::single_section(text.to_string(), TextFormat { font_id: font, color, ..Default::default() })
 }
 
 /// A row's background: an accent wash when selected, a faint one on hover.
-fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool) {
+pub(super) fn row_background(ui: &egui::Ui, rect: Rect, selected: bool, hovered: bool) {
     let pal = p();
     let fill = if selected {
         alpha(pal.accent, 0.12)
@@ -456,21 +459,17 @@ fn search_results(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     }
     ui.add_space(4.0);
     for hit in &app.notes_page.hits {
-        if let Some(selection) = hit_selection(hit) {
-            hit_row(ui, hit, app.notes_page.selection == Some(selection), selection, actions);
-        }
-    }
-}
-
-fn hit_selection(hit: &SearchHit) -> Option<Selection> {
-    match hit.kind {
-        HitKind::Note => hit.note_id.map(Selection::Note),
-        HitKind::Meeting | HitKind::Segment => hit.meeting_id.map(Selection::Meeting),
+        let (selected, action) = match (hit.kind, hit.note_id, hit.meeting_id) {
+            (HitKind::Note, Some(id), _) => (app.notes_page.selection == Some(Selection::Note(id)), Action::Select(Selection::Note(id))),
+            (HitKind::Meeting | HitKind::Segment, _, Some(id)) => (false, Action::OpenMeeting(id)),
+            _ => continue,
+        };
+        hit_row(ui, hit, selected, action, actions);
     }
 }
 
 /// The snippet with its matches in bold, as the core marks them.
-fn snippet_job(snippet: &str, color: Color32) -> LayoutJob {
+pub(super) fn snippet_job(snippet: &str, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     let snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
     for span in markdown::inline(&snippet) {
@@ -481,7 +480,7 @@ fn snippet_job(snippet: &str, color: Color32) -> LayoutJob {
 }
 
 /// One search hit: what kind, the title, and the snippet.
-fn hit_row(ui: &mut egui::Ui, hit: &SearchHit, selected: bool, selection: Selection, actions: &mut Vec<Action>) {
+fn hit_row(ui: &mut egui::Ui, hit: &SearchHit, selected: bool, action: Action, actions: &mut Vec<Action>) {
     let pal = p();
     let width = ui.available_width();
     let inner = width - 38.0;
@@ -501,14 +500,13 @@ fn hit_row(ui: &mut egui::Ui, hit: &SearchHit, selected: bool, selection: Select
     ui.painter().galley(egui::pos2(rect.left() + 30.0, top), title, pal.text);
     ui.painter().galley(egui::pos2(rect.left() + 30.0, top + title_height + 1.0), snippet, pal.text_soft);
     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        actions.push(Action::Select(selection));
+        actions.push(action);
     }
 }
 
 fn detail_column(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     match app.notes_page.selection {
         Some(Selection::Note(_)) if app.notes_page.editor.is_some() => editor(app, ui, actions),
-        Some(Selection::Meeting(id)) => meeting(app, ui, id),
         _ => empty(app, ui),
     }
 }
@@ -613,33 +611,6 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     });
 }
 
-fn meeting(app: &mut App, ui: &mut egui::Ui, id: i64) {
-    if app.notes_page.meeting.as_ref().map(|(m, _)| *m) != Some(id) {
-        let markdown = app.data.notes().and_then(|s| s.meeting_markdown(id));
-        app.notes_page.meeting = Some((id, markdown));
-    }
-    let Some((_, markdown)) = &app.notes_page.meeting else { return };
-    let Some(markdown) = markdown.clone() else {
-        ui.vertical_centered(|ui| {
-            ui.add_space(80.0);
-            kit::soft(ui, "This meeting couldn't be loaded.");
-        });
-        return;
-    };
-    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if kit::icon_button(ui, icon::COPY, "Copy as Markdown").clicked() {
-                ui.ctx().copy_text(markdown.clone());
-            }
-        });
-    });
-    egui::ScrollArea::vertical().id_salt(("meeting", id)).auto_shrink([false, false]).show(ui, |ui| {
-        egui::Frame::new().inner_margin(egui::Margin::same(20)).show(ui, |ui| {
-            markdown_preview(ui, &markdown, false);
-        });
-    });
-}
-
 /// One line of Markdown's inline styles, as a layout job.
 fn inline_job(text: &str, size: f32, color: Color32, strike: bool) -> LayoutJob {
     let pal = p();
@@ -667,7 +638,7 @@ fn styled(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, strike: bool
 
 /// The rendered note. Returns the line of a task that was ticked, when
 /// ticking is allowed.
-fn markdown_preview(ui: &mut egui::Ui, body: &str, tickable: bool) -> Option<usize> {
+pub(super) fn markdown_preview(ui: &mut egui::Ui, body: &str, tickable: bool) -> Option<usize> {
     let pal = p();
     let mut ticked = None;
     ui.spacing_mut().item_spacing.y = 4.0;

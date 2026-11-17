@@ -553,16 +553,6 @@ pub fn history(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-pub fn unavailable_page(ui: &mut egui::Ui, title: &str, detail: &str) {
-    kit::page_header(ui, title, None);
-    ui.vertical_centered(|ui| {
-        ui.add_space(100.0);
-        kit::glyph(ui, icon::INFO, 26.0, p().text_faint);
-        kit::medium(ui, kit::NOT_ON_WINDOWS);
-        kit::note(ui, detail);
-    });
-}
-
 // ---- Vocabulary ----
 
 const SOURCES: [(&str, &str); 7] =

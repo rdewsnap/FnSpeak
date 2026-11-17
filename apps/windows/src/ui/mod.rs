@@ -7,6 +7,7 @@
 
 pub(crate) mod data;
 mod kit;
+mod meetings;
 mod notes;
 mod onboarding;
 mod pages;
@@ -199,6 +200,7 @@ pub struct App {
     pub recorder: Option<Recorder>,
     pub pages: pages::State,
     pub notes_page: notes::State,
+    pub meetings_page: meetings::State,
     pub tabs: settings::State,
     pub hardware: Option<data::Hardware>,
     pub running_apps: Vec<(String, String)>,
@@ -226,6 +228,7 @@ impl App {
             recorder: None,
             pages: pages::State::default(),
             notes_page: notes::State::default(),
+            meetings_page: meetings::State::default(),
             tabs: settings::State::default(),
             hardware: None,
             running_apps: Vec::new(),
@@ -238,11 +241,15 @@ impl App {
         app
     }
 
-    /// A page asked for by key: a tab's, or `note:<id>` for one note.
+    /// A page asked for by key: a tab's, `note:<id>` for one note, or
+    /// `meeting:<id>` for one meeting.
     fn open_page(&mut self, key: &str) {
         if let Some(id) = key.strip_prefix("note:").and_then(|id| id.parse().ok()) {
             self.go(Tab::NotesPage);
             notes::select(self, id);
+        } else if let Some(id) = key.strip_prefix("meeting:").and_then(|id| id.parse().ok()) {
+            self.go(Tab::MeetingsPage);
+            meetings::select(self, id);
         } else if let Some(tab) = Tab::from_key(key) {
             self.go(tab);
         }
@@ -252,6 +259,9 @@ impl App {
     pub fn go(&mut self, tab: Tab) {
         if self.page == Tab::NotesPage && tab != Tab::NotesPage && !tab.is_settings() {
             notes::flush(self);
+        }
+        if self.page == Tab::MeetingsPage && tab != Tab::MeetingsPage && !tab.is_settings() {
+            meetings::flush(self);
         }
         if tab.is_settings() {
             self.settings_page = tab;
@@ -562,10 +572,13 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.top_bar(ui);
-                        // Notes is a list and an editor side by side, so it
-                        // takes the whole panel rather than the page column.
+                        // Notes and Meetings are a list and the chosen one
+                        // side by side, so they take the whole panel rather
+                        // than the page column.
                         if self.page == Tab::NotesPage {
                             notes::page(self, ui);
+                        } else if self.page == Tab::MeetingsPage {
+                            meetings::page(self, ui);
                         } else {
                             centered_column(ui, |ui| self.page_body(ui));
                         }
@@ -597,7 +610,6 @@ impl App {
         match self.page {
             Tab::Home => pages::home(self, ui),
             Tab::History => pages::history(self, ui),
-            Tab::MeetingsPage => pages::unavailable_page(ui, "Meetings", "Recording meetings, with transcripts and summaries, isn't on Windows yet."),
             tab => {
                 kit::page_header(ui, tab.title(), tab.subtitle());
                 match tab {
@@ -694,6 +706,7 @@ impl eframe::App for App {
         self.stop_meter();
         self.stop_recorder();
         notes::flush(self);
+        meetings::flush(self);
         self.commit();
     }
 }
