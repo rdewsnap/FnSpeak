@@ -258,33 +258,7 @@ pub struct Hardware {
 
 pub fn hardware() -> Hardware {
     let hw = fnspeak_ffi::detect_hardware();
-    let (gpu_gb, gpu_name) = gpu();
+    let (gpu_gb, gpu_name) = crate::hardware::gpu().map(|(gb, name)| (Some(gb), Some(name))).unwrap_or((None, None));
     let mode = fnspeak_ffi::recommended_mode_for(hw.total_memory_gb, false, gpu_gb, None);
     Hardware { memory_gb: hw.total_memory_gb, gpu_gb, gpu_name, recommended: crate::engine::mode_name(mode).to_string() }
-}
-
-/// The graphics card with the most dedicated memory, through DXGI.
-fn gpu() -> (Option<f64>, Option<String>) {
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
-    unsafe {
-        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return (None, None) };
-        let mut best: Option<(u64, String)> = None;
-        let mut i = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(i) {
-            i += 1;
-            let Ok(desc) = adapter.GetDesc1() else { continue };
-            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                continue;
-            }
-            let memory = desc.DedicatedVideoMemory as u64;
-            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
-            if best.as_ref().is_none_or(|(m, _)| memory > *m) {
-                best = Some((memory, name));
-            }
-        }
-        match best {
-            Some((memory, name)) if memory > 0 => (Some(memory as f64 / 1_073_741_824.0), Some(name)),
-            _ => (None, None),
-        }
-    }
 }

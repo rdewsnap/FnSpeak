@@ -39,6 +39,8 @@ mod download;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
+mod hardware;
+#[cfg(windows)]
 mod insert;
 #[cfg(windows)]
 mod ipc;
