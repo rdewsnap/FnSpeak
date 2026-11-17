@@ -4,13 +4,13 @@
 
 use super::kit::{self, Kind, Size, TagKind};
 use super::pages::{add_app_menu, model_download_row};
-use super::theme::{fonts, icon, p};
+use super::theme::{alpha, fonts, icon, p, space};
 use super::{data, App, RecorderFor, Tab};
 use crate::config::{self, Hotkey, HOTKEY_PRESETS, NO_SOUND, SOUNDS};
 use crate::download::Item;
 use crate::mcp_setup::{Client as McpClient, Folders as McpFolders};
 use crate::{audio, autostart, ipc, logging, paths, secret, sounds};
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{self, Align, CornerRadius, Layout, RichText};
 
 #[derive(Default)]
 pub struct State {
@@ -33,6 +33,10 @@ pub struct State {
     pub webhook_saved_secret: String,
     pub webhook_testing: Option<std::sync::mpsc::Receiver<Result<u16, String>>>,
     pub webhook_result: Option<(bool, String)>,
+    /// The iPhone tab's pairing code: when it was read, for which port.
+    pub phone_pairing: Option<(std::time::Instant, Option<u16>, Option<String>)>,
+    pub phone_copied: Option<std::time::Instant>,
+    pub confirm_phone_reset: bool,
 }
 
 pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
@@ -45,7 +49,7 @@ pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
         Tab::Meetings => meetings(app, ui),
         Tab::Integrations => connectors(app, ui),
         Tab::Mcp => mcp(app, ui),
-        Tab::Phone => phone(ui),
+        Tab::Phone => phone(app, ui),
         Tab::Account => super::account::tab(app, ui),
         Tab::Privacy => privacy(app, ui),
         Tab::Advanced => advanced(app, ui),
@@ -920,11 +924,125 @@ fn webhook_section(app: &mut App, rows: &mut kit::Rows) {
     }
 }
 
-fn phone(ui: &mut egui::Ui) {
+// ---- iPhone ----
+
+/// After PhoneTab.swift: dictate on the phone, transcribe on this PC.
+fn phone(app: &mut App, ui: &mut egui::Ui) {
+    let link = app.status.as_ref().map(|s| s.phone_link.clone()).unwrap_or_default();
+    let port = link.port.filter(|_| link.state == "listening");
+    // The code carries the key, read from the Keys folder (it isn't in
+    // status.json), so it's read again now and then in case it was reset.
+    let stale = app.tabs.phone_pairing.as_ref().is_none_or(|(at, p, _)| at.elapsed().as_secs() >= 1 || *p != port);
+    if stale {
+        let code = port.and_then(crate::phone::link::pairing_string);
+        app.tabs.phone_pairing = Some((std::time::Instant::now(), port, code));
+    }
+    let pairing = app.tabs.phone_pairing.as_ref().and_then(|(_, _, code)| code.clone());
     kit::form(ui, |ui| {
-        kit::section(ui, Some("iPhone link"), |rows| rows.unavailable("Let my iPhone dictate through this PC"));
-        kit::section(ui, Some("Pair your iPhone"), |rows| rows.note("The iPhone link isn't on Windows yet."));
+        kit::section(ui, Some("iPhone link"), |rows| {
+            rows.toggle("Let my iPhone dictate through this PC", &mut app.settings.phone_link_enabled);
+            rows.labeled("Status", |ui| match (link.state.as_str(), port) {
+                ("listening", Some(port)) => kit::tag(ui, &format!("Listening on port {port}"), TagKind::Good),
+                ("starting", _) => kit::tag(ui, "Starting", TagKind::Neutral),
+                ("failed", _) => kit::tag(ui, "Not running", TagKind::Critical),
+                _ => kit::tag(ui, "Off", TagKind::Neutral),
+            });
+            if let Some(message) = link.message.as_ref().filter(|_| link.state == "failed") {
+                rows.row(|ui| kit::colored_note(ui, message, p().critical));
+            }
+            rows.note("Your iPhone sends its recording straight to this PC, encrypted, and gets the text back. Phone dictations show up in History.");
+            if app.settings.phone_link_enabled {
+                rows.note("The first time it's on, Windows may ask whether FnSpeak can use your network. Allow it on private networks, or your iPhone can't reach this PC.");
+            }
+        });
+        let (Some(pairing), Some(port)) = (pairing, port) else { return };
+        kit::section(ui, Some("Pair your iPhone"), |rows| {
+            rows.row(|ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::L;
+                    qr_code(ui, &pairing, 148.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = space::S;
+                        kit::body(ui, "Open FnSpeak on your iPhone and scan this code.");
+                        kit::note(ui, &format!("On the same Wi-Fi it finds this PC by name. Away from home, if this PC is on Tailscale or another VPN, your iPhone can use that address with port {port}."));
+                    });
+                });
+            });
+            rows.row(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.horizontal(|ui| {
+                    kit::body(ui, "Pairing code as text");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let copied = app.tabs.phone_copied.is_some_and(|t| t.elapsed().as_secs_f32() < 1.5);
+                        if kit::button(ui, if copied { "Copied" } else { "Copy" }).clicked() {
+                            ui.ctx().copy_text(pairing.clone());
+                            app.tabs.phone_copied = Some(std::time::Instant::now());
+                        }
+                        if copied {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                        }
+                    });
+                });
+                egui::Frame::new().fill(alpha(p().text_soft, 0.1)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(&pairing).font(egui::FontId::new(11.0, egui::FontFamily::Monospace))).wrap().selectable(true));
+                });
+                kit::note(ui, "It works like a password for this PC. Only share it with your own phone.");
+            });
+        });
+        kit::section(ui, Some("Paired phones"), |rows| {
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if !app.tabs.confirm_phone_reset {
+                        let width = ui.available_width() - 130.0;
+                        ui.allocate_ui(egui::vec2(width, 0.0), |ui| kit::note(ui, "Resetting unpairs every iPhone. Each one has to scan the new code."));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if kit::button_kind(ui, "Reset Pairing", Kind::Destructive, Size::Regular, true).clicked() {
+                                app.tabs.confirm_phone_reset = true;
+                            }
+                        });
+                    } else {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = space::S;
+                            kit::medium(ui, "Unpair every iPhone?");
+                            kit::note(ui, "Phones that scanned the old code stop working until they scan the new one.");
+                            ui.horizontal(|ui| {
+                                if kit::button_kind(ui, "Reset Pairing", Kind::Destructive, Size::Regular, true).clicked() {
+                                    ipc::send_request(&crate::request::Request::ResetPhonePairing);
+                                    app.tabs.phone_pairing = None;
+                                    app.tabs.confirm_phone_reset = false;
+                                }
+                                if kit::button(ui, "Cancel").clicked() {
+                                    app.tabs.confirm_phone_reset = false;
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        });
     });
+}
+
+/// The pairing code as a QR code, black on white whatever the theme, with
+/// a quiet zone, as PhoneTab.swift draws it (error correction M).
+fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) {
+    use qrcodegen::{QrCode, QrCodeEcc};
+    let pad = 8.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size + pad * 2.0, size + pad * 2.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(super::theme::radius::SMALL), egui::Color32::WHITE);
+    let Ok(code) = QrCode::encode_text(text, QrCodeEcc::Medium) else { return };
+    let modules = code.size();
+    let cell = size / modules as f32;
+    let origin = rect.min + egui::vec2(pad, pad);
+    for y in 0..modules {
+        for x in 0..modules {
+            if code.get_module(x, y) {
+                let min = origin + egui::vec2(x as f32 * cell, y as f32 * cell);
+                ui.painter().rect_filled(egui::Rect::from_min_size(min, egui::vec2(cell + 0.3, cell + 0.3)), CornerRadius::ZERO, egui::Color32::BLACK);
+            }
+        }
+    }
 }
 
 // ---- MCP ----

@@ -41,6 +41,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # The phone link's TLS (AES-GCM, HMAC, SHA-256, randomness). Already in the
 # build through reqwest's rustls, so it costs nothing extra.
 ring = { version = "0.17.14", default-features = false }
+# The phone link's pairing QR code.
+qrcodegen = "1.8.0"
 # The COM #[implement] macro names windows-core directly.
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [

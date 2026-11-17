@@ -456,7 +456,8 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, entry: &Entry, compact: bool) -
     egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 7)).corner_radius(CornerRadius::same(radius::SMALL)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            kit::glyph(ui, icon::TEXT, 13.0, pal.text_faint);
+            let from_phone = entry.app_id == crate::phone::protocol::APP_ID;
+            kit::glyph(ui, if from_phone { icon::PHONE } else { icon::TEXT }, 13.0, pal.text_faint);
             let actions = if compact { 30.0 } else { 90.0 };
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - actions);
@@ -471,7 +472,8 @@ fn history_row(app: &mut App, ui: &mut egui::Ui, entry: &Entry, compact: bool) -
                     });
                 }
                 let when = Local.timestamp_opt(entry.created_at, 0).single().map(|t| t.format("%-I:%M %p").to_string()).unwrap_or_default();
-                let app_name = entry.app_id.trim_end_matches(".exe").trim_end_matches(".EXE");
+                // Phone dictations are filed as the Mac files them, shown as "iPhone".
+                let app_name = if from_phone { "iPhone" } else { entry.app_id.trim_end_matches(".exe").trim_end_matches(".EXE") };
                 let caption = if app_name.is_empty() { when } else { format!("{app_name} · {when}") };
                 ui.label(RichText::new(caption).font(fonts::caption()).color(pal.text_faint));
             });
