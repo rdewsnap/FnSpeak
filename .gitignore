@@ -23,3 +23,5 @@ apps/mac/Sources/fnspeak_ffiFFI/
 # Agent worktrees
 /.claude/
 /bench/manifest.*.tts.jsonl
+
+/docs/design-kit.md
