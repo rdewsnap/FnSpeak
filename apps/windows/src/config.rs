@@ -312,8 +312,8 @@ pub struct Settings {
     pub calendar_prompt_hidden: bool,
     pub settings_tab: String,
 
-    // Notes, meetings and connectors. Kept so the settings round-trip with
-    // the same names; the features behind them aren't on Windows yet.
+    // Notes, meetings and connectors, under the Mac's names. Meetings and
+    // most connectors aren't on Windows yet; their settings round-trip.
     pub notes_hotkey_key_code: u32,
     pub notes_hotkey_modifiers: u32,
     pub notes_bar_position: String,
@@ -322,6 +322,8 @@ pub struct Settings {
     pub notes_export_folder: String,
     pub save_dictations_as_notes: bool,
     pub dictation_note_min_words: u32,
+    /// The Notes page shows the rendered Markdown rather than the text.
+    pub notes_preview: bool,
     pub mcp_allow_write: bool,
     pub meeting_auto_detect: bool,
     pub meeting_system_audio: bool,
@@ -402,6 +404,7 @@ impl Default for Settings {
             notes_export_folder: String::new(),
             save_dictations_as_notes: false,
             dictation_note_min_words: 40,
+            notes_preview: false,
             mcp_allow_write: false,
             meeting_auto_detect: true,
             meeting_system_audio: true,

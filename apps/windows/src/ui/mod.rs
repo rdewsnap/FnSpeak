@@ -7,6 +7,7 @@
 
 mod data;
 mod kit;
+mod notes;
 mod onboarding;
 mod pages;
 pub(crate) mod settings;
@@ -189,6 +190,7 @@ pub struct App {
     pub meter_device: String,
     pub recorder: Option<Recorder>,
     pub pages: pages::State,
+    pub notes_page: notes::State,
     pub tabs: settings::State,
     pub hardware: Option<data::Hardware>,
     pub running_apps: Vec<(String, String)>,
@@ -199,7 +201,6 @@ impl App {
     fn new(cc: &eframe::CreationContext, page: Option<String>) -> App {
         theme::install_fonts(&cc.egui_ctx);
         let settings = Settings::load(&paths::settings_file());
-        let requested = page.as_deref().and_then(Tab::from_key);
         let onboarding = (page.as_deref() == Some("onboarding")).then(onboarding::Onboarding::new);
         let mut app = App {
             saved: settings.clone(),
@@ -216,20 +217,34 @@ impl App {
             meter_device: String::new(),
             recorder: None,
             pages: pages::State::default(),
+            notes_page: notes::State::default(),
             tabs: settings::State::default(),
             hardware: None,
             running_apps: Vec::new(),
             applied_dark: None,
         };
         app.settings_page = Tab::from_key(&app.settings.settings_tab).filter(|t| t.is_settings()).unwrap_or(Tab::General);
-        if let Some(tab) = requested {
-            app.go(tab);
+        if let Some(page) = &page {
+            app.open_page(page);
         }
         app
     }
 
+    /// A page asked for by key: a tab's, or `note:<id>` for one note.
+    fn open_page(&mut self, key: &str) {
+        if let Some(id) = key.strip_prefix("note:").and_then(|id| id.parse().ok()) {
+            self.go(Tab::NotesPage);
+            notes::select(self, id);
+        } else if let Some(tab) = Tab::from_key(key) {
+            self.go(tab);
+        }
+    }
+
     /// Go anywhere: settings tabs open the settings window, pages the main one.
     pub fn go(&mut self, tab: Tab) {
+        if self.page == Tab::NotesPage && tab != Tab::NotesPage && !tab.is_settings() {
+            notes::flush(self);
+        }
         if tab.is_settings() {
             self.settings_page = tab;
             self.settings_open = true;
@@ -529,7 +544,13 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         self.top_bar(ui);
-                        centered_column(ui, |ui| self.page_body(ui));
+                        // Notes is a list and an editor side by side, so it
+                        // takes the whole panel rather than the page column.
+                        if self.page == Tab::NotesPage {
+                            notes::page(self, ui);
+                        } else {
+                            centered_column(ui, |ui| self.page_body(ui));
+                        }
                     });
             });
     }
@@ -559,7 +580,6 @@ impl App {
             Tab::Home => pages::home(self, ui),
             Tab::History => pages::history(self, ui),
             Tab::MeetingsPage => pages::unavailable_page(ui, "Meetings", "Recording meetings, with transcripts and summaries, isn't on Windows yet."),
-            Tab::NotesPage => pages::unavailable_page(ui, "Notes", "The notes list and the notes bar aren't on Windows yet. Dictation works everywhere."),
             tab => {
                 kit::page_header(ui, tab.title(), tab.subtitle());
                 match tab {
@@ -628,9 +648,7 @@ impl eframe::App for App {
         self.refresh_status();
         self.poll_recorder();
         if let Some(page) = ipc::take_requested_page() {
-            if let Some(tab) = Tab::from_key(&page) {
-                self.go(tab);
-            }
+            self.open_page(&page);
         }
         if let Some(mut flow) = self.onboarding.take() {
             let finished = onboarding::show(self, &mut flow, ui);
@@ -657,6 +675,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_meter();
         self.stop_recorder();
+        notes::flush(self);
         self.commit();
     }
 }

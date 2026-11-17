@@ -18,6 +18,9 @@ pub const MAX_BYTES: usize = 64 * 1024;
 pub enum Request {
     /// A `fnspeak://` link FnSpeak.exe was started with.
     Link { url: String },
+    /// Have the cleanup model title note `id`, if it's still titled
+    /// `current` by then (nobody renamed it meanwhile).
+    Retitle { id: i64, current: String },
 }
 
 impl Request {
@@ -40,14 +43,17 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let request = Request::Link { url: "fnspeak://note?text=caf%C3%A9 “quoted” & more".into() };
-        assert_eq!(Request::decode(&request.encode()), Some(request));
+        for request in [Request::Link { url: "fnspeak://note?text=caf%C3%A9 “quoted” & more".into() }, Request::Retitle { id: 42, current: "Groceries \"milk\"".into() }] {
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+        }
     }
 
     #[test]
     fn is_plain_json_with_the_command_named() {
         let link = Request::Link { url: "fnspeak://dictate".into() };
         assert_eq!(String::from_utf8(link.encode()).unwrap(), r#"{"cmd":"link","url":"fnspeak://dictate"}"#);
+        let retitle = Request::Retitle { id: 7, current: "x".into() };
+        assert_eq!(String::from_utf8(retitle.encode()).unwrap(), r#"{"cmd":"retitle","id":7,"current":"x"}"#);
     }
 
     #[test]

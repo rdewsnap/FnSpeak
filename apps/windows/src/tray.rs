@@ -927,6 +927,7 @@ impl App {
     fn on_request(&mut self, request: Request) {
         match request {
             Request::Link { url } => self.on_link(url),
+            Request::Retitle { id, current } => self.worker.send(Job::Retitle { id, current, export_folder: self.settings.notes_export_folder.clone() }),
         }
     }
 

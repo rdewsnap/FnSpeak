@@ -1,8 +1,9 @@
-//! What the window reads and writes besides settings: history, vocabulary
-//! and snippets straight from their databases (the same files the tray's
-//! engine uses; SQLite lets both have them open), file dialogs, and the
-//! odd question for Windows.
+//! What the window reads and writes besides settings: history, vocabulary,
+//! snippets and notes straight from their databases (the same files the
+//! tray's engine uses; SQLite lets both have them open), file dialogs, and
+//! the odd question for Windows.
 
+use crate::notes::store::Store;
 use crate::paths;
 use fnspeak_core::history::{Entry, History, Stats};
 use fnspeak_core::snippets::{Snippet, SnippetStore};
@@ -14,6 +15,7 @@ pub struct Data {
     history: Option<History>,
     vocab: Option<VocabIndex>,
     snippets: Option<SnippetStore>,
+    notes: Option<Store>,
 }
 
 pub fn now() -> i64 {
@@ -29,7 +31,12 @@ impl Data {
             history: History::open(dir.join("history.db")).map_err(|e| log("history", &e)).ok(),
             vocab: VocabIndex::open(dir.join("vocabulary.db")).map_err(|e| log("the vocabulary", &e)).ok(),
             snippets: SnippetStore::open(dir.join("snippets.db")).map_err(|e| log("snippets", &e)).ok(),
+            notes: Store::open(),
         }
+    }
+
+    pub fn notes(&self) -> Option<&Store> {
+        self.notes.as_ref()
     }
 
     pub fn history(&self, query: &str, limit: usize) -> Vec<Entry> {

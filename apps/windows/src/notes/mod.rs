@@ -3,6 +3,7 @@
 //! Windows-only like the rest of the app.
 
 pub mod export;
+pub mod markdown;
 #[cfg(windows)]
 pub mod store;
 pub mod text;

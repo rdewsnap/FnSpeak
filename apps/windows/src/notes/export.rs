@@ -62,6 +62,13 @@ pub fn write(note: &Export, folder: &Path, stamp: impl Fn(i64) -> String) -> std
     Ok(path)
 }
 
+/// Delete a note's file, after the note was deleted.
+pub fn remove(id: i64, folder: &Path) {
+    for file in files_for(id, folder) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 fn files_for(id: i64, folder: &Path) -> Vec<PathBuf> {
     let suffix = format!("-{id}.md");
     std::fs::read_dir(folder)
@@ -167,6 +174,8 @@ mod tests {
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["New name-42.md".to_string()]);
         assert!(std::fs::read_to_string(&path).unwrap().contains("title: \"New name\""));
+        remove(42, &dir);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

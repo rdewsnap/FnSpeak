@@ -308,4 +308,12 @@ pub mod icon {
     pub const HIDE: &str = "\u{ED1A}";
     pub const WAVE: &str = "\u{E995}";
     pub const CURSOR: &str = "\u{E8D2}";
+    pub const PIN: &str = "\u{E718}";
+    pub const UNPIN: &str = "\u{E77A}";
+    pub const FOLDER: &str = "\u{E8B7}";
+    pub const EDIT: &str = "\u{E70F}";
+    pub const CHECKBOX: &str = "\u{E739}";
+    pub const CHECKBOX_ON: &str = "\u{E73A}";
+    pub const QUOTE: &str = "\u{E8BD}";
+    pub const UNDO: &str = "\u{E7A7}";
 }

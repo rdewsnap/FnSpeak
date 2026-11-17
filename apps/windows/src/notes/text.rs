@@ -90,6 +90,59 @@ pub fn first_line_title(text: &str) -> String {
     }
 }
 
+pub fn word_count(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+/// The body without the title line, on one line, for the list.
+pub fn preview(title: &str, body: &str) -> String {
+    let mut lines: Vec<&str> = body.split(['\n', '\r']).filter(|l| !l.is_empty()).collect();
+    if lines.first().is_some_and(|first| first_line_title(first) == title) {
+        lines.remove(0);
+    }
+    let text = lines.join(" ").trim().to_string();
+    if text.is_empty() {
+        "No additional text".into()
+    } else {
+        text
+    }
+}
+
+/// Tags typed in the tags field (split by commas or spaces, `#` optional)
+/// plus `#tags` in the body, each once.
+pub fn merge_tags(typed: &str, body: &str) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    let typed = typed.split(|c: char| c == ',' || c.is_whitespace()).map(|t| t.trim_matches('#').to_lowercase());
+    for tag in typed.chain(tags(body)) {
+        if !tag.is_empty() && !result.contains(&tag) {
+            result.push(tag);
+        }
+    }
+    result
+}
+
+/// Tick or untick the task on `line` (counted from 0).
+pub fn toggle_task(body: &str, line: usize) -> String {
+    let mut lines: Vec<String> = body.split('\n').map(String::from).collect();
+    if let Some(text) = lines.get_mut(line) {
+        if let Some(at) = text.find("- [ ] ") {
+            text.replace_range(at..at + 6, "- [x] ");
+        } else if let Some(at) = text.find("- [x] ").or_else(|| text.find("- [X] ")) {
+            text.replace_range(at..at + 6, "- [ ] ");
+        }
+    }
+    lines.join("\n")
+}
+
+/// "# Title", a blank line, then the body: a note as one Markdown text.
+pub fn markdown(title: &str, body: &str) -> String {
+    let body = body.trim();
+    if title.is_empty() || body.starts_with("# ") {
+        return body.to_string();
+    }
+    format!("# {title}\n\n{body}\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +179,36 @@ mod tests {
         let made = input("  Groceries #home\n[] milk  ", false);
         assert_eq!(made, Input { title: "Groceries #home".into(), body: "Groceries #home\n- [ ] milk".into(), tags: vec!["home".into()] });
         assert_eq!(input("Plan the week", true).title, "");
+    }
+
+    #[test]
+    fn counts_words_and_previews() {
+        assert_eq!(word_count("one  two\nthree\tfour "), 4);
+        assert_eq!(word_count("   "), 0);
+        assert_eq!(preview("Groceries", "Groceries\nmilk\neggs"), "milk eggs");
+        assert_eq!(preview("Groceries", "Groceries"), "No additional text");
+        assert_eq!(preview("Other title", "first\nsecond"), "first second");
+    }
+
+    #[test]
+    fn merges_typed_and_body_tags() {
+        assert_eq!(merge_tags("#Work, ideas  work", "about #ideas and #new"), vec!["work", "ideas", "new"]);
+        assert_eq!(merge_tags("", ""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn toggles_tasks() {
+        let body = "list\n- [ ] milk\n  - [x] eggs";
+        assert_eq!(toggle_task(body, 1), "list\n- [x] milk\n  - [x] eggs");
+        assert_eq!(toggle_task(body, 2), "list\n- [ ] milk\n  - [ ] eggs");
+        assert_eq!(toggle_task(body, 0), body);
+        assert_eq!(toggle_task(body, 9), body);
+    }
+
+    #[test]
+    fn writes_markdown_with_the_title_on_top() {
+        assert_eq!(markdown("Plan", "  step one \n"), "# Plan\n\nstep one\n");
+        assert_eq!(markdown("Plan", "# Plan\nstep"), "# Plan\nstep");
+        assert_eq!(markdown("", "just text"), "just text");
     }
 }

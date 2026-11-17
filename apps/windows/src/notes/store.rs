@@ -8,7 +8,7 @@
 
 use super::{export, text};
 use crate::paths;
-use fnspeak_core::notes::{Note, NoteDraft, NoteSource, NotesStore};
+use fnspeak_core::notes::{Note, NoteDraft, NoteSource, NotesStore, SearchHit};
 use std::path::Path;
 
 pub struct Store {
@@ -40,9 +40,48 @@ impl Store {
         Ok(note)
     }
 
+    pub fn update(&self, id: i64, draft: &NoteDraft, export_folder: &str) -> Result<Note, String> {
+        let note = self.db.update_note(id, draft).map_err(|e| e.to_string())?;
+        export_note(&note, export_folder);
+        Ok(note)
+    }
+
+    pub fn delete(&self, id: i64, export_folder: &str) -> bool {
+        let deleted = self.db.delete_note(id).unwrap_or(false);
+        if deleted && !export_folder.is_empty() {
+            export::remove(id, Path::new(export_folder));
+        }
+        deleted
+    }
+
     pub fn note(&self, id: i64) -> Option<Note> {
         self.db.note(id).ok().flatten()
     }
+
+    /// Pinned first, then most recently edited.
+    pub fn notes(&self, limit: usize) -> Vec<Note> {
+        self.db.notes(limit).unwrap_or_default()
+    }
+
+    /// Best matches first, across notes and meetings.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
+        let query = query.trim();
+        if query.is_empty() {
+            return vec![];
+        }
+        self.db.search(query, limit).unwrap_or_default()
+    }
+
+    /// A meeting found by search, as Markdown.
+    pub fn meeting_markdown(&self, id: i64) -> Option<String> {
+        self.db.export_meeting_markdown(id).ok()
+    }
+
+}
+
+/// The same note as a draft, for edits that change one field.
+pub fn draft(note: &Note) -> NoteDraft {
+    NoteDraft { title: note.title.clone(), body_md: note.body_md.clone(), source: note.source, meeting_id: note.meeting_id, tags: note.tags.clone(), pinned: note.pinned }
 }
 
 /// Mirror one note to the export folder, if there is one; a failure is
