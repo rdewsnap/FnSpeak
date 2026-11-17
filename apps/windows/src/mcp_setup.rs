@@ -207,7 +207,8 @@ mod tests {
     #[test]
     fn knows_where_each_app_keeps_its_servers_on_windows() {
         let f = folders();
-        let path = |c: Client| c.config_file(&f).map(|p| p.display().to_string());
+        // The paths are joined with the separator of whatever runs the tests.
+        let path = |c: Client| c.config_file(&f).map(|p| p.display().to_string().replace('/', "\\"));
         assert_eq!(path(Client::ClaudeDesktop).as_deref(), Some(r"C:\Users\ana\AppData\Roaming\Claude\claude_desktop_config.json"));
         assert_eq!(path(Client::ClaudeCode).as_deref(), Some(r"C:\Users\ana\.claude.json"));
         assert_eq!(path(Client::ChatGpt).as_deref(), Some(r"C:\Users\ana\.codex\config.toml"));
