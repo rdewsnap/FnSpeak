@@ -91,6 +91,11 @@ pub struct Recording {
 /// as it arrives, on the audio thread; `on_error` hears about the device
 /// going away mid-recording.
 pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static, on_error: impl Fn(String) + Send + Sync + 'static) -> Result<Recording, String> {
+    // For end-to-end tests without a speaker in front of a microphone: a WAV
+    // file stands in for the microphone, played in real time.
+    if let Some(path) = std::env::var_os("FNSPEAK_TEST_AUDIO").filter(|p| !p.is_empty()) {
+        return start_file(std::path::PathBuf::from(path), on_chunk);
+    }
     let id = device_id.to_string();
     let meter = Arc::new(Meter::default());
     let meter_cb = meter.clone();
@@ -133,9 +138,19 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
                                 on_chunk(std::mem::take(&mut *p));
                             }
                         },
-                        move |err| {
-                            log::error!("Microphone stream error: {err}");
-                            errors(err.to_string());
+                        move |err: cpal::Error| {
+                            use cpal::ErrorKind;
+                            match err.kind() {
+                                // A glitch or a reroute to the new default: the
+                                // recording carries on.
+                                ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => log::debug!("Microphone: {err}"),
+                                // The microphone went away (unplugged, or taken by
+                                // the system): the tray keeps what it has.
+                                _ => {
+                                    log::error!("Microphone stream error: {err}");
+                                    errors(err.to_string());
+                                }
+                            }
                         },
                         Some(Duration::from_secs(3)),
                     )
@@ -171,6 +186,47 @@ pub fn start(device_id: &str, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'stati
             Err("The microphone took too long to open".into())
         }
     }
+}
+
+fn start_file(path: std::path::PathBuf, mut on_chunk: impl FnMut(Vec<f32>) + Send + 'static) -> Result<Recording, String> {
+    let mut reader = hound::WavReader::open(&path).map_err(|e| e.to_string())?;
+    let spec = reader.spec();
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            reader.samples::<i32>().filter_map(Result::ok).map(|s| s as f32 / scale).collect()
+        }
+    };
+    let audio = Resampler::new(spec.sample_rate, SAMPLE_RATE).process(&resample::to_mono(&samples, spec.channels as usize));
+    log::info!("Microphone: test audio from a file ({:.1} s)", audio.len() as f32 / SAMPLE_RATE as f32);
+    let meter = Arc::new(Meter::default());
+    let meter_thread = meter.clone();
+    let (stop_tx, stop_rx) = channel::<()>();
+    let (done_tx, done_rx) = channel();
+    std::thread::spawn(move || {
+        let mut sent = Vec::new();
+        let mut pending = Vec::new();
+        let mut stopped = false;
+        for chunk in audio.chunks(SAMPLE_RATE as usize / 50) {
+            if stop_rx.recv_timeout(Duration::from_millis(20)).is_ok() {
+                stopped = true;
+                break;
+            }
+            meter_thread.set(resample::level(chunk));
+            sent.extend_from_slice(chunk);
+            pending.extend_from_slice(chunk);
+            if pending.len() >= CHUNK_SAMPLES {
+                on_chunk(std::mem::take(&mut pending));
+            }
+        }
+        // Silence after the file ends, until the recording is stopped.
+        if !stopped {
+            let _ = stop_rx.recv();
+        }
+        let _ = done_tx.send((sent, pending));
+    });
+    Ok(Recording { stop: stop_tx, done: done_rx, meter })
 }
 
 impl Recording {
