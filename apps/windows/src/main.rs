@@ -32,6 +32,9 @@ mod integrations;
 mod links;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod mcp_setup;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod meetings;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

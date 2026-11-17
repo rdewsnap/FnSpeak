@@ -8,6 +8,7 @@ use super::theme::{fonts, icon, p};
 use super::{data, App, RecorderFor, Tab};
 use crate::config::{self, Hotkey, HOTKEY_PRESETS, NO_SOUND, SOUNDS};
 use crate::download::Item;
+use crate::mcp_setup::{Client as McpClient, Folders as McpFolders};
 use crate::{audio, autostart, ipc, logging, paths, secret, sounds};
 use eframe::egui::{self, Align, Layout, RichText};
 
@@ -746,6 +747,18 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
             rows.unavailable("Outlook");
             rows.unavailable("iCloud");
         });
+        kit::section(ui, Some("AI assistants"), |rows| {
+            let connected = McpClient::ALL.into_iter().any(mcp_connected);
+            rows.labeled("AI assistants", |ui| {
+                if kit::button_kind(ui, if connected { "Manage" } else { "Set up" }, Kind::Secondary, Size::Small, true).clicked() {
+                    app.go(Tab::Mcp);
+                }
+                if connected {
+                    kit::tag(ui, "Connected", TagKind::Good);
+                }
+            });
+            rows.note("Let Claude, ChatGPT, Cursor and other AI tools search your notes and meetings. Runs on this PC.");
+        });
         kit::section(ui, Some("Apple Notes"), |rows| rows.unavailable("Put them in this folder"));
         kit::section(ui, Some("Obsidian and Markdown"), |rows| {
             let notes_folder = app.settings.notes_export_folder.clone();
@@ -900,39 +913,49 @@ fn mcp_server() -> std::path::PathBuf {
     paths::exe_dir().join("fnspeak-mcp.exe")
 }
 
-fn claude_desktop_config() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Claude").join("claude_desktop_config.json")
+fn mcp_folders() -> McpFolders {
+    let var = |name: &str| std::path::PathBuf::from(std::env::var(name).unwrap_or_default());
+    McpFolders { home: var("USERPROFILE"), app_data: var("APPDATA") }
 }
 
-fn mcp_connected() -> bool {
-    std::fs::read_to_string(claude_desktop_config()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["mcpServers"]["fnspeak"].is_object())
+/// The app's config mentions fnspeak-mcp.
+fn mcp_connected(client: McpClient) -> bool {
+    client.config_file(&mcp_folders()).and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|t| McpClient::is_connected_in(&t))
 }
 
-/// Add fnspeak-mcp to Claude Desktop's config, keeping everything else in it.
-fn add_to_claude_desktop(allow_write: bool) -> Result<(), String> {
-    let path = claude_desktop_config();
-    let mut config: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
-    let mut args = vec![];
-    if allow_write {
-        args.push("--allow-write");
+/// FnSpeak can write this app's config: it's one it knows how to, and the
+/// app is installed (its config folder is there).
+fn mcp_can_add(client: McpClient) -> bool {
+    client.can_add_for_you() && client.config_file(&mcp_folders()).and_then(|f| f.parent().map(|d| d.is_dir())).unwrap_or(false)
+}
+
+/// Add the server to the app's config, keeping everything else in it and a
+/// copy of the file as it was, as MCPSetup.Client.add does. What went wrong, if anything.
+fn mcp_add(client: McpClient, allow_write: bool) -> Option<String> {
+    let Some(file) = client.config_file(&mcp_folders()).filter(|_| mcp_can_add(client)) else {
+        return Some("FnSpeak can't set this one up for you. Paste the snippet in by hand.".into());
+    };
+    let existing = std::fs::read_to_string(&file).unwrap_or_default();
+    let written = match crate::mcp_setup::add_to_config(&existing, &mcp_server(), allow_write, client.label()) {
+        Ok(text) => text,
+        Err(e) => return Some(e),
+    };
+    if !existing.is_empty() {
+        let mut backup = file.clone().into_os_string();
+        backup.push(".before-fnspeak");
+        let _ = std::fs::write(backup, &existing);
     }
-    if !config["mcpServers"].is_object() {
-        config["mcpServers"] = serde_json::json!({});
-    }
-    config["mcpServers"]["fnspeak"] = serde_json::json!({"command": mcp_server().display().to_string(), "args": args});
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    let tmp = file.with_extension("json.fnspeak-tmp");
+    std::fs::write(&tmp, written).and_then(|_| std::fs::rename(&tmp, &file)).err().map(|e| e.to_string())
 }
 
 fn mcp(app: &mut App, ui: &mut egui::Ui) {
-    if app.tabs.mcp_client.is_empty() {
-        app.tabs.mcp_client = "claudeDesktop".into();
+    if McpClient::from_key(&app.tabs.mcp_client).is_none() {
+        // The one already connected, so the page opens on what you use.
+        app.tabs.mcp_client = McpClient::ALL.into_iter().find(|c| mcp_connected(*c)).unwrap_or(McpClient::ClaudeDesktop).key().into();
     }
     let server = mcp_server();
     let bundled = server.exists();
-    let write_flag = if app.settings.mcp_allow_write { " --allow-write" } else { "" };
     kit::form(ui, |ui| {
         kit::section(ui, Some("What it does"), |rows| {
             rows.note("FnSpeak includes fnspeak-mcp, a small MCP server that lets your AI search your notes, meetings and dictation history. It works with any app that speaks MCP, runs on your PC, opens your data read-only by default and never uses the network.");
@@ -946,46 +969,35 @@ fn mcp(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         kit::section(ui, Some("Add to your AI"), |rows| {
-            rows.picker("Your AI", &mut app.tabs.mcp_client, &opts(&[("claudeDesktop", "Claude Desktop"), ("claudeCode", "Claude Code"), ("cursor", "Cursor"), ("other", "Another app")]), 200.0);
-            let client = app.tabs.mcp_client.clone();
-            if client == "claudeDesktop" {
-                let connected = mcp_connected();
-                rows.labeled("Status", |ui| {
-                    if bundled && kit::button_kind(ui, if connected { "Update" } else { "Add to Claude Desktop" }, Kind::Secondary, Size::Small, true).clicked() {
-                        app.tabs.mcp_notice = Some(match add_to_claude_desktop(app.settings.mcp_allow_write) {
-                            Ok(()) => "Added. Quit and reopen Claude Desktop to see it.".into(),
-                            Err(e) => e,
-                        });
-                    }
-                    if connected {
-                        kit::tag(ui, "Connected", TagKind::Good);
-                    } else {
-                        ui.label(RichText::new("Not set up yet").font(fonts::body()).color(p().text_soft));
-                    }
-                });
+            let choices: Vec<(String, String)> = McpClient::ALL.iter().map(|c| (c.key().to_string(), c.label().to_string())).collect();
+            if rows.picker("Your AI", &mut app.tabs.mcp_client, &choices, 200.0) {
+                app.tabs.mcp_notice = None;
+                app.tabs.copied = None;
             }
+            let client = McpClient::from_key(&app.tabs.mcp_client).unwrap_or(McpClient::ClaudeDesktop);
+            let connected = mcp_connected(client);
+            rows.labeled("Status", |ui| {
+                if mcp_can_add(client) && bundled {
+                    let label = if connected { "Update".to_string() } else { format!("Add to {}", client.label()) };
+                    if kit::button_kind(ui, &label, Kind::Secondary, Size::Small, true).clicked() {
+                        app.tabs.mcp_notice = Some(mcp_add(client, app.settings.mcp_allow_write).unwrap_or_else(|| format!("Added. Quit and reopen {} to see it.", client.label())));
+                    }
+                }
+                if connected {
+                    kit::tag(ui, "Connected", TagKind::Good);
+                } else {
+                    ui.label(RichText::new("Not set up yet").font(fonts::body()).color(p().text_soft));
+                }
+            });
             if let Some(notice) = app.tabs.mcp_notice.clone() {
                 rows.note(&notice);
             }
-            let path = server.display().to_string();
-            let snippet = match client.as_str() {
-                "claudeCode" => format!("claude mcp add fnspeak -- \"{path}\"{write_flag}"),
-                _ => {
-                    let args = if app.settings.mcp_allow_write { ", \"args\": [\"--allow-write\"]" } else { "" };
-                    format!("{{\"mcpServers\":{{\"fnspeak\":{{\"command\":{}{args}}}}}}}", serde_json::to_string(&path).unwrap_or_default())
-                }
-            };
-            let steps = match client.as_str() {
-                "claudeDesktop" => "Or add this to Claude Desktop's config file (Settings → Developer → Edit Config):",
-                "claudeCode" => "Run this in a terminal:",
-                "cursor" => "Add this to Cursor's mcp.json (Settings → MCP):",
-                _ => "Point your app's MCP settings at this command:",
-            };
-            rows.note(steps);
+            let snippet = client.snippet(&server, app.settings.mcp_allow_write);
+            rows.note(client.steps());
             let copied = app.tabs.copied.is_some_and(|t| t.elapsed().as_secs_f32() < 1.5);
             rows.row(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(if client == "claudeCode" { "Command" } else { "Config" }).font(fonts::body()));
+                    ui.label(RichText::new(client.snippet_title()).font(fonts::body()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if kit::button_kind(ui, if copied { "Copied" } else { "Copy" }, Kind::Secondary, Size::Small, true).clicked() {
                             ui.ctx().copy_text(snippet.clone());
@@ -998,6 +1010,9 @@ fn mcp(app: &mut App, ui: &mut egui::Ui) {
                     ui.add(egui::Label::new(RichText::new(&snippet).font(egui::FontId::new(11.0, egui::FontFamily::Monospace))).wrap().selectable(true));
                 });
             });
+            if let Some(limit) = client.limit() {
+                rows.note(limit);
+            }
         });
     });
 }
