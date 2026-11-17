@@ -103,6 +103,41 @@ pub fn is_silent(audio: &[f32]) -> bool {
     levels.len() < SOUND_FRAMES
 }
 
+/// A clip whose loud frames stay under this RMS level counts as quiet.
+/// Parakeet was still reliable at this level and above.
+const QUIET_RMS: f32 = 0.03;
+/// Where `raise_quiet` brings a quiet clip's loud frames to: the level of a
+/// voice close to the microphone.
+const RAISED_RMS: f32 = 0.08;
+/// The most a clip is turned up. Enough for a whisper, and room noise stays
+/// well under speech level.
+const RAISE_LIMIT: f32 = 100.0;
+
+/// A clip recorded quietly, turned up to a normal speaking level. Louder clips
+/// come back as they are.
+///
+/// For engines that go blank on quiet audio. Parakeet does: a voice from
+/// across the room, or a clip played through speakers, reaches the microphone
+/// at a tenth of the usual level or less, and for about a quarter of such
+/// clips it returned no text at all, with no error.
+///
+/// The level is taken from the clip's loudest frames, skipping a few so one
+/// click or the start sound doesn't pass for the voice.
+#[cfg_attr(not(feature = "parakeet"), allow(dead_code))]
+pub(crate) fn raise_quiet(audio: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    let mut levels: Vec<f32> = audio
+        .chunks(FRAME_SAMPLES)
+        .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt())
+        .collect();
+    levels.sort_by(|a, b| b.total_cmp(a));
+    let loud = levels.get(SOUND_FRAMES - 1).copied().unwrap_or(0.0);
+    if loud <= 0.0 || loud >= QUIET_RMS {
+        return audio.into();
+    }
+    let gain = (RAISED_RMS / loud).min(RAISE_LIMIT);
+    audio.iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect::<Vec<f32>>().into()
+}
+
 /// Phrases speech models are known to invent from noise, mostly picked up
 /// from video subtitles in their training data.
 const PHANTOM_PHRASES: &[&str] = &[
@@ -220,6 +255,34 @@ mod tests {
         let mut click = vec![0.0002f32; 160_000];
         click[40_000..41_000].fill(0.3);
         assert!(is_silent(&click));
+    }
+
+    #[test]
+    fn quiet_clips_are_turned_up_and_normal_ones_left_alone() {
+        let voice = |level: f32| -> Vec<f32> { (0..32_000).map(|i| (i as f32 * 0.2).sin() * level).collect() };
+        let loudest = |a: &[f32]| a.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        // A normal voice is handed back untouched.
+        let normal = voice(0.2);
+        assert!(matches!(raise_quiet(&normal), std::borrow::Cow::Borrowed(_)));
+
+        // Speech heard from across the room comes up to a normal level.
+        let raised = raise_quiet(&voice(0.01)).into_owned();
+        assert!((loudest(&raised) - RAISED_RMS * 2f32.sqrt()).abs() < 0.01);
+
+        // One click louder than the voice doesn't hold the voice down, and
+        // never goes past full scale.
+        let mut clicked = voice(0.01);
+        clicked[100..400].fill(0.5);
+        let raised = raise_quiet(&clicked).into_owned();
+        assert!(loudest(&raised[16_000..]) > 0.1);
+        assert!(loudest(&raised) <= 1.0);
+
+        // Room noise is only turned up so far, and silence not at all.
+        let raised = raise_quiet(&voice(0.0001)).into_owned();
+        assert!(loudest(&raised) <= 0.0001 * RAISE_LIMIT + 1e-6);
+        assert!(matches!(raise_quiet(&vec![0.0; 16_000]), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(raise_quiet(&[]), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use super::{words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use super::{raise_quiet, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use sherpa_rs::sherpa_rs_sys as sys;
 use sherpa_rs::transducer::TransducerConfig;
 use std::ffi::{CStr, CString};
@@ -229,9 +229,37 @@ impl SttEngine for ParakeetEngine {
             self.recognizer = build(&self.config, &hints.vocabulary)?;
             self.loaded_hotwords = hints.vocabulary.clone();
         }
-        let (text, tokens) = self.recognizer.transcribe(audio);
+        // Quiet audio makes this model return nothing, so it never sees any.
+        let audio = raise_quiet(audio);
+        let (text, tokens) = self.recognizer.transcribe(&audio);
         let text = text.trim().to_string();
         let words = Some(words(&tokens)).filter(|w| words_match(&text, w)).unwrap_or_default();
         Ok((text, words))
+    }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    /// Needs the model, so it only runs when asked:
+    /// `FNSPEAK_PARAKEET_MODEL=<model folder> FNSPEAK_TEST_CLIP=<16 kHz mono 16-bit wav>
+    ///  cargo test -p fnspeak-core --features parakeet -- --ignored quiet_speech`
+    #[test]
+    #[ignore]
+    fn quiet_speech_is_still_transcribed() {
+        let model = std::env::var("FNSPEAK_PARAKEET_MODEL").expect("FNSPEAK_PARAKEET_MODEL");
+        let clip = std::fs::read(std::env::var("FNSPEAK_TEST_CLIP").expect("FNSPEAK_TEST_CLIP")).expect("clip");
+        let samples: Vec<f32> = clip[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+        let mut engine = ParakeetEngine::load(ParakeetConfig::new(model)).expect("model");
+        let words = |text: String| text.split_whitespace().count();
+        let normal = words(engine.transcribe(&samples, &SttHints::default()).unwrap());
+        assert!(normal > 0);
+        // From a normal voice down to one heard from across the room.
+        for gain in [0.3, 0.1, 0.05, 0.02, 0.01] {
+            let quiet: Vec<f32> = samples.iter().map(|s| s * gain).collect();
+            let heard = words(engine.transcribe(&quiet, &SttHints::default()).unwrap());
+            assert!(heard.abs_diff(normal) <= 2, "at {gain} of the level: {heard} words, not {normal}");
+        }
     }
 }
