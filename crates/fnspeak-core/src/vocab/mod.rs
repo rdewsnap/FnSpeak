@@ -598,7 +598,7 @@ mod tests {
     fn words_outside_ascii_do_not_crash_the_phonetic_index() {
         // rphonetic slices by byte and panicked on "Ôter" and friends.
         let mut index = VocabIndex::in_memory().unwrap();
-        index.add_terms(Source::User, &["Siobhán", "Ôter", "Zoë", "北京", "naïve"]).unwrap();
+        index.add_terms(Source::User, ["Siobhán", "Ôter", "Zoë", "北京", "naïve"]).unwrap();
         for text in ["Ôter le café à Zoë, c'est naïve.", "去北京 with Siobhán", "Ø Æ ß þ"] {
             index.suggest(text).unwrap();
         }

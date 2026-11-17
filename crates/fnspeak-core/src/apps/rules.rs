@@ -132,7 +132,8 @@ fn strip_sentence_end(text: &str) -> &str {
 }
 
 fn whole(text: String) -> Applied {
-    let protected = vec![0..text.len()];
+    // One range covering the whole text.
+    let protected = std::iter::once(0..text.len()).collect();
     Applied { text, protected, verbatim: true }
 }
 
@@ -426,11 +427,9 @@ fn formula(toks: &[Tok], p: &Profile) -> Option<String> {
         } else if let Some((used, range)) = cell_range(toks, i) {
             args.push(range);
             i += used;
-        } else if let Some(n) = number(&toks[i]) {
-            args.push(n);
-            i += 1;
         } else {
-            return None;
+            args.push(number(&toks[i])?);
+            i += 1;
         }
     }
     (!args.is_empty()).then(|| format!("={function}({})", args.join(",")))
