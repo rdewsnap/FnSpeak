@@ -714,7 +714,7 @@ impl eframe::App for App {
 
 pub fn run(page: Option<String>) -> i32 {
     // One window at a time: a second launch brings the first forward.
-    let mutex = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("Local\\FnSpeak.Window")) };
+    let mutex = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, &ipc::mutex_name("Window")) };
     if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
         if let Some(page) = &page {
             let _ = std::fs::write(paths::data_dir().join("open-page"), page);
@@ -727,12 +727,13 @@ pub fn run(page: Option<String>) -> i32 {
     let onboarding = page.as_deref() == Some("onboarding");
     let size = if onboarding { [540.0, 480.0] } else { [1000.0, 700.0] };
     let min = if onboarding { [540.0, 480.0] } else { [940.0, 560.0] };
-    let mut viewport = egui::ViewportBuilder::default().with_title(ipc::WINDOW_TITLE).with_inner_size(size).with_min_inner_size(min);
+    let title = ipc::window_title();
+    let mut viewport = egui::ViewportBuilder::default().with_title(&title).with_inner_size(size).with_min_inner_size(min);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
-    let result = eframe::run_native(ipc::WINDOW_TITLE, options, Box::new(move |cc| Ok(Box::new(App::new(cc, page)))));
+    let result = eframe::run_native(&title, options, Box::new(move |cc| Ok(Box::new(App::new(cc, page)))));
     drop(mutex);
     match result {
         Ok(()) => 0,

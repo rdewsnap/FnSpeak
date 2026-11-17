@@ -613,13 +613,14 @@ fn waiting(ui: &mut egui::Ui, words: &str) {
 /// Run the dock until there's nothing left to show.
 pub fn run() -> i32 {
     // One dock at a time.
-    let mutex = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, windows::core::w!("Local\\FnSpeak.Dock")) };
+    let mutex = unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, &ipc::mutex_name("Dock")) };
     if unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
         return 0;
     }
     let (_, top, right, bottom) = work_area();
+    let title = ipc::dock_title();
     let viewport = egui::ViewportBuilder::default()
-        .with_title(ipc::DOCK_TITLE)
+        .with_title(&title)
         .with_decorations(false)
         .with_transparent(true)
         .with_always_on_top()
@@ -631,7 +632,7 @@ pub fn run() -> i32 {
         // Don't take the keyboard from the call.
         .with_active(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let result = eframe::run_native(ipc::DOCK_TITLE, options, Box::new(|cc| Ok(Box::new(Dock::new(cc)))));
+    let result = eframe::run_native(&title, options, Box::new(|cc| Ok(Box::new(Dock::new(cc)))));
     drop(mutex);
     match result {
         Ok(()) => 0,

@@ -5,7 +5,9 @@
 //!   %LOCALAPPDATA%\FnSpeak\Logs      fnspeak.log
 //!
 //! FNSPEAK_DATA_DIR and FNSPEAK_MODELS_DIR move them, to keep a test run
-//! away from your real history.
+//! away from your real history. A copy run with FNSPEAK_DATA_DIR also keeps
+//! its logs in that folder and stays apart from the installed FnSpeak (see
+//! `instance_tag`).
 
 use std::path::{Path, PathBuf};
 
@@ -26,7 +28,34 @@ pub fn models_dir() -> PathBuf {
 }
 
 pub fn logs_dir() -> PathBuf {
-    local_dir().join("Logs")
+    match env_dir("FNSPEAK_DATA_DIR") {
+        Some(dir) => dir.join("Logs"),
+        None => local_dir().join("Logs"),
+    }
+}
+
+/// Empty for the installed FnSpeak. For a copy run with FNSPEAK_DATA_DIR,
+/// a short tag from that folder, added to the names of its single-instance
+/// locks, its tray window and its window titles: two copies on different
+/// data then never hand each other links or "open the window", and can run
+/// side by side (two test copies syncing, say).
+pub fn instance_tag() -> String {
+    match env_dir("FNSPEAK_DATA_DIR") {
+        Some(dir) => {
+            // FNV-1a: short, stable across runs, no dependency.
+            let hash = dir.to_string_lossy().to_lowercase().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+            format!("{hash:08x}")
+        }
+        None => String::new(),
+    }
+}
+
+/// `base`, made this copy's own when it runs on a data folder of its own.
+pub fn instance_name(base: &str, separator: &str) -> String {
+    match instance_tag() {
+        tag if tag.is_empty() => base.to_string(),
+        tag => format!("{base}{separator}{tag}"),
+    }
 }
 
 pub fn settings_file() -> PathBuf {

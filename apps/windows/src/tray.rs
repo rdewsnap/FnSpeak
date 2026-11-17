@@ -213,7 +213,7 @@ pub fn run(link: Option<String>) -> i32 {
     }
     // One tray app at a time. A second launch opens the window instead, or
     // hands over the link it was given.
-    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\FnSpeak.Tray")) };
+    let mutex = unsafe { CreateMutexW(None, true, &ipc::mutex_name("Tray")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         if let Some(url) = link {
             log::info!("FnSpeak is already running; handing it a link");
@@ -302,7 +302,13 @@ pub fn run(link: Option<String>) -> i32 {
     app.worker.send(Job::Load(Box::new(app.settings.clone())));
     let first_run = !app.settings.onboarded;
     APP.with(|a| *a.borrow_mut() = Some(app));
-    scheme::register();
+    // A test copy on a data folder of its own leaves fnspeak:// links to
+    // the installed FnSpeak.
+    if paths::instance_tag().is_empty() {
+        scheme::register();
+    } else {
+        log::info!("Running on a data folder of its own; fnspeak:// links stay with the installed FnSpeak");
+    }
     if first_run {
         ipc::open_window("onboarding");
     }
@@ -329,11 +335,12 @@ pub fn run(link: Option<String>) -> i32 {
 fn create_window() -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?;
-        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance.into(), lpszClassName: ipc::TRAY_CLASS, ..Default::default() };
+        let class_name = ipc::tray_class();
+        let class = WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance.into(), lpszClassName: windows::core::PCWSTR(class_name.as_ptr()), ..Default::default() };
         RegisterClassW(&class);
         // A hidden top-level window rather than a message-only one, so it
         // hears TaskbarCreated, session and power broadcasts.
-        CreateWindowExW(WS_EX_TOOLWINDOW, ipc::TRAY_CLASS, w!("FnSpeak tray"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()
+        CreateWindowExW(WS_EX_TOOLWINDOW, &class_name, w!("FnSpeak tray"), WS_POPUP, 0, 0, 0, 0, None, None, Some(instance.into()), None).ok()
     }
 }
 

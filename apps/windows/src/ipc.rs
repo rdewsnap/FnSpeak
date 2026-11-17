@@ -7,7 +7,7 @@
 use crate::paths;
 use crate::request::{self, Request};
 use serde::{Deserialize, Serialize};
-use windows::core::{w, HSTRING};
+use windows::core::HSTRING;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -15,7 +15,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COPYDATA,
 };
 
-pub const TRAY_CLASS: windows::core::PCWSTR = w!("FnSpeakTray");
+/// The tray's hidden window class, this copy's own (paths::instance_tag).
+pub fn tray_class() -> HSTRING {
+    HSTRING::from(paths::instance_name("FnSpeakTray", "."))
+}
+
+/// A single-instance lock's name, this copy's own.
+pub fn mutex_name(what: &str) -> HSTRING {
+    HSTRING::from(paths::instance_name(&format!("Local\\FnSpeak.{what}"), "."))
+}
 
 /// Settings changed; read them again.
 pub const SETTINGS_CHANGED: &str = "FnSpeak.SettingsChanged";
@@ -39,7 +47,7 @@ pub fn message(name: &str) -> u32 {
 }
 
 pub fn tray_window() -> Option<HWND> {
-    unsafe { FindWindowW(TRAY_CLASS, None) }.ok().filter(|h| !h.0.is_null())
+    unsafe { FindWindowW(&tray_class(), None) }.ok().filter(|h| !h.0.is_null())
 }
 
 /// Post a registered message to the tray. False if it isn't running.
@@ -188,12 +196,14 @@ pub fn open_window(page: &str) {
 }
 
 /// The meeting dock's window title.
-pub const DOCK_TITLE: &str = "FnSpeak meeting";
+pub fn dock_title() -> String {
+    paths::instance_name("FnSpeak meeting", " ")
+}
 
 /// Start the meeting dock unless it's running. It follows the tray's
 /// status from there, and closes itself when there's nothing to show.
 pub fn open_dock() {
-    if unsafe { FindWindowW(None, &HSTRING::from(DOCK_TITLE)) }.is_ok_and(|h| !h.0.is_null()) {
+    if unsafe { FindWindowW(None, &HSTRING::from(dock_title())) }.is_ok_and(|h| !h.0.is_null()) {
         return;
     }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -204,9 +214,12 @@ pub fn open_dock() {
     }
 }
 
-pub const WINDOW_TITLE: &str = "FnSpeak";
+/// The main window's title: "FnSpeak", with the tag for a test copy.
+pub fn window_title() -> String {
+    paths::instance_name("FnSpeak", " ")
+}
 
 /// The main window, if one is open.
 pub fn window_handle() -> Option<HWND> {
-    unsafe { FindWindowW(None, &HSTRING::from(WINDOW_TITLE)) }.ok().filter(|h| !h.0.is_null() && crate::win::class_name(*h) != "FnSpeakTray" && crate::win::class_name(*h) != "FnSpeakPill" && crate::win::class_name(*h) != "FnSpeakCopyBar")
+    unsafe { FindWindowW(None, &HSTRING::from(window_title())) }.ok().filter(|h| !h.0.is_null() && !crate::win::class_name(*h).starts_with("FnSpeakTray") && crate::win::class_name(*h) != "FnSpeakPill" && crate::win::class_name(*h) != "FnSpeakCopyBar")
 }
