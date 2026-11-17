@@ -16,7 +16,7 @@ use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
 use crate::request::Request;
-use crate::{audio, ipc, keyboard, paths, scheme, sounds, win};
+use crate::{audio, integrations, ipc, keyboard, paths, scheme, sounds, win};
 use fnspeak_core::notes::NoteSource;
 use fnspeak_ffi::{Context, Dictation};
 use std::cell::RefCell;
@@ -1112,6 +1112,15 @@ impl App {
                 self.meetings.summarize(id);
                 self.meeting_changed();
             }
+            Request::NoteSaved { id, created } => {
+                if let Some(note) = self.notes.as_ref().and_then(|s| s.note(id)) {
+                    if created {
+                        integrations::note_created(&note);
+                    } else {
+                        integrations::note_updated(&note);
+                    }
+                }
+            }
         }
     }
 
@@ -1253,6 +1262,7 @@ impl App {
         let Some(store) = &self.notes else { return Err("notes aren't available".into()) };
         let note = store.create_text(text, source, &self.settings.notes_export_folder).inspect_err(|e| log::error!("Couldn't save a note: {e}"))?;
         log::info!("Saved note {}", note.id);
+        integrations::note_created(&note);
         if self.settings.notes_auto_title {
             self.worker.send(Job::Retitle { id: note.id, current: note.title, export_folder: self.settings.notes_export_folder.clone() });
         }

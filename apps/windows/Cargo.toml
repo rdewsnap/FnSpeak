@@ -23,6 +23,8 @@ whisper = ["windows", "fnspeak-ffi/windows-whisper"]
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Signs webhook bodies (and checks downloads).
+sha2 = "0.10.9"
 
 [target.'cfg(windows)'.dependencies]
 fnspeak-ffi = { path = "../../crates/fnspeak-ffi" }
@@ -35,7 +37,6 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 bzip2 = "0.6.1"
 tar = "0.4.46"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-sha2 = "0.10.9"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # The COM #[implement] macro names windows-core directly.
 windows-core = "0.62.2"

@@ -203,6 +203,24 @@ fn export_folder(app: &App) -> String {
     app.settings.notes_export_folder.clone()
 }
 
+/// Tell the webhook a note was created or changed, by way of the tray (it
+/// stays up to send a note.updated once typing stops). Without a tray, sent
+/// from here.
+fn tell_webhook(app: &App, note: &Note, created: bool) {
+    use crate::integrations::{self, webhook};
+    let event = if created { webhook::Event::NoteCreated } else { webhook::Event::NoteUpdated };
+    if !webhook::enabled(&app.settings.webhook_url, &app.settings.webhook_disabled_events, event) {
+        return;
+    }
+    if !ipc::send_request(&Request::NoteSaved { id: note.id, created }) {
+        if created {
+            integrations::note_created(note);
+        } else {
+            integrations::note_updated(note);
+        }
+    }
+}
+
 fn save(app: &mut App) {
     let folder = export_folder(app);
     let Some(store) = app.data.notes() else { return };
@@ -216,7 +234,7 @@ fn save(app: &mut App) {
     let wants_title = typed.is_empty() && !editor.body.trim().is_empty();
     let title = if typed.is_empty() { fnspeak_core::summary::fallback_title(&editor.body) } else { typed };
     let draft = NoteDraft { title, body_md: editor.body.clone(), tags: text::merge_tags(&editor.tags, &editor.body), ..store::draft(&note) };
-    match store.update(editor.id, &draft, &folder) {
+    let saved = match store.update(editor.id, &draft, &folder) {
         Ok(saved) => {
             // Show what was stored, as the Mac's editor does once a save
             // lands: the title written for you, and #tags from the body.
@@ -228,12 +246,14 @@ fn save(app: &mut App) {
                 editor.tags = saved.tags.join(", ");
             }
             if wants_title {
-                ipc::send_request(&Request::Retitle { id: saved.id, current: saved.title });
+                ipc::send_request(&Request::Retitle { id: saved.id, current: saved.title.clone() });
             }
             state.loaded = None;
+            saved
         }
-        Err(e) => log::error!("Couldn't save note {}: {e}", editor.id),
-    }
+        Err(e) => return log::error!("Couldn't save note {}: {e}", editor.id),
+    };
+    tell_webhook(app, &saved, false);
 }
 
 fn run(app: &mut App, ctx: &egui::Context, action: Action) {
@@ -245,6 +265,7 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
             let draft = NoteDraft { title: "Untitled".into(), body_md: String::new(), source: NoteSource::Quick, meeting_id: None, tags: vec![], pinned: false };
             if let Some(Ok(note)) = app.data.notes().map(|s| s.create(&draft, &folder)) {
                 app.notes_page.selection = Some(Selection::Note(note.id));
+                tell_webhook(app, &note, true);
             }
             app.notes_page.loaded = None;
         }
@@ -261,8 +282,9 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
         Action::TogglePin(id) => {
             flush(app);
             let Some(store) = app.data.notes() else { return };
-            if let Some(note) = store.note(id) {
-                let _ = store.update(id, &NoteDraft { pinned: !note.pinned, ..store::draft(&note) }, &folder);
+            let pinned = store.note(id).and_then(|note| store.update(id, &NoteDraft { pinned: !note.pinned, ..store::draft(&note) }, &folder).ok());
+            if let Some(note) = pinned {
+                tell_webhook(app, &note, false);
             }
             app.notes_page.loaded = None;
         }
@@ -285,6 +307,7 @@ fn run(app: &mut App, ctx: &egui::Context, action: Action) {
             let Some((note, _)) = app.notes_page.deleted.take() else { return };
             if let Some(Ok(restored)) = app.data.notes().map(|s| s.create(&store::draft(&note), &folder)) {
                 app.notes_page.selection = Some(Selection::Note(restored.id));
+                tell_webhook(app, &restored, true);
             }
             app.notes_page.loaded = None;
         }

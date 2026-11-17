@@ -26,6 +26,9 @@ mod config;
 mod hotkey;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod integrations;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod links;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

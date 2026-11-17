@@ -308,6 +308,9 @@ impl Controller {
             self.error = Some(sentence(&e));
         }
         self.finished = kept.then_some(id);
+        if kept {
+            crate::integrations::meeting_finished(id);
+        }
         if kept && settings.meeting_auto_export && !settings.meeting_export_folder.is_empty() {
             export(id, settings.meeting_export_folder.clone());
         }

@@ -346,6 +346,9 @@ pub struct Settings {
     pub calendar_append_summary: bool,
     #[serde(rename = "webhookURL")]
     pub webhook_url: String,
+    /// Webhook events switched off by name (`note.updated`…); all are on
+    /// by default. The secret is kept with the API keys.
+    pub webhook_disabled_events: Vec<String>,
     #[serde(rename = "serverURL")]
     pub server_url: String,
     pub sync_enabled: bool,
@@ -426,6 +429,7 @@ impl Default for Settings {
             meeting_auto_export: false,
             calendar_append_summary: false,
             webhook_url: String::new(),
+            webhook_disabled_events: Vec::new(),
             server_url: CLOUD_URL.into(),
             sync_enabled: false,
             sync_glossary: true,

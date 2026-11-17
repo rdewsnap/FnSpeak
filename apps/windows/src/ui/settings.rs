@@ -27,6 +27,11 @@ pub struct State {
     pub copied: Option<std::time::Instant>,
     pub notes_shortcut_error: Option<String>,
     pub notes_export_status: Option<String>,
+    /// The webhook secret as typed, and as saved.
+    pub webhook_secret: Option<String>,
+    pub webhook_saved_secret: String,
+    pub webhook_testing: Option<std::sync::mpsc::Receiver<Result<u16, String>>>,
+    pub webhook_result: Option<(bool, String)>,
 }
 
 pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
@@ -743,12 +748,32 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
         });
         kit::section(ui, Some("Apple Notes"), |rows| rows.unavailable("Put them in this folder"));
         kit::section(ui, Some("Obsidian and Markdown"), |rows| {
+            let notes_folder = app.settings.notes_export_folder.clone();
+            rows.labeled("Notes", |ui| {
+                if kit::button_kind(ui, "Change in Notes", Kind::Secondary, Size::Small, true).clicked() {
+                    app.go(Tab::Notes);
+                }
+                let shown = if notes_folder.is_empty() { "Off".to_string() } else { paths::tilde(std::path::Path::new(&notes_folder)) };
+                ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft)).on_hover_text(&notes_folder);
+            });
             rows.toggle("Save each meeting as Markdown when it ends", &mut app.settings.meeting_auto_export);
-            meeting_folder_row(app, rows);
+            let folder = app.settings.meeting_export_folder.clone();
+            rows.labeled("Meetings folder", |ui| {
+                if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+                    if let Some(path) = data::choose_folder() {
+                        app.settings.meeting_export_folder = path.display().to_string();
+                    }
+                }
+                let same = !notes_folder.is_empty() && notes_folder != folder;
+                if kit::button_kind(ui, "Same as Notes", Kind::Secondary, Size::Small, same).clicked() {
+                    app.settings.meeting_export_folder = notes_folder.clone();
+                }
+                ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft)).on_hover_text(&folder);
+            });
             rows.note("Meetings are written as date title-meeting-id.md with front matter (title, date, participants, tags) followed by the summary, action items and transcript.");
         });
         kit::section(ui, Some("Calendar events"), |rows| rows.unavailable("Add a summary to the calendar event when a meeting ends"));
-        kit::section(ui, Some("Webhook"), |rows| rows.unavailable("Webhook URL"));
+        kit::section(ui, Some("Webhook"), |rows| webhook_section(app, rows));
         kit::section(ui, Some("Shortcuts and links"), |rows| {
             rows.toggle("Let other apps control FnSpeak with fnspeak:// links", &mut app.settings.url_commands_enabled);
             rows.row(|ui| {
@@ -762,6 +787,94 @@ fn connectors(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
+}
+
+/// After ConnectorsTab.swift's webhook section.
+fn webhook_section(app: &mut App, rows: &mut kit::Rows) {
+    use crate::integrations::{self, webhook};
+    if app.tabs.webhook_secret.is_none() {
+        let saved = secret::read(webhook::SECRET_ACCOUNT).unwrap_or_default();
+        app.tabs.webhook_saved_secret = saved.clone();
+        app.tabs.webhook_secret = Some(saved);
+    }
+    if let Some(rx) = &app.tabs.webhook_testing {
+        if let Ok(result) = rx.try_recv() {
+            app.tabs.webhook_result = Some(match result {
+                Ok(status) => ((200..300).contains(&status), format!("HTTP {status}")),
+                Err(e) => (false, e),
+            });
+            app.tabs.webhook_testing = None;
+        }
+    }
+    let endpoint = webhook::endpoint(&app.settings.webhook_url);
+    rows.labeled("URL", |ui| {
+        kit::field(ui, &mut app.settings.webhook_url, "https://example.com/hooks/fnspeak", 320.0);
+    });
+    let mut typed = app.tabs.webhook_secret.clone().unwrap_or_default();
+    let mut submitted = false;
+    rows.labeled("Secret", |ui| {
+        let response = kit::secret_field(ui, &mut typed, "", 320.0);
+        submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    });
+    app.tabs.webhook_secret = Some(typed.clone());
+    let save_secret = |app: &mut App| match secret::write(webhook::SECRET_ACCOUNT, &typed) {
+        Ok(()) => app.tabs.webhook_saved_secret = typed.clone(),
+        Err(e) => app.tabs.webhook_result = Some((false, e.to_string())),
+    };
+    if submitted {
+        save_secret(app);
+    }
+    for event in webhook::Event::ALL {
+        let name = event.as_str();
+        let mut on = !app.settings.webhook_disabled_events.iter().any(|d| d == name);
+        if rows.toggle_enabled(name, &mut on, endpoint.is_some()) {
+            app.settings.webhook_disabled_events.retain(|d| d != name);
+            if !on {
+                app.settings.webhook_disabled_events.push(name.to_string());
+            }
+        }
+    }
+    let mut test = false;
+    let mut save = false;
+    rows.row(|ui| {
+        ui.horizontal(|ui| {
+            let changed = typed != app.tabs.webhook_saved_secret;
+            if kit::button_kind(ui, "Save secret", Kind::Secondary, Size::Regular, changed).clicked() {
+                save = true;
+            }
+            let testing = app.tabs.webhook_testing.is_some();
+            if kit::button_kind(ui, "Send test", Kind::Secondary, Size::Regular, endpoint.is_some() && !testing).clicked() {
+                test = true;
+            }
+            if testing {
+                ui.spinner();
+            }
+            if let Some((ok, message)) = &app.tabs.webhook_result {
+                let color = if *ok { p().good } else { p().critical };
+                kit::glyph(ui, if *ok { icon::CHECK_CIRCLE } else { icon::WARNING }, 12.0, color);
+                ui.label(RichText::new(message).font(fonts::support()).color(color));
+            }
+        });
+    });
+    if save {
+        save_secret(app);
+    }
+    if test {
+        // As on the Mac, Send test saves the secret first.
+        save_secret(app);
+        // The URL may not have reached settings.json yet; sending reads it there.
+        app.commit();
+        app.tabs.webhook_result = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(integrations::send("ping", serde_json::json!({ "message": "Test from FnSpeak settings" })));
+        });
+        app.tabs.webhook_testing = Some(rx);
+    }
+    rows.note("Each event is a JSON POST: event, sent_at and data (the note or meeting). With a secret, X-FnSpeak-Signature is sha256= and the HMAC-SHA256 of the body. Failed posts are retried twice. note.updated is sent once you stop typing.");
+    if !app.settings.webhook_url.is_empty() && endpoint.is_none() {
+        rows.row(|ui| kit::colored_note(ui, "That doesn't look like an http or https URL.", p().warning));
+    }
 }
 
 fn phone(ui: &mut egui::Ui) {

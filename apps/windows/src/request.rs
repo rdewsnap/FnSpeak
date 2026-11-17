@@ -36,6 +36,8 @@ pub enum Request {
     FoldDock,
     /// Write meeting `id`'s summary again (Re-summarize, Update summary).
     Summarize { id: i64 },
+    /// The window created (`created`) or changed note `id`: tell the webhook.
+    NoteSaved { id: i64, created: bool },
 }
 
 impl Request {
@@ -68,6 +70,7 @@ mod tests {
             Request::CancelMeetingSetup,
             Request::FoldDock,
             Request::Summarize { id: 9 },
+            Request::NoteSaved { id: 4, created: true },
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }
@@ -79,6 +82,7 @@ mod tests {
         assert_eq!(String::from_utf8(Request::StartMeeting { title: Some("Standup".into()) }.encode()).unwrap(), r#"{"cmd":"startMeeting","title":"Standup"}"#);
         assert_eq!(String::from_utf8(Request::Summarize { id: 3 }.encode()).unwrap(), r#"{"cmd":"summarize","id":3}"#);
         assert_eq!(Request::decode(br#"{"cmd":"stopMeeting"}"#), Some(Request::StopMeeting));
+        assert_eq!(String::from_utf8(Request::NoteSaved { id: 5, created: false }.encode()).unwrap(), r#"{"cmd":"noteSaved","id":5,"created":false}"#);
     }
 
     #[test]

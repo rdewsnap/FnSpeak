@@ -494,6 +494,7 @@ fn retitle(engine: Arc<FnSpeakEngine>, id: i64, current: String, export_folder: 
                 log::info!("Wrote a title for note {id} in {} ms", started.elapsed().as_millis());
                 if let Some(note) = store.note(id) {
                     crate::notes::store::export_note(&note, &export_folder);
+                    crate::integrations::note_updated(&note);
                 }
             }
             Err(e) => log::info!("Kept note {id}'s first-line title: {e}"),
