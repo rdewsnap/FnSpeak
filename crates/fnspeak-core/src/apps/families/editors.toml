@@ -14,6 +14,23 @@ apps = [
   "com.google.android.studio",       # Android Studio (Homebrew cask)
   "code.exe",
   "cursor.exe",
+  "code - insiders.exe",
+  "zed.exe",
+  "devenv.exe",
+  "sublime_text.exe",
+  "notepad++.exe",
+  # JetBrains IDEs on Windows (idea64.exe, and plain idea.exe on 32-bit installs).
+  "idea64.exe", "idea.exe",
+  "pycharm64.exe", "pycharm.exe",
+  "webstorm64.exe", "webstorm.exe",
+  "phpstorm64.exe", "phpstorm.exe",
+  "goland64.exe", "goland.exe",
+  "rider64.exe", "rider.exe",
+  "clion64.exe", "clion.exe",
+  "rustrover64.exe", "rustrover.exe",
+  "datagrip64.exe", "datagrip.exe",
+  "rubymine64.exe", "rubymine.exe",
+  "studio64.exe", "studio.exe",
 ]
 # IntelliJ, PyCharm, WebStorm, CLion, GoLand, Rider, RubyMine, PhpStorm,
 # DataGrip and RustRover all start with this (Homebrew casks).

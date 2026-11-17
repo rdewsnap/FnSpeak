@@ -19,6 +19,11 @@ apps = [
   "discord.exe",
   "whatsapp.exe",
   "telegram.exe",
+  "whatsapp.root.exe",
+  "signal.exe",
+  "ms-teams.exe",
+  "teams.exe",
+  "messenger.exe",
 ]
 sites = [
   "slack.com", "discord.com", "teams.microsoft.com", "teams.live.com", "web.whatsapp.com",

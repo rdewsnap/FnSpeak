@@ -17,6 +17,14 @@ apps = [
   "org.tabby",                # Tabby (Homebrew cask)
   "windowsterminal.exe",
   "wt.exe",
+  "openconsole.exe",
+  "conhost.exe",
+  "cmd.exe",
+  "powershell.exe",
+  "pwsh.exe",
+  "mintty.exe",
+  "wezterm-gui.exe",
+  "alacritty.exe",
 ]
 
 # Coding agents run here, so their commands are known here too. Only the

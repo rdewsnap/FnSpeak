@@ -86,6 +86,12 @@ mod tests {
         assert_eq!(Style::for_app("com.google.Chrome", Some("https://github.com/x/y/pull/1")), Style::Code);
         assert_eq!(Style::for_app("com.google.Chrome", Some("https://mail.google.com/")), Style::Prose);
         assert_eq!(Style::for_app("Slack.exe", None), Style::Casual);
+        // Windows: the foreground window's exe name.
+        assert_eq!(Style::for_app("ms-teams.exe", None), Style::Casual);
+        assert_eq!(Style::for_app("WindowsTerminal.exe", None), Style::Code);
+        assert_eq!(Style::for_app("powershell.exe", None), Style::Code);
+        assert_eq!(Style::for_app("pycharm64.exe", None), Style::Code);
+        assert_eq!(Style::for_app("notepad.exe", None), Style::Prose);
     }
 
     #[test]
