@@ -62,6 +62,9 @@ foreach ($pattern in "onnxruntime*.dll", "sherpa-onnx-*.dll", "cargs.dll") {
 }
 Copy-Item (Join-Path $root "wordpacks\packs\*.json") (Join-Path $OutDir "wordpacks")
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $OutDir "LICENSE.txt")
+# The licences of what ships beside FnSpeak.exe: the speech libraries' DLLs
+# and llama-server. Their terms ask for the text to travel with the binaries.
+Copy-Item (Join-Path $root "apps\windows\licenses") (Join-Path $OutDir "licenses") -Recurse
 # llama-server for local cleanup, so a build runs it out of the box as the
 # Mac's bundle does: LLAMA_SERVER if set, else the one fetch-models.ps1 or the
 # app downloaded. Without one the app offers the download itself.
