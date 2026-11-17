@@ -56,17 +56,19 @@ If Fn opens the emoji picker, set System Settings → Keyboard → "Press 🌐 k
 
 There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets and per-app writing styles are all there, laid out like the Mac's. Speech runs on Parakeet on the CPU, which is fast enough that I haven't missed a GPU.
 
-First launch walks you through the microphone, the cleanup mode and the speech model download (about 650 MB). Settings live in `%APPDATA%\FnSpeak`, models in `%LOCALAPPDATA%\FnSpeak\Models`, and the log is `%LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log`.
+First launch walks you through the microphone, the cleanup mode (picked from your hardware, as on the Mac) and the downloads: the speech model (about 650 MB), and for local cleanup the same 2.5 GB model the Mac uses plus llama.cpp's server (under 40 MB). Settings live in `%APPDATA%\FnSpeak`, models in `%LOCALAPPDATA%\FnSpeak\Models`, and the log is `%LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log`.
+
+Local cleanup runs llama.cpp's `llama-server` from a pinned official release (b12000), checked against its published hash. FnSpeak takes the Vulkan build when there's a graphics card, since it works on NVIDIA, AMD and Intel without installing CUDA, and the CPU build otherwise. On an RTX 3070 a cleanup takes 100 to 450 ms once warm, about 1.2 s for a 40-second ramble. The server stops with FnSpeak, even if FnSpeak crashes. To run your own build (CUDA, say), choose its `llama-server.exe` in Settings → Cleanup. Cloud cleanup works with Anthropic, Groq or anything OpenAI-compatible, and keys are encrypted for your Windows account.
 
 To build it you need Rust (rustup, MSVC toolchain), the Visual Studio C++ build tools and LLVM (`winget install LLVM.LLVM`, for the speech library's bindings):
 
 ```powershell
-scripts\build-windows.ps1            # build\FnSpeak\FnSpeak.exe with its DLLs and word packs
-scripts\fetch-models.ps1             # optional: the app downloads Parakeet itself
+scripts\fetch-models.ps1 all         # optional: the app downloads what it needs itself
+scripts\build-windows.ps1            # build\FnSpeak\FnSpeak.exe with its DLLs, word packs and llama-server
 build\FnSpeak\FnSpeak.exe
 ```
 
-`-Whisper` adds Whisper as a second engine (needs CMake). For local cleanup, drop `llama-server.exe` from a llama.cpp Windows release next to FnSpeak or pick it in Settings → Cleanup, and put a GGUF in the models folder. Cloud cleanup keys are encrypted for your Windows account.
+The build bundles the `llama-server` that `fetch-models.ps1` downloaded (or `$env:LLAMA_SERVER`) into `build\FnSpeak\llama`. `-Whisper` adds Whisper as a second engine; it uses Visual Studio's CMake if there's none on PATH. Whisper runs on the CPU on Windows and takes about 6 seconds a dictation on a recent desktop, against about 0.2 s for Parakeet, which is why Parakeet is the default here.
 
 | | |
 |---|---|
@@ -77,7 +79,7 @@ build\FnSpeak\FnSpeak.exe
 
 Right Alt, Ctrl+Win, Ctrl+Space or any key you record work too (Settings → Dictation). FnSpeak keeps a lone press of the key to itself, so Right Alt doesn't open menus and Win doesn't open Start, but Right Ctrl+C is still copy.
 
-A few command-line switches help when something's off: `FnSpeak.exe --transcribe clip.wav` runs a file through the same engine and settings, `--list-devices` lists microphones, `--record-test 5` records five seconds and prints the level and transcript, and `--quit` stops the running app.
+A few command-line switches help when something's off: `FnSpeak.exe --transcribe clip.wav` runs files through the same engine and settings (`--repeat 2` to see warm timings), `--list-devices` lists microphones, `--record-test 5` records five seconds and prints the level and transcript, `--test-connection` tries the saved cloud provider and key, `--fetch-models cleanup` downloads local cleanup, and `--quit` stops the running app.
 
 Not on Windows yet: notes and the notes bar, meetings, calendars and the other connectors, sync and accounts, and the iPhone link. Their settings are in the same places, marked as not available. The MCP server is included (`fnspeak-mcp.exe`), so your AI can search your dictation history.
 
