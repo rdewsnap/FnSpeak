@@ -16,6 +16,8 @@ use crate::notes::bar::{self, NotesBar, Phase as BarPhase};
 use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, NoteState, Pill, State};
 use crate::account::session::{self, SignedIn};
+use crate::phone::link::{self as phone, PhoneLink};
+use crate::phone::protocol::{self as phone_protocol, Request as PhoneRequest};
 use crate::request::Request;
 use crate::sync::runner::{self as sync, Runner};
 use crate::{audio, integrations, ipc, keyboard, paths, scheme, sounds, win};
@@ -155,6 +157,7 @@ struct App {
     notes_changed_at: Option<Instant>,
     synced_once: bool,
     account_note: Option<ipc::AccountNote>,
+    phone: PhoneLink,
     icon_added: bool,
     taskbar_created: u32,
     msg_settings: u32,
@@ -192,6 +195,8 @@ enum Inbox {
     Sync(sync::Report),
     /// A sign-in the browser handed back, finished off this thread.
     SignedIn(Result<Option<SignedIn>, String>),
+    /// From the phone link's threads.
+    Phone(phone::Notice),
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -300,6 +305,7 @@ pub fn run(link: Option<String>) -> i32 {
         notes_changed_at: None,
         synced_once: false,
         account_note: None,
+        phone: PhoneLink::new(Arc::new(move |notice| post_inbox(window_value, Inbox::Phone(notice), WM_ENGINE))),
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -315,6 +321,9 @@ pub fn run(link: Option<String>) -> i32 {
     };
     app.update_icon();
     app.register_notes_hotkey();
+    // Listening starts with the engine loading, as on the Mac; a phone that
+    // calls meanwhile is told to try again in a minute.
+    app.phone.set_enabled(app.settings.phone_link_enabled);
     // Old meetings are removed at launch, as on the Mac.
     meeting::purge_old(app.settings.meeting_retention_days);
     unsafe {
@@ -576,6 +585,7 @@ impl App {
 
     fn quit(&mut self) {
         self.cancel_recording();
+        self.phone.shutdown();
         keyboard::stop();
         self.remove_icon();
         self.pill.show(State::Hidden);
@@ -607,6 +617,62 @@ impl App {
             meeting: self.meetings.state(),
             sync: self.sync_status.clone(),
             account_note: self.account_note.clone(),
+            phone_link: self.phone.status(),
+        });
+    }
+
+    // ---- The phone link ----
+
+    fn on_phone(&mut self, notice: phone::Notice) {
+        match notice {
+            phone::Notice::Event(generation, event) => {
+                self.phone.event(generation, event);
+                self.write_status();
+            }
+            phone::Notice::Request(request, respond) => self.phone_request(request, respond),
+        }
+    }
+
+    /// Answer a phone, as PhoneLink.handle does on the Mac.
+    fn phone_request(&mut self, request: PhoneRequest, respond: crate::phone::listener::Respond) {
+        let fail = |message: &str| phone_protocol::failure(message);
+        let (audio, text_before, app_name) = match request {
+            PhoneRequest::Ping => {
+                return respond(serde_json::json!({ "ok": true, "name": crate::phone::bonjour::computer_name(), "version": env!("CARGO_PKG_VERSION") }));
+            }
+            PhoneRequest::Dictate { audio, text_before, app_name } => (audio, text_before, app_name),
+        };
+        match &self.status {
+            Status::Loading => return respond(fail("FnSpeak on your PC is still loading the speech model. Try again in a minute.")),
+            Status::Failed(m) => return respond(fail(&format!("FnSpeak on your PC can't dictate right now: {m}"))),
+            Status::Ready { .. } => {}
+        }
+        // The PC's own dictation is transcribed while it's spoken, on the
+        // same engine; a phone clip in the middle would hold up text someone
+        // at the PC is waiting for. The phone still has its audio.
+        if self.phase != Phase::Idle {
+            return respond(fail("Your PC is taking a dictation right now. Try again in a moment."));
+        }
+        if audio.len() <= phone_protocol::MIN_SAMPLES {
+            return respond(serde_json::json!({ "ok": true, "text": "", "raw": "" }));
+        }
+        let context = Context { app_id: phone_protocol::APP_ID.into(), app_name, window_title: String::new(), url: None, text_before, style: None };
+        let received = Instant::now();
+        let ms = audio.len() / 16;
+        self.worker.send(Job::DictateClip {
+            audio,
+            context: Box::new(context),
+            done: Box::new(move |result| match result {
+                Ok(dictation) => {
+                    let cleaner = dictation.cleaner.clone().unwrap_or_else(|| "no model".into());
+                    log::info!("Phone dictation ok: {ms} ms of audio, cleanup {} ms ({cleaner}), {} ms to text", dictation.cleanup_ms, received.elapsed().as_millis());
+                    respond(serde_json::json!({ "ok": true, "text": dictation.insert, "raw": dictation.raw }));
+                }
+                Err(e) => {
+                    log::error!("Phone dictation failed: {e}");
+                    respond(phone_protocol::failure("Your PC couldn't transcribe that. Try again."));
+                }
+            }),
         });
     }
 
@@ -771,6 +837,10 @@ impl App {
             self.worker.send(Job::Reconfigure(Box::new(s.clone())));
         } else if refresh {
             self.worker.send(Job::Refresh(Box::new(s.clone())));
+        }
+        if s.phone_link_enabled != old.phone_link_enabled {
+            self.phone.set_enabled(s.phone_link_enabled);
+            self.write_status();
         }
         self.update_icon();
         self.register_notes_hotkey();
@@ -1268,6 +1338,10 @@ impl App {
                 self.meeting_changed();
             }
             Request::SyncNow => self.request_sync(),
+            Request::ResetPhonePairing => {
+                self.phone.reset_pairing(self.settings.phone_link_enabled);
+                self.write_status();
+            }
             Request::Share { kind, id, team } => {
                 if !self.settings.account_user_id.is_empty() {
                     let kind = if kind == "meeting" { sync::Kind::Meeting } else { sync::Kind::Note };
@@ -1403,11 +1477,12 @@ impl App {
         }
     }
 
-    /// A phone's pairing code. The phone link isn't on Windows yet; this is
-    /// where it'll pick the fields up.
-    fn on_pair(&mut self, fields: Vec<(String, String)>) {
-        let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
-        log::info!("A pairing link arrived ({}); the phone link isn't on Windows yet, so it was ignored", names.join(", "));
+    /// A pairing code opened on this PC. The code is for the phone to scan
+    /// (the Mac ignores one opened on it), so show where this PC's own is.
+    /// Nothing in it is logged or kept.
+    fn on_pair(&mut self, _fields: Vec<(String, String)>) {
+        log::info!("A pairing link arrived; pairing codes are for the iPhone to scan, so opening the iPhone tab");
+        ipc::open_window("phone");
     }
 
     /// Save text as a note now, titled by its first line, then have the
@@ -1720,6 +1795,11 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     }
                     Inbox::SignedIn(result) => {
                         with_app(|a| a.signed_in(result));
+                    }
+                    Inbox::Phone(notice) => {
+                        // A request that arrives as the tray goes away is
+                        // dropped, and its connection tells the phone so.
+                        with_app(|a| a.on_phone(notice));
                     }
                 }
             }

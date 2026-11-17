@@ -169,6 +169,10 @@ pub enum Job {
     /// if the live session couldn't be started.
     Finish { audio: Vec<f32>, context: Box<Context>, send_command: bool, id: u64 },
     Cancel,
+    /// A whole recording from the phone link: transcribe and clean it up as
+    /// a dictation, without touching a live one, and hand the result to
+    /// `done`. "Send it" stays as words: it can't press Return on the phone.
+    DictateClip { audio: Vec<f32>, context: Box<Context>, done: Box<dyn FnOnce(Result<Dictation, String>) + Send> },
     LearnFromEdit { inserted: String, edited: String },
     Forget(Vec<(String, String)>),
     /// Have the cleanup model title note `id`, unless it's no longer
@@ -368,6 +372,17 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: Report) {
                     }
                 };
                 report(Event::Dictated { id, result });
+            }
+            Job::DictateClip { audio, context, done } => {
+                let result = match &engine {
+                    None if loading => Err("Still loading the speech model".to_string()),
+                    None => Err("The speech model isn't loaded".to_string()),
+                    Some(e) => {
+                        e.set_send_command(false);
+                        e.dictate(audio, *context).map_err(|err| err.to_string())
+                    }
+                };
+                done(result);
             }
             Job::Cancel => {
                 session = false;

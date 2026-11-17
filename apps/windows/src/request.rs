@@ -48,6 +48,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         team: Option<String>,
     },
+    /// The iPhone tab's Reset Pairing: a new key, which unpairs every phone.
+    ResetPhonePairing,
 }
 
 impl Request {
@@ -84,6 +86,7 @@ mod tests {
             Request::SyncNow,
             Request::Share { kind: "note".into(), id: 3, team: Some("0190-team".into()) },
             Request::Share { kind: "meeting".into(), id: 8, team: None },
+            Request::ResetPhonePairing,
         ] {
             assert_eq!(Request::decode(&request.encode()), Some(request));
         }

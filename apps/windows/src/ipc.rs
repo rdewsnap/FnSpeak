@@ -107,6 +107,18 @@ pub struct Status {
     /// What happened to a sign-in the tray finished (from a fnspeak://signin
     /// link), for the Account tab.
     pub account_note: Option<AccountNote>,
+    pub phone_link: PhoneLinkStatus,
+}
+
+/// Where the phone link is, for the iPhone tab. The window reads the
+/// pairing key itself; it isn't written here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PhoneLinkStatus {
+    /// `off`, `starting`, `listening` or `failed`.
+    pub state: String,
+    pub port: Option<u16>,
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

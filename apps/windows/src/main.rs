@@ -44,6 +44,9 @@ mod meetings;
 mod notes;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod phone;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod request;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]

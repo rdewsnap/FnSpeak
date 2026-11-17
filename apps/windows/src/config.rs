@@ -363,6 +363,9 @@ pub struct Settings {
     pub sync_glossary: bool,
     pub sync_team_snippets: bool,
     pub url_commands_enabled: bool,
+    /// Let the iPhone keyboard dictate through this PC. The key is kept
+    /// with the API keys.
+    pub phone_link_enabled: bool,
 }
 
 /// Where FnSpeak Cloud lives, the Mac's `ServerClient.cloudURL`.
@@ -447,6 +450,7 @@ impl Default for Settings {
             sync_glossary: true,
             sync_team_snippets: true,
             url_commands_enabled: true,
+            phone_link_enabled: false,
         }
     }
 }
