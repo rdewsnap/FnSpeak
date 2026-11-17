@@ -462,6 +462,7 @@ impl App {
         keyboard::shared().paused.store(s.paused, Ordering::Relaxed);
         keyboard::set_config(hotkey_config(s));
         self.pill.set_look(look(s));
+        crate::logging::set_level(&s.log_level);
         if s.paused && !old.paused && self.phase == Phase::Listening {
             self.cancel_recording();
         }

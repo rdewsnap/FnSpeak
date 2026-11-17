@@ -14,12 +14,12 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 struct FileLogger {
     file: Mutex<Option<File>>,
     process: &'static str,
-    level: log::LevelFilter,
 }
 
 impl log::Log for FileLogger {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        if metadata.level() > self.level {
+        // The level lives in log's max level, so set_level changes it live.
+        if metadata.level() > log::max_level() {
             return false;
         }
         // Our own crates only; the HTTP and audio libraries are chatty.
@@ -69,7 +69,7 @@ pub fn init(process: &'static str) {
     let file = OpenOptions::new().create(true).append(true).open(&path).ok();
     let configured = crate::config::Settings::load(&paths::settings_file()).log_level;
     let level = std::env::var("FNSPEAK_LOG").map(|l| level_from(&l)).unwrap_or_else(|_| level_from(&configured));
-    let logger: &'static FileLogger = Box::leak(Box::new(FileLogger { file: Mutex::new(file), process, level }));
+    let logger: &'static FileLogger = Box::leak(Box::new(FileLogger { file: Mutex::new(file), process }));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(level);
     }
@@ -83,6 +83,14 @@ pub fn init(process: &'static str) {
         log::logger().flush();
         previous(info);
     }));
+}
+
+/// Settings → Advanced → Log level changed: apply it now, as the Mac does.
+/// FNSPEAK_LOG, when set, still wins.
+pub fn set_level(name: &str) {
+    if std::env::var_os("FNSPEAK_LOG").is_none() {
+        log::set_max_level(level_from(name));
+    }
 }
 
 pub fn path() -> std::path::PathBuf {

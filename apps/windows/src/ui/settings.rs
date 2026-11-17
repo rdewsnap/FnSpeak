@@ -926,8 +926,11 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         kit::section(ui, Some("Troubleshooting"), |rows| {
-            rows.picker("Log level", &mut app.settings.log_level, &opts(&[("error", "Errors only"), ("info", "Normal"), ("debug", "Detailed")]), 170.0);
-            rows.note("Logs record what FnSpeak did and how long it took, never what you said. A new level applies the next time FnSpeak starts.");
+            if rows.picker("Log level", &mut app.settings.log_level, &opts(&[("error", "Errors only"), ("info", "Normal"), ("debug", "Detailed")]), 170.0) {
+                // The tray picks it up from the settings change.
+                crate::logging::set_level(&app.settings.log_level);
+            }
+            rows.note("Logs record what FnSpeak did and how long it took, never what you said.");
             rows.row(|ui| {
                 ui.horizontal(|ui| {
                     if kit::button(ui, "Show logs").clicked() {
