@@ -178,7 +178,15 @@ capture() {
   echo "capturing ${running[0]} as \"$name\"" >&2
   mkdir -p "$DATA/bin"
   [ "$bin" -nt "$src" ] || swiftc -O "$src" -o "$bin"
-  "$bin" --manifest "$manifest" --name "$name" "$@"
+  # Two captures only compare if the clips were played equally loud, so the
+  # volume goes on record, before and after in case someone touched it.
+  local before after status=0
+  before="$(osascript -e 'output volume of (get volume settings)')"
+  "$bin" --manifest "$manifest" --name "$name" "$@" || status=$?
+  after="$(osascript -e 'output volume of (get volume settings)')"
+  echo "$(date '+%Y-%m-%d %H:%M') $name: ${running[0]}, volume $before at start, $after at end" | tee -a "$DATA/$set/captures.log" >&2
+  [ "$before" = "$after" ] || echo "The volume changed during the capture, so don't compare it with another run." >&2
+  return "$status"
 }
 
 stats() {
