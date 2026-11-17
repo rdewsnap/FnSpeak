@@ -593,6 +593,12 @@ impl App {
         let Some(recording) = self.recording.take() else { return };
         let meter = recording.meter.clone();
         let (audio_data, rest) = recording.stop();
+        log::debug!(
+            "Recorded {:.1} s, loudest {:.3}, in {:.1} s of holding",
+            audio_data.len() as f32 / audio::SAMPLE_RATE as f32,
+            meter.peak(),
+            self.current.as_ref().map(|c| c.released.elapsed().as_secs_f32()).unwrap_or_default()
+        );
         if !rest.is_empty() {
             self.worker.send(Job::Push(rest));
         }
