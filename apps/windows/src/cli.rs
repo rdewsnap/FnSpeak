@@ -1,0 +1,336 @@
+//! Test hooks that run without the tray or the window, so a build can be
+//! checked from a terminal. They use the same settings, models and code as
+//! the app.
+
+use crate::audio;
+use crate::config::Settings;
+use crate::engine;
+use crate::insert;
+use crate::paths;
+use crate::resample::{self, Resampler};
+use crate::win;
+use fnspeak_ffi::Context;
+use std::time::{Duration, Instant};
+
+pub fn handles(flag: &str) -> bool {
+    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--help" | "-h" | "--version")
+}
+
+pub fn run(args: &[String]) -> i32 {
+    win::attach_console();
+    crate::logging::init("cli");
+    let result = match args[0].as_str() {
+        "--transcribe" => args.get(1).ok_or_else(|| "usage: FnSpeak.exe --transcribe <file.wav> [--batch]".to_string()).and_then(|f| transcribe(f, args.iter().any(|a| a == "--batch"))),
+        "--list-devices" => {
+            list_devices();
+            Ok(())
+        }
+        "--record-test" => record_test(args.get(1).and_then(|s| s.parse().ok()).unwrap_or(5.0)),
+        "--inject-test" => {
+            let text = args.get(1).cloned().unwrap_or_else(|| "Hello from FnSpeak.".into());
+            let delay = flag_value(args, "--delay").unwrap_or(3.0);
+            if args.iter().any(|a| a == "--foreground") {
+                inject_foreground(&text, delay)
+            } else {
+                inject_self_test(&text)
+            }
+        }
+        "--fetch-models" => fetch_models(&args[1..]),
+        "--version" => {
+            println!("FnSpeak {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => {
+            println!("{}", HELP);
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+const HELP: &str = "FnSpeak for Windows
+
+  FnSpeak.exe                          run the tray app
+  FnSpeak.exe --window [page]          open the main window (home, history, dictation, cleanup, …)
+  FnSpeak.exe --transcribe FILE.wav    transcribe a WAV file the way the app would (--batch: in one go)
+  FnSpeak.exe --list-devices           list microphones
+  FnSpeak.exe --record-test SECONDS    record from the chosen microphone, print level and transcript
+  FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
+              [--foreground --delay S] or into whatever window is in front after S seconds
+  FnSpeak.exe --fetch-models [parakeet whisper cleanup speakers]
+                                       download models (Parakeet when none are named)";
+
+fn fetch_models(names: &[String]) -> Result<(), String> {
+    use crate::download::{self, Item, State};
+    let items: Vec<Item> = if names.is_empty() { vec![Item::Parakeet] } else { names.iter().map(|n| Item::from_name(n).ok_or(format!("no model called {n}"))).collect::<Result<_, _>>()? };
+    for item in items {
+        if item.is_present() {
+            println!("already have {}", item.title());
+            continue;
+        }
+        println!("downloading {} ({}) from {}", item.title(), item.size(), item.source());
+        download::fetch_blocking(item, |state| match state {
+            State::Downloading(Some(f)) => println!("  {:.0}%", f * 100.0),
+            State::Unpacking => println!("  unpacking"),
+            _ => {}
+        })?;
+        println!("  done");
+    }
+    println!("models are in {}", paths::models_dir().display());
+    Ok(())
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<f64> {
+    args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok())
+}
+
+/// Any WAV hound reads, as 16 kHz mono.
+fn read_wav(path: &str) -> Result<Vec<f32>, String> {
+    let mut reader = hound::WavReader::open(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
+    let spec = reader.spec();
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            reader.samples::<i32>().filter_map(Result::ok).map(|s| s as f32 / scale).collect()
+        }
+    };
+    let mono = resample::to_mono(&samples, spec.channels as usize);
+    Ok(Resampler::new(spec.sample_rate, audio::SAMPLE_RATE).process(&mono))
+}
+
+fn load_engine() -> Result<std::sync::Arc<fnspeak_ffi::FnSpeakEngine>, String> {
+    let settings = Settings::load(&paths::settings_file());
+    println!("speech engine: {}  cleanup: {}  models: {}", settings.speech_engine, settings.mode, paths::models_dir().display());
+    let started = Instant::now();
+    let (engine, warning) = engine::load(&settings)?;
+    println!("engine loaded in {} ms", started.elapsed().as_millis());
+    if let Some(w) = warning {
+        println!("note: {w}");
+    }
+    Ok(engine)
+}
+
+fn context() -> Context {
+    Context { app_id: "notepad.exe".into(), app_name: "Notepad".into(), window_title: "Untitled - Notepad".into(), url: None, text_before: String::new(), style: None }
+}
+
+fn print_dictation(d: &fnspeak_ffi::Dictation, wall: Duration) {
+    println!("raw:     {}", d.raw);
+    println!("cleaned: {}", d.text);
+    if d.insert != d.text {
+        println!("insert:  {:?}", d.insert);
+    }
+    println!(
+        "timings: stt {} ms after the end ({} ms while it played), cleanup {} ms ({}), total {} ms, wall {} ms",
+        d.stt_ms,
+        d.stt_live_ms,
+        d.cleanup_ms,
+        d.cleaner.clone().unwrap_or_else(|| if d.skipped_cleanup { "nothing to clean up".into() } else { "no model".into() }),
+        d.total_ms,
+        wall.as_millis()
+    );
+}
+
+/// Transcribe a file. By default the audio goes in in quarter-second chunks
+/// the way the microphone delivers it, so the live path is what's tested.
+fn transcribe(path: &str, batch: bool) -> Result<(), String> {
+    let audio = read_wav(path)?;
+    println!("audio: {:.2} s at 16 kHz, peak level {:.2}", audio.len() as f32 / audio::SAMPLE_RATE as f32, resample::level(&audio));
+    let engine = load_engine()?;
+    let started = Instant::now();
+    let dictation = if batch {
+        engine.dictate(audio, context()).map_err(|e| e.to_string())?
+    } else {
+        engine.begin_dictation(context()).map_err(|e| e.to_string())?;
+        for chunk in audio.chunks(audio::CHUNK_SAMPLES) {
+            engine.push_audio(chunk.to_vec()).map_err(|e| e.to_string())?;
+        }
+        engine.finish_dictation().map_err(|e| e.to_string())?
+    };
+    print_dictation(&dictation, started.elapsed());
+    engine.shutdown();
+    Ok(())
+}
+
+fn list_devices() {
+    let settings = Settings::load(&paths::settings_file());
+    let default = audio::default_input_name();
+    println!("Microphones (* is the Windows default, > is the one FnSpeak uses):");
+    for input in audio::inputs() {
+        let chosen = if settings.microphone_id == input.id || (settings.microphone_id.is_empty() && Some(&input.name) == default.as_ref()) { ">" } else { " " };
+        let star = if Some(&input.name) == default.as_ref() { "*" } else { " " };
+        println!(" {chosen}{star} {}\n      id: {}", input.name, input.id);
+    }
+}
+
+fn record_test(seconds: f64) -> Result<(), String> {
+    let settings = Settings::load(&paths::settings_file());
+    println!("recording {seconds:.1} s from {}…", if settings.microphone_id.is_empty() { "the Windows default microphone" } else { &settings.microphone_id });
+    let recording = audio::start(&settings.microphone_id, |_| {}, |e| eprintln!("microphone error: {e}"))?;
+    let meter = recording.meter.clone();
+    let started = Instant::now();
+    while started.elapsed().as_secs_f64() < seconds {
+        std::thread::sleep(Duration::from_millis(250));
+        let bars = (meter.level() * 30.0) as usize;
+        println!("  level {:.2} {}", meter.level(), "#".repeat(bars));
+    }
+    let (audio_data, _) = recording.stop();
+    println!(
+        "captured {:.2} s, peak level {:.2}, RMS {:.4} (silence is under {:.4})",
+        audio_data.len() as f32 / audio::SAMPLE_RATE as f32,
+        meter.peak(),
+        resample::rms(&audio_data),
+        0.004
+    );
+    if audio_data.len() < 4_800 {
+        return Err("too short to transcribe".into());
+    }
+    let engine = load_engine()?;
+    let started = Instant::now();
+    let d = engine.dictate(audio_data, context()).map_err(|e| e.to_string())?;
+    print_dictation(&d, started.elapsed());
+    engine.shutdown();
+    Ok(())
+}
+
+fn inject_foreground(text: &str, delay: f64) -> Result<(), String> {
+    println!("pasting into the window in front in {delay:.1} s…");
+    std::thread::sleep(Duration::from_secs_f64(delay));
+    let front = crate::context::foreground();
+    println!("target: {} ({}) \"{}\"", front.app_name, front.app_id, front.window_title);
+    let outcome = insert::insert_text(text, insert::Method::Paste, false);
+    println!("outcome: {outcome:?}");
+    Ok(())
+}
+
+/// Paste into a window of our own with a plain edit control, then read the
+/// control back and check the clipboard was put back as it was.
+fn inject_self_test(text: &str) -> Result<(), String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    let original = "FnSpeak clipboard check";
+    if insert::copy_text(original) != insert::Outcome::Copied {
+        return Err("couldn't set up the clipboard".into());
+    }
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST,
+            w!("#32770"),
+            w!("FnSpeak paste test"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            200,
+            200,
+            520,
+            240,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        let edit = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("EDIT"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32),
+            10,
+            10,
+            480,
+            160,
+            Some(window),
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+        // A process started from a terminal in the background isn't allowed
+        // to take the foreground; joining the current foreground thread's
+        // input makes it so.
+        let front_thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let me = GetCurrentThreadId();
+        let _ = AttachThreadInput(me, front_thread, true);
+        let _ = SetForegroundWindow(window);
+        let _ = SetFocus(Some(edit));
+        let _ = AttachThreadInput(me, front_thread, false);
+
+        let edit_value = edit.0 as isize;
+        let text_owned = text.to_string();
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let front_is_ours = win::foreground().0 as isize != 0 && win::window_text(win::foreground()) == "FnSpeak paste test";
+            let outcome = insert::insert_text(&text_owned, insert::Method::Paste, false);
+            std::thread::sleep(Duration::from_millis(200));
+            let edit = HWND(edit_value as *mut _);
+            let mut buf = vec![0u16; 4096];
+            let n = SendMessageW(edit, WM_GETTEXT, Some(WPARAM(buf.len())), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            let got = String::from_utf16_lossy(&buf[..n]);
+            let _ = PostMessageW(Some(GetParent(edit).unwrap_or_default()), WM_CLOSE, WPARAM(0), LPARAM(0));
+            (front_is_ours, outcome, got)
+        });
+        let mut msg = MSG::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_CLOSE || (msg.hwnd == window && msg.message == WM_SYSCOMMAND) {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if worker.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (front_is_ours, outcome, got) = worker.join().map_err(|_| "the paste thread panicked")?;
+        let _ = DestroyWindow(window);
+        let clipboard_after = read_clipboard_text();
+        println!("test window had focus: {front_is_ours}");
+        println!("outcome: {outcome:?}");
+        println!("edit control now says: {got:?}");
+        println!("clipboard put back: {}", clipboard_after.as_deref() == Some(original));
+        if got.replace("\r\n", "\n") == text && clipboard_after.as_deref() == Some(original) {
+            println!("PASS");
+            Ok(())
+        } else {
+            Err("the text didn't arrive, or the clipboard wasn't restored".into())
+        }
+    }
+}
+
+fn read_clipboard_text() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(13).ok().and_then(|h| {
+            let ptr = GlobalLock(HGLOBAL(h.0)) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+            let _ = GlobalUnlock(HGLOBAL(h.0));
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}

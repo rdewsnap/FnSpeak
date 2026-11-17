@@ -1,0 +1,108 @@
+//! Small Win32 helpers shared by the tray, the overlay and the CLI.
+
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn hstring(text: &str) -> HSTRING {
+    HSTRING::from(text)
+}
+
+pub fn pcwstr(buffer: &[u16]) -> PCWSTR {
+    PCWSTR(buffer.as_ptr())
+}
+
+/// A windowed exe has no console. When started from one for a CLI mode,
+/// borrow the parent's so printing works; when the output is piped or
+/// redirected there's already somewhere for it to go.
+pub fn attach_console() {
+    unsafe {
+        let has_output = GetStdHandle(STD_OUTPUT_HANDLE).map(|h| !h.is_invalid() && !h.0.is_null()).unwrap_or(false);
+        if !has_output {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+pub fn window_text(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+pub fn foreground() -> HWND {
+    unsafe { GetForegroundWindow() }
+}
+
+fn open_process(pid: u32) -> Option<HANDLE> {
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok() }
+}
+
+/// Full path of a process's exe.
+pub fn process_path(pid: u32) -> Option<String> {
+    let handle = open_process(pid)?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()? };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut size = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(token, TokenElevation, Some(&mut elevation as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut size)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    ok.then_some(elevation.TokenIsElevated != 0)
+}
+
+pub fn self_elevated() -> bool {
+    token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false)
+}
+
+/// Whether a window belongs to a process running as administrator while
+/// FnSpeak isn't. Windows keeps a normal app's keystrokes and pastes out of
+/// those, and the keyboard hook can't see keys pressed in them.
+pub fn is_elevated_window(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() || self_elevated() {
+        return false;
+    }
+    let pid = window_pid(hwnd);
+    let Some(process) = open_process(pid) else { return false };
+    // Querying an elevated process's token is refused, which says as much.
+    let elevated = token_elevated(process).unwrap_or(true);
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    elevated
+}
