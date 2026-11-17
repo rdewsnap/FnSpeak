@@ -139,6 +139,14 @@ pub fn show(app: &mut App, flow: &mut Onboarding, ui: &mut egui::Ui) -> bool {
                     }
                     kit::body(ui, "FnSpeak runs its models on this PC, so they're downloaded once, now. Your voice never leaves the machine.");
                     let items = flow.shown_models.clone();
+                    // One click for the lot, when there's more than one to
+                    // fetch and none has been started or has failed.
+                    let waiting: Vec<Item> = items.iter().copied().filter(|i| !i.is_present() && matches!(app.download_state(*i), crate::download::State::Idle | crate::download::State::Done)).collect();
+                    if waiting.len() > 1 && waiting.len() == items.iter().filter(|i| !i.is_present()).count() && kit::button(ui, "Download All").clicked() {
+                        for item in waiting {
+                            app.download(item);
+                        }
+                    }
                     kit::card(ui, 12.0, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         for item in items.iter().copied() {
