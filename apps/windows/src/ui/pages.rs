@@ -21,6 +21,8 @@ pub struct State {
     pub term_filter: String,
     pub vocab_notice: Option<(String, bool)>,
     pub snippet_draft: Option<SnippetDraft>,
+    /// A team snippet whose Remove is waiting to be confirmed.
+    pub removing_team_snippet: Option<String>,
 }
 
 pub struct SnippetDraft {
@@ -28,6 +30,8 @@ pub struct SnippetDraft {
     pub trigger: String,
     pub text: String,
     pub problem: Option<String>,
+    /// A team snippet being edited: its team.
+    pub team: Option<String>,
 }
 
 /// What most people manage on a keyboard, for the time-saved estimate.
@@ -632,11 +636,24 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut remove = None;
+                let teams = if super::account::is_signed_in(app) { app.account.shared_teams() } else { vec![] };
+                let mut to_team = None;
                 for term in &visible {
                     egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 5)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            kit::body(ui, &term.text);
+                            // TeamGlossaryMenuItems: one of yours, into a team's glossary.
+                            let label = ui.add(egui::Label::new(RichText::new(&term.text).font(fonts::body()).color(p().text)).sense(Sense::click()));
+                            if !teams.is_empty() {
+                                label.context_menu(|ui| {
+                                    for team in &teams {
+                                        if ui.button(format!("Add to {}'s glossary", team.name)).clicked() {
+                                            to_team = Some((term.text.clone(), team.clone()));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if kit::icon_button(ui, icon::REMOVE, &format!("Remove {}", term.text)).clicked() {
                                     remove = Some(term.text.clone());
@@ -658,13 +675,16 @@ pub fn vocabulary(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(term) = remove {
                     app.data.remove_term(&term);
                 }
+                if let Some((term, team)) = to_team {
+                    super::account::add_term(app, term, team);
+                }
             });
         });
 
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} terms", terms.len())).font(fonts::support()).color(pal.text_soft));
-            if let Some((notice, error)) = &app.pages.vocab_notice {
-                ui.label(RichText::new(notice).font(fonts::support()).color(if *error { pal.warning } else { pal.text_soft }));
+            if let Some((notice, error)) = app.pages.vocab_notice.clone().or_else(|| super::account::message(app)) {
+                ui.label(RichText::new(notice).font(fonts::support()).color(if error { pal.warning } else { pal.text_soft }));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if kit::button_kind(ui, "Export…", Kind::Secondary, Size::Regular, !terms.is_empty()).clicked() {
@@ -751,7 +771,7 @@ pub fn snippets(app: &mut App, ui: &mut egui::Ui) {
                 kit::note(ui, "Save a phrase like “my calendar link” with the text it stands for.\nSay the phrase in a dictation and the text is typed.");
                 ui.add_space(6.0);
                 if kit::primary(ui, "New Snippet").clicked() {
-                    app.pages.snippet_draft = Some(SnippetDraft { id: None, trigger: String::new(), text: String::new(), problem: None });
+                    app.pages.snippet_draft = Some(SnippetDraft { id: None, trigger: String::new(), text: String::new(), problem: None, team: None });
                 }
             });
             return;
@@ -760,7 +780,7 @@ pub fn snippets(app: &mut App, ui: &mut egui::Ui) {
             ui.label(RichText::new(format!("{} {}", all.len(), if all.len() == 1 { "snippet" } else { "snippets" })).font(fonts::support()).color(pal.text_soft));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if kit::button(ui, "New Snippet").clicked() {
-                    app.pages.snippet_draft = Some(SnippetDraft { id: None, trigger: String::new(), text: String::new(), problem: None });
+                    app.pages.snippet_draft = Some(SnippetDraft { id: None, trigger: String::new(), text: String::new(), problem: None, team: None });
                 }
             });
         });
@@ -786,8 +806,24 @@ pub fn snippets(app: &mut App, ui: &mut egui::Ui) {
                                 if kit::button_kind(ui, "Delete", Kind::Destructive, Size::Small, true).clicked() {
                                     app.data.remove_snippet(&snippet.id);
                                 }
+                                // Post it to a team; your own copy stays.
+                                let teams = app.account.shared_teams();
+                                if super::account::is_signed_in(app) && !teams.is_empty() {
+                                    let response = kit::button_kind(ui, "Share with", Kind::Secondary, Size::Small, true);
+                                    let mut chosen = None;
+                                    egui::Popup::menu(&response).show(|ui| {
+                                        for team in &teams {
+                                            if ui.button(&team.name).clicked() {
+                                                chosen = Some(team.clone());
+                                            }
+                                        }
+                                    });
+                                    if let Some(team) = chosen {
+                                        super::account::share_snippet(app, snippet.trigger.clone(), snippet.text.clone(), team);
+                                    }
+                                }
                                 if kit::button_kind(ui, "Edit…", Kind::Secondary, Size::Small, true).clicked() {
-                                    app.pages.snippet_draft = Some(SnippetDraft { id: Some(snippet.id.clone()), trigger: snippet.trigger.clone(), text: snippet.text.clone(), problem: None });
+                                    app.pages.snippet_draft = Some(SnippetDraft { id: Some(snippet.id.clone()), trigger: snippet.trigger.clone(), text: snippet.text.clone(), problem: None, team: None });
                                 }
                             });
                         });
@@ -797,12 +833,52 @@ pub fn snippets(app: &mut App, ui: &mut egui::Ui) {
             if !teams.is_empty() {
                 kit::section(ui, Some("From your teams"), |rows| {
                     for snippet in &teams {
+                        let team_name = snippet.team_name.clone().unwrap_or_else(|| "team".into());
+                        let confirming = app.pages.removing_team_snippet.as_deref() == Some(snippet.id.as_str());
                         rows.row(|ui| {
-                            kit::medium(ui, &snippet.trigger);
-                            kit::note(ui, &format!("{} · {}", snippet.team_name.clone().unwrap_or_default(), snippet.text.chars().take(100).collect::<String>()));
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_max_width(ui.available_width() - 220.0);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    kit::medium(ui, &snippet.trigger);
+                                    kit::note(ui, &format!("{} · {}", snippet.team_name.clone().unwrap_or_default(), snippet.text.chars().take(100).collect::<String>()));
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if !snippet.can_edit {
+                                        kit::note(ui, "Only its author or a team admin can change this");
+                                    } else if !confirming {
+                                        if kit::button_kind(ui, &format!("Remove from {team_name}"), Kind::Destructive, Size::Small, true).clicked() {
+                                            app.pages.removing_team_snippet = Some(snippet.id.clone());
+                                        }
+                                        if kit::button_kind(ui, "Edit…", Kind::Secondary, Size::Small, true).clicked() {
+                                            app.pages.snippet_draft = Some(SnippetDraft { id: Some(snippet.id.clone()), trigger: snippet.trigger.clone(), text: snippet.text.clone(), problem: None, team: snippet.team_id.clone() });
+                                        }
+                                    }
+                                });
+                            });
                         });
+                        if confirming {
+                            rows.row(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    kit::medium(ui, &format!("Remove “{}” from {team_name}?", snippet.trigger));
+                                    kit::note(ui, &format!("This removes it for everyone on {team_name}, and it can't be undone."));
+                                    if kit::button_kind(ui, "Remove", Kind::Destructive, Size::Small, true).clicked() {
+                                        app.pages.removing_team_snippet = None;
+                                        if let Some(team_id) = snippet.team_id.clone() {
+                                            super::account::remove_team_snippet(app, snippet.id.clone(), team_id, snippet.trigger.clone(), snippet.team_name.clone());
+                                        }
+                                    }
+                                    if kit::button_kind(ui, "Cancel", Kind::Secondary, Size::Small, true).clicked() {
+                                        app.pages.removing_team_snippet = None;
+                                    }
+                                });
+                            });
+                        }
                     }
                 });
+            }
+            if let Some((message, error)) = super::account::message(app) {
+                kit::colored_note(ui, &message, if error { pal.warning } else { pal.text_soft });
             }
         });
     });
@@ -827,7 +903,8 @@ fn snippet_editor(app: &mut App, ui: &mut egui::Ui, draft: &mut SnippetDraft) ->
                         ui.add(egui::TextEdit::multiline(&mut draft.text).frame(egui::Frame::NONE).desired_rows(5).desired_width(f32::INFINITY));
                     });
             });
-            let live_problem = if draft.trigger.trim().is_empty() { None } else { app.data.snippet_problem(&draft.trigger, draft.id.as_deref()) };
+            // A team snippet's trigger is checked by the server.
+            let live_problem = if draft.trigger.trim().is_empty() || draft.team.is_some() { None } else { app.data.snippet_problem(&draft.trigger, draft.id.as_deref()) };
             if let Some(problem) = draft.problem.clone().or(live_problem) {
                 rows.row(|ui| kit::colored_note(ui, &problem, p().warning));
             }
@@ -835,6 +912,12 @@ fn snippet_editor(app: &mut App, ui: &mut egui::Ui, draft: &mut SnippetDraft) ->
                 ui.horizontal(|ui| {
                     let ready = !draft.trigger.trim().is_empty() && !draft.text.trim().is_empty();
                     if kit::button_kind(ui, "Save", Kind::Primary, Size::Regular, ready).clicked() {
+                        if let (Some(team), Some(id)) = (draft.team.clone(), draft.id.clone()) {
+                            // Goes to the server; what it says shows under the list.
+                            super::account::update_team_snippet(app, id, team, draft.trigger.trim().to_string(), draft.text.clone());
+                            keep = false;
+                            return;
+                        }
                         match app.data.save_snippet(draft.id.as_deref(), draft.trigger.trim(), &draft.text) {
                             None => keep = false,
                             Some(problem) => draft.problem = Some(problem),

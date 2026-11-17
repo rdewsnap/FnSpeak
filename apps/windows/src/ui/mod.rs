@@ -5,6 +5,7 @@
 //! and steady. Changes are saved to settings.json at once and the tray is
 //! told to read them again.
 
+pub(crate) mod account;
 pub(crate) mod data;
 pub mod dock;
 mod kit;
@@ -205,6 +206,7 @@ pub struct App {
     pub tabs: settings::State,
     pub hardware: Option<data::Hardware>,
     pub running_apps: Vec<(String, String)>,
+    pub account: account::Model,
     applied_dark: Option<bool>,
 }
 
@@ -233,6 +235,7 @@ impl App {
             tabs: settings::State::default(),
             hardware: None,
             running_apps: Vec::new(),
+            account: account::Model::default(),
             applied_dark: None,
         };
         app.settings_page = Tab::from_key(&app.settings.settings_tab).filter(|t| t.is_settings()).unwrap_or(Tab::General);
@@ -678,6 +681,7 @@ impl eframe::App for App {
         self.apply_theme(&ctx);
         self.refresh_status();
         self.poll_recorder();
+        account::tick(self, &ctx);
         if let Some(page) = ipc::take_requested_page() {
             self.open_page(&page);
         }

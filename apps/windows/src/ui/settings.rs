@@ -46,7 +46,7 @@ pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
         Tab::Integrations => connectors(app, ui),
         Tab::Mcp => mcp(app, ui),
         Tab::Phone => phone(ui),
-        Tab::Account => account(ui),
+        Tab::Account => super::account::tab(app, ui),
         Tab::Privacy => privacy(app, ui),
         Tab::Advanced => advanced(app, ui),
         Tab::About => about(ui),
@@ -378,7 +378,13 @@ fn label(mode: &str) -> &'static str {
 
 fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
     kit::section(ui, Some("Cloud"), |rows| {
-        let providers = opts(&[("anthropic", "Anthropic (Claude)"), ("groq", "Groq"), ("custom", "Other OpenAI-compatible")]);
+        // FnSpeak Cloud (or your server) is offered once signed in, as on the Mac.
+        let signed_in = super::account::is_signed_in(app);
+        let fnspeak = crate::account::text::provider_label(&app.settings.server_url);
+        let mut providers = opts(&[("anthropic", "Anthropic (Claude)"), ("groq", "Groq"), ("custom", "Other OpenAI-compatible")]);
+        if signed_in || app.settings.cloud_provider == "fnspeak" {
+            providers.push(("fnspeak".into(), fnspeak));
+        }
         if rows.picker("Provider", &mut app.settings.cloud_provider, &providers, 230.0) {
             app.settings.apply_provider_defaults();
             app.tabs.api_key = Some(secret::read(&app.settings.cloud_provider).unwrap_or_default());
@@ -390,21 +396,44 @@ fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
             });
             rows.note("Any server that speaks the OpenAI chat completions API, such as Ollama or LM Studio. The key is optional.");
         }
+        let on_fnspeak = app.settings.cloud_provider == "fnspeak";
         let mut key = app.tabs.api_key.clone().unwrap_or_default();
-        rows.labeled("API key", |ui| {
-            kit::secret_field(ui, &mut key, "", 300.0);
-        });
-        app.tabs.api_key = Some(key.clone());
-        rows.labeled("Model for corrections", |ui| {
-            kit::field(ui, &mut app.settings.cloud_model, "", 300.0);
-        });
-        rows.labeled("Model for everything else", |ui| {
-            kit::field(ui, &mut app.settings.cloud_light_model, "", 300.0);
-        });
+        if on_fnspeak {
+            // FnSpeakCleanupNote.swift: the account's token is the key.
+            if signed_in {
+                rows.value("Account", &if app.settings.account_email.is_empty() { "Signed in".to_string() } else { app.settings.account_email.clone() });
+                let place = if crate::account::text::uses_cloud(&app.settings.server_url) { "FnSpeak Cloud".to_string() } else { app.settings.server_url.clone() };
+                rows.note(&format!("Cleanup and meeting summaries run on {place}, which picks the model. Only text is sent. If the server can't be reached, dictations fall back to the filter on this PC."));
+            } else {
+                rows.row(|ui| {
+                    ui.horizontal(|ui| {
+                        kit::colored_note(ui, "Sign in to use your FnSpeak account for cleanup.", p().warning);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if kit::button(ui, "Open Account").clicked() {
+                                app.go(Tab::Account);
+                            }
+                        });
+                    });
+                });
+            }
+        } else {
+            rows.labeled("API key", |ui| {
+                kit::secret_field(ui, &mut key, "", 300.0);
+            });
+            app.tabs.api_key = Some(key.clone());
+            rows.labeled("Model for corrections", |ui| {
+                kit::field(ui, &mut app.settings.cloud_model, "", 300.0);
+            });
+            rows.labeled("Model for everything else", |ui| {
+                kit::field(ui, &mut app.settings.cloud_light_model, "", 300.0);
+            });
+        }
         rows.row(|ui| {
             ui.horizontal(|ui| {
                 if kit::button(ui, "Save").clicked() {
-                    match secret::write(&app.settings.cloud_provider, key.trim()) {
+                    // The FnSpeak provider's key is the session token, kept by signing in.
+                    let saved = if on_fnspeak { Ok(()) } else { secret::write(&app.settings.cloud_provider, key.trim()) };
+                    match saved {
                         Ok(()) => {
                             // The key isn't in settings.json, so ask for the
                             // cleaner to be rebuilt; the speech model stays loaded.
@@ -439,7 +468,8 @@ pub(crate) fn test_connection(settings: &config::Settings, key: String) -> std::
     use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, OpenAiCompatCleaner};
     let (tx, rx) = std::sync::mpsc::channel();
     let provider = settings.cloud_provider.clone();
-    let base = settings.custom_base_url.clone();
+    let base = if provider == "fnspeak" { crate::account::text::api_base(&settings.server_url) } else { settings.custom_base_url.clone() };
+    let key = if provider == "fnspeak" { crate::account::session::token().unwrap_or_default() } else { key };
     let model = if settings.cloud_light_model.trim().is_empty() { settings.cloud_model.clone() } else { settings.cloud_light_model.clone() };
     std::thread::spawn(move || {
         let result: Result<(), String> = (|| {
@@ -894,16 +924,6 @@ fn phone(ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
         kit::section(ui, Some("iPhone link"), |rows| rows.unavailable("Let my iPhone dictate through this PC"));
         kit::section(ui, Some("Pair your iPhone"), |rows| rows.note("The iPhone link isn't on Windows yet."));
-    });
-}
-
-fn account(ui: &mut egui::Ui) {
-    kit::form(ui, |ui| {
-        kit::section(ui, Some("Sign in"), |rows| {
-            rows.unavailable("Continue with Google");
-            rows.unavailable("Email me a sign-in link");
-            rows.note("Accounts, sync and team glossaries aren't on Windows yet. Everything else works without one.");
-        });
     });
 }
 

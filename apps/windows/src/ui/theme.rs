@@ -303,6 +303,7 @@ pub mod icon {
     pub const TEXT: &str = "\u{E8D3}";
     pub const CHART: &str = "\u{E9D2}";
     pub const CHEVRON: &str = "\u{E70D}";
+    pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const SUN: &str = "\u{E706}";
     pub const SHOW: &str = "\u{E7B3}";
     pub const HIDE: &str = "\u{ED1A}";

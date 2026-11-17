@@ -699,6 +699,10 @@ pub(super) fn summary_needs_model(app: &App) -> bool {
 
 fn action_bar(app: &mut App, ui: &mut egui::Ui, state: &MeetingState, actions: &mut Vec<Action>) {
     let pal = p();
+    // Who can see it on the server, when signed in, syncing and on a team.
+    if let Some(id) = app.meetings_page.detail.as_ref().map(|d| d.meeting.id) {
+        super::account::share_menu(app, ui, "meeting", id);
+    }
     let Some(detail) = &app.meetings_page.detail else { return };
     let meeting = &detail.meeting;
     ui.spacing_mut().item_spacing.x = 8.0;

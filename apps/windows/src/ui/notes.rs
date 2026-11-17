@@ -573,6 +573,8 @@ fn editor(app: &mut App, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     // This note's actions, along the top.
     egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
         ui.horizontal(|ui| {
+            // Who can see it on the server, when signed in, syncing and on a team.
+            super::account::share_menu(app, ui, "note", note.id);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if kit::icon_button(ui, icon::DELETE, "Delete note").clicked() {
