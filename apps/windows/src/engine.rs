@@ -6,7 +6,7 @@
 
 use crate::config::Settings;
 use crate::paths;
-use fnspeak_ffi::{CloudConfig, CloudProvider, Context, Dictation, EngineConfig, FnSpeakEngine, LocalModel, Mode, SpeechEngine, WritingStyle};
+use fnspeak_ffi::{CloudConfig, CloudProvider, Context, Dictation, EngineConfig, FnSpeakEngine, LocalModel, Mode, NoteInput, SpeechEngine, WritingStyle};
 use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -171,6 +171,9 @@ pub enum Job {
     Cancel,
     LearnFromEdit { inserted: String, edited: String },
     Forget(Vec<(String, String)>),
+    /// Have the cleanup model title note `id`, unless it's no longer
+    /// titled `current` (someone renamed it meanwhile). Waits for a load.
+    Retitle { id: i64, current: String, export_folder: String },
     Shutdown,
     Loaded(Result<(Arc<FnSpeakEngine>, Option<String>), String>),
 }
@@ -211,6 +214,8 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
     // Likewise a cleanup change made while loading: the load is running
     // with the old settings, so the change has to be applied after it.
     let mut queued_reconfigure: Option<Box<Settings>> = None;
+    // Notes saved while the engine loads get their titles once it's up.
+    let mut queued_retitles: Vec<(i64, String, String)> = Vec::new();
     let start_load = |settings: Box<Settings>| {
         report(Event::Status(Status::Loading));
         let me = me.clone();
@@ -249,6 +254,9 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 loading = false;
                 match result {
                     Ok((e, warning)) => {
+                        for (id, current, folder) in queued_retitles.drain(..) {
+                            retitle(e.clone(), id, current, folder);
+                        }
                         engine = Some(e);
                         if queued_load.is_none() && queued_reconfigure.is_none() {
                             report(Event::Status(Status::Ready { cleanup_warning: warning }));
@@ -348,6 +356,11 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                     }
                 }
             }
+            Job::Retitle { id, current, export_folder } => match &engine {
+                Some(e) => retitle(e.clone(), id, current, export_folder),
+                None if loading => queued_retitles.push((id, current, export_folder)),
+                None => log::info!("Kept note {id}'s first-line title: the engine isn't loaded"),
+            },
             Job::Shutdown => {
                 if let Some(e) = engine.take() {
                     e.shutdown();
@@ -356,6 +369,34 @@ fn run(rx: Receiver<Job>, me: Sender<Job>, report: impl Fn(Event)) {
                 return;
             }
         }
+    }
+}
+
+/// Title a note with the cleanup model, as NotesBar.swift does by saving it
+/// again with an empty title. On a thread of its own: the model can take a
+/// few seconds, and a dictation shouldn't wait behind it.
+fn retitle(engine: Arc<FnSpeakEngine>, id: i64, current: String, export_folder: String) {
+    let spawned = std::thread::Builder::new().name("retitle".into()).spawn(move || {
+        let Some(store) = crate::notes::store::Store::open() else { return };
+        let Some(note) = store.note(id) else { return };
+        if note.title != current {
+            log::info!("Note {id} was renamed meanwhile; keeping its title");
+            return;
+        }
+        let input = NoteInput { title: String::new(), body_md: note.body_md, source: note.source.into(), meeting_id: note.meeting_id, tags: note.tags, pinned: note.pinned };
+        let started = std::time::Instant::now();
+        match engine.update_note(id, input) {
+            Ok(_) => {
+                log::info!("Wrote a title for note {id} in {} ms", started.elapsed().as_millis());
+                if let Some(note) = store.note(id) {
+                    crate::notes::store::export_note(&note, &export_folder);
+                }
+            }
+            Err(e) => log::info!("Kept note {id}'s first-line title: {e}"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::error!("Couldn't start titling a note: {e}");
     }
 }
 

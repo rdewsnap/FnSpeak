@@ -1,12 +1,19 @@
 //! How the tray app and the main window talk. They're two processes: the
 //! window writes settings.json and posts a registered message to the tray's
 //! hidden window; the tray writes status.json for the window to show.
+//! Anything that needs more than a number, from the window or from a second
+//! launch of FnSpeak.exe, goes as a `Request` in a WM_COPYDATA.
 
 use crate::paths;
+use crate::request::{self, Request};
 use serde::{Deserialize, Serialize};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, FindWindowW, PostMessageW, RegisterWindowMessageW, ASFW_ANY};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, ASFW_ANY, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    WM_COPYDATA,
+};
 
 pub const TRAY_CLASS: windows::core::PCWSTR = w!("FnSpeakTray");
 
@@ -39,6 +46,36 @@ pub fn tray_window() -> Option<HWND> {
 pub fn tell_tray(name: &str, wparam: usize) -> bool {
     let Some(tray) = tray_window() else { return false };
     unsafe { PostMessageW(Some(tray), message(name), WPARAM(wparam), LPARAM(0)) }.is_ok()
+}
+
+/// Hand `request` to the tray. False if it isn't running or didn't take it.
+/// WM_COPYDATA has to be sent rather than posted; the tray only queues the
+/// request before answering, and a hung tray times out instead of hanging us.
+pub fn send_request(request: &Request) -> bool {
+    let Some(tray) = tray_window() else { return false };
+    let bytes = request.encode();
+    let data = COPYDATASTRUCT { dwData: request::MAGIC, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
+    let mut pid = 0u32;
+    let mut answer = 0usize;
+    unsafe {
+        GetWindowThreadProcessId(tray, Some(&mut pid));
+        // Some requests bring a window of the tray's forward; let it.
+        let _ = AllowSetForegroundWindow(pid);
+        let sent = SendMessageTimeoutW(tray, WM_COPYDATA, WPARAM(0), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, Some(&mut answer));
+        sent.0 != 0 && answer != 0
+    }
+}
+
+/// The request in a WM_COPYDATA the tray received, if it's one of ours.
+///
+/// # Safety
+/// `lparam` must be the lParam of a WM_COPYDATA being handled right now.
+pub unsafe fn received_request(lparam: LPARAM) -> Option<Request> {
+    let data = (lparam.0 as *const COPYDATASTRUCT).as_ref()?;
+    if data.dwData != request::MAGIC || data.lpData.is_null() || data.cbData as usize > request::MAX_BYTES {
+        return None;
+    }
+    Request::decode(std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize))
 }
 
 /// What the tray reports for the window to show.

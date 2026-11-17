@@ -9,8 +9,12 @@ use crate::context::{self, Target};
 use crate::engine::{self, Event, Job, Status, Worker};
 use crate::hotkey::{self, Action, Config};
 use crate::insert::{self, Method, Outcome};
+use crate::links::{self, Link};
+use crate::notes::store::Store;
 use crate::overlay::{self, CopyBar, Look, Pill, State};
-use crate::{audio, ipc, keyboard, paths, sounds, win};
+use crate::request::Request;
+use crate::{audio, ipc, keyboard, paths, scheme, sounds, win};
+use fnspeak_core::notes::NoteSource;
 use fnspeak_ffi::{Context, Dictation};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -31,6 +35,7 @@ const WM_TRAY: u32 = WM_APP + 40;
 const WM_ENGINE: u32 = WM_APP + 41;
 const WM_INSERTED: u32 = WM_APP + 42;
 const WM_MIC_ERROR: u32 = WM_APP + 43;
+const WM_REQUEST: u32 = WM_APP + 44;
 
 // Power and tray-icon notifications, from WinUser.h and shellapi.h.
 const PBT_APMSUSPEND: u32 = 0x4;
@@ -98,6 +103,10 @@ struct App {
     last_dictation: Option<String>,
     recent: VecDeque<String>,
     learned: Vec<(String, String)>,
+    /// notes.db, for the notes FnSpeak saves from here.
+    notes: Option<Store>,
+    /// Links that arrived while the engine was loading.
+    waiting_links: Vec<String>,
     icon_added: bool,
     taskbar_created: u32,
     msg_settings: u32,
@@ -127,6 +136,8 @@ fn inbox() -> &'static Mutex<VecDeque<Inbox>> {
 enum Inbox {
     Engine(Event),
     Inserted { outcome: Outcome, text: String, raw: String, recent: String, pid: u32, watch: bool, copy_bar: bool },
+    /// From the window or a second launch, by WM_COPYDATA.
+    Request(Request),
 }
 
 fn post_inbox(window: isize, item: Inbox, msg: u32) {
@@ -144,13 +155,33 @@ fn look(s: &Settings) -> Look {
     Look { position: s.overlay_position.clone(), size: s.overlay_size.clone(), show_when_idle: s.show_pill_when_idle }
 }
 
-pub fn run() -> i32 {
+/// Hand a link to the tray that's already running. It may still be starting
+/// (two links clicked at once), so give its window a moment to appear.
+fn forward_link(url: String) -> i32 {
+    let request = Request::Link { url };
+    for _ in 0..50 {
+        if ipc::send_request(&request) {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    log::error!("Couldn't hand a link to FnSpeak: it didn't answer");
+    1
+}
+
+/// Run the tray app. `link` is a fnspeak:// link it was started with.
+pub fn run(link: Option<String>) -> i32 {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    // One tray app at a time. A second launch opens the window instead.
+    // One tray app at a time. A second launch opens the window instead, or
+    // hands over the link it was given.
     let mutex = unsafe { CreateMutexW(None, true, w!("Local\\FnSpeak.Tray")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if let Some(url) = link {
+            log::info!("FnSpeak is already running; handing it a link");
+            return forward_link(url);
+        }
         log::info!("FnSpeak is already running; opening its window");
         ipc::tell_tray(ipc::SHOW, 0);
         return 0;
@@ -200,6 +231,8 @@ pub fn run() -> i32 {
         last_dictation: None,
         recent: VecDeque::new(),
         learned: Vec::new(),
+        notes: Store::open(),
+        waiting_links: Vec::new(),
         icon_added: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         msg_settings: ipc::message(ipc::SETTINGS_CHANGED),
@@ -219,8 +252,12 @@ pub fn run() -> i32 {
     app.worker.send(Job::Load(Box::new(app.settings.clone())));
     let first_run = !app.settings.onboarded;
     APP.with(|a| *a.borrow_mut() = Some(app));
+    scheme::register();
     if first_run {
         ipc::open_window("onboarding");
+    }
+    if let Some(url) = link {
+        with_app(|a| a.on_link(url));
     }
 
     let mut msg = MSG::default();
@@ -845,11 +882,8 @@ impl App {
                 self.pill.show(State::Hidden);
             }
             overlay::CLICK_DICTATE => {
-                // A hands-free dictation into whatever app is in front,
-                // finished with the hotkey or by going quiet.
-                if self.phase == Phase::Idle && self.start_recording() {
-                    keyboard::recording_started_elsewhere();
-                    self.pill.show(State::Listening { hands_free: true, key: self.key_name() });
+                if self.phase == Phase::Idle {
+                    self.start_hands_free();
                 }
             }
             overlay::CLICK_NOTE | overlay::CLICK_MEETING | overlay::CLICK_ADD_NOTE => {
@@ -866,6 +900,103 @@ impl App {
         }
     }
 
+    /// A hands-free dictation into whatever app is in front, finished with
+    /// the hotkey or by going quiet.
+    fn start_hands_free(&mut self) -> bool {
+        if !self.start_recording() {
+            return false;
+        }
+        keyboard::recording_started_elsewhere();
+        self.pill.show(State::Listening { hands_free: true, key: self.key_name() });
+        true
+    }
+
+    /// Start a dictation, or finish the one being recorded: the Mac's
+    /// toggleNoteDictation, for links.
+    fn toggle_dictation(&mut self) {
+        if self.phase == Phase::Listening {
+            keyboard::recording_ended();
+            self.finish_recording();
+        } else {
+            self.start_hands_free();
+        }
+    }
+
+    // ---- Requests, links and notes ----
+
+    fn on_request(&mut self, request: Request) {
+        match request {
+            Request::Link { url } => self.on_link(url),
+        }
+    }
+
+    /// A fnspeak:// link. As on the Mac, links wait while the engine loads,
+    /// since a link can be what started FnSpeak.
+    fn on_link(&mut self, url: String) {
+        if self.status == Status::Loading {
+            self.waiting_links.push(url);
+            return;
+        }
+        // Only the command is logged: a link's text can be anything.
+        let host = url.get(8..).unwrap_or_default().trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or_default().to_lowercase();
+        let Some(link) = links::parse(&url) else {
+            log::info!("Unknown link: fnspeak://{host}");
+            return;
+        };
+        if link.is_command() && !self.settings.url_commands_enabled {
+            log::info!("Ignored fnspeak://{host} link: links are off in Settings");
+            return;
+        }
+        log::info!("Link: fnspeak://{host}");
+        match link {
+            Link::Note(text) => {
+                self.save_note(&text, NoteSource::Quick);
+            }
+            Link::Dictate => self.toggle_dictation(),
+            Link::Open(page) => ipc::open_window(&page),
+            Link::StartMeeting(_) | Link::StopMeeting | Link::OpenMeeting(_) => self.pill.show(State::Message("Meetings aren't on Windows yet".into())),
+            Link::SignIn { token } => self.on_sign_in(token),
+            Link::Pair(fields) => self.on_pair(fields),
+        }
+    }
+
+    /// The browser handing back a sign-in (an emailed link brings a token).
+    /// Accounts aren't on Windows yet; this is where they'll pick it up.
+    fn on_sign_in(&mut self, token: Option<String>) {
+        let kind = if token.is_some() { "an emailed link's token" } else { "no token" };
+        log::info!("A sign-in link arrived with {kind}; accounts aren't on Windows yet, so it was ignored");
+    }
+
+    /// A phone's pairing code. The phone link isn't on Windows yet; this is
+    /// where it'll pick the fields up.
+    fn on_pair(&mut self, fields: Vec<(String, String)>) {
+        let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        log::info!("A pairing link arrived ({}); the phone link isn't on Windows yet, so it was ignored", names.join(", "));
+    }
+
+    /// Save text as a note now, titled by its first line, then have the
+    /// cleanup model write a better title when that's on, as the notes bar
+    /// does on the Mac. The note's id, or None if it couldn't be saved.
+    fn save_note(&mut self, text: &str, source: NoteSource) -> Option<i64> {
+        let Some(store) = &self.notes else {
+            log::error!("Couldn't save a note: notes aren't available");
+            return None;
+        };
+        match store.create_text(text, source, &self.settings.notes_export_folder) {
+            Ok(note) => {
+                log::info!("Saved note {}", note.id);
+                if self.settings.notes_auto_title {
+                    self.worker.send(Job::Retitle { id: note.id, current: note.title, export_folder: self.settings.notes_export_folder.clone() });
+                }
+                Some(note.id)
+            }
+            Err(e) => {
+                log::error!("Couldn't save a note: {e}");
+                None
+            }
+        }
+    }
+
     fn on_engine(&mut self, event: Event) {
         match event {
             Event::Status(status) => {
@@ -875,6 +1006,11 @@ impl App {
                 self.status = status;
                 self.update_icon();
                 self.write_status();
+                if self.status != Status::Loading {
+                    for url in std::mem::take(&mut self.waiting_links) {
+                        self.on_link(url);
+                    }
+                }
             }
             Event::Dictated { id, result } => self.on_dictated(id, result),
             Event::Learned(learned) => self.on_learned(learned),
@@ -926,7 +1062,7 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             with_app(|a| a.on_overlay_click(wparam.0));
             LRESULT(0)
         }
-        WM_ENGINE | WM_INSERTED => {
+        WM_ENGINE | WM_INSERTED | WM_REQUEST => {
             let items: Vec<Inbox> = inbox().lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
             for item in items {
                 match item {
@@ -936,10 +1072,22 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     Inbox::Inserted { outcome, text, raw, recent, pid, watch, copy_bar } => {
                         with_app(|a| a.on_inserted(outcome, text, raw, recent, pid, watch, copy_bar));
                     }
+                    Inbox::Request(request) => {
+                        with_app(|a| a.on_request(request));
+                    }
                 }
             }
             LRESULT(0)
         }
+        // A request from the window or a second launch. The sender waits
+        // for the answer, so it's queued and dealt with after.
+        WM_COPYDATA => match ipc::received_request(lparam) {
+            Some(request) => {
+                post_inbox(window.0 as isize, Inbox::Request(request), WM_REQUEST);
+                LRESULT(1)
+            }
+            None => LRESULT(0),
+        },
         WM_MIC_ERROR => {
             // The microphone went away mid-recording: keep what was heard.
             with_app(|a| {

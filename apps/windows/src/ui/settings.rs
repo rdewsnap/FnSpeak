@@ -587,7 +587,10 @@ fn meetings(_app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn connectors(_app: &mut App, ui: &mut egui::Ui) {
+/// The links other apps can send, as ConnectorsTab.swift lists them.
+const LINKS: [(&str, &str); 3] = [("fnspeak://note?text=…", "Save a note"), ("fnspeak://dictate", "Start or finish dictating"), ("fnspeak://open?page=notes", "Open a page")];
+
+fn connectors(app: &mut App, ui: &mut egui::Ui) {
     kit::form(ui, |ui| {
         kit::section(ui, Some("Calendars"), |rows| {
             rows.unavailable("Google");
@@ -598,7 +601,18 @@ fn connectors(_app: &mut App, ui: &mut egui::Ui) {
         kit::section(ui, Some("Obsidian and Markdown"), |rows| rows.unavailable("Save each meeting as Markdown when it ends"));
         kit::section(ui, Some("Calendar events"), |rows| rows.unavailable("Add a summary to the calendar event when a meeting ends"));
         kit::section(ui, Some("Webhook"), |rows| rows.unavailable("Webhook URL"));
-        kit::section(ui, Some("Shortcuts and links"), |rows| rows.unavailable("Let other apps control FnSpeak with fnspeak:// links"));
+        kit::section(ui, Some("Shortcuts and links"), |rows| {
+            rows.toggle("Let other apps control FnSpeak with fnspeak:// links", &mut app.settings.url_commands_enabled);
+            rows.row(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for (link, what) in LINKS {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(RichText::new(link).font(egui::FontId::new(12.0, egui::FontFamily::Monospace))).selectable(true));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::note(ui, what));
+                    });
+                }
+            });
+        });
     });
 }
 

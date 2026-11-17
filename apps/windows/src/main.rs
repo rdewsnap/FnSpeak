@@ -7,6 +7,7 @@
 //!   FnSpeak.exe --list-devices       list microphones
 //!   FnSpeak.exe --record-test 5      record from the chosen mic, report level and text
 //!   FnSpeak.exe --inject-test "hi"   paste text with the app's own insert code
+//!   FnSpeak.exe fnspeak://…          a link, handed to the running tray app
 //!
 //! The tray app is a plain Win32 message loop. The window is egui, in a
 //! process of its own, so opening and closing it never disturbs the hotkey.
@@ -22,6 +23,15 @@ mod config;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod hotkey;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod links;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod notes;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod request;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resample;
@@ -53,6 +63,8 @@ mod overlay;
 #[cfg(windows)]
 mod paths;
 #[cfg(windows)]
+mod scheme;
+#[cfg(windows)]
 mod secret;
 #[cfg(windows)]
 mod sounds;
@@ -72,9 +84,14 @@ fn main() {
             ui::run(args.get(1).cloned())
         }
         Some(flag) if cli::handles(flag) => cli::run(&args),
+        // A fnspeak:// link: handed to the running tray, or this becomes it.
+        Some(url) if links::is_link(url) => {
+            logging::init("app");
+            tray::run(Some(url.to_string()))
+        }
         _ => {
             logging::init("app");
-            tray::run()
+            tray::run(None)
         }
     };
     std::process::exit(code);
