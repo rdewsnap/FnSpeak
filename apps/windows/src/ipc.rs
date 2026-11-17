@@ -18,6 +18,8 @@ pub const RELOAD_ENGINE: &str = "FnSpeak.ReloadEngine";
 pub const SUSPEND_HOTKEY: &str = "FnSpeak.SuspendHotkey";
 /// A second copy was started: open the main window.
 pub const SHOW: &str = "FnSpeak.Show";
+/// Quit the tray app (`FnSpeak.exe --quit`).
+pub const QUIT: &str = "FnSpeak.Quit";
 /// Toggle pause from the window.
 pub const TOGGLE_PAUSE: &str = "FnSpeak.TogglePause";
 

@@ -106,6 +106,7 @@ struct App {
     msg_suspend: u32,
     msg_show: u32,
     msg_pause: u32,
+    msg_quit: u32,
 }
 
 thread_local! {
@@ -213,6 +214,7 @@ pub fn run() -> i32 {
         msg_suspend: ipc::message(ipc::SUSPEND_HOTKEY),
         msg_show: ipc::message(ipc::SHOW),
         msg_pause: ipc::message(ipc::TOGGLE_PAUSE),
+        msg_quit: ipc::message(ipc::QUIT),
         worker,
         settings,
     };
@@ -693,6 +695,7 @@ impl App {
                 return;
             }
             let outcome = insert::insert_text(&text, method, send);
+            log::info!("Inserted into {} ({}): {outcome:?}", front.app_name, front.app_id);
             post_inbox(window, Inbox::Inserted { outcome, text, raw, pid: front.pid, watch, copy_bar: false }, WM_INSERTED);
         });
     }
@@ -970,6 +973,11 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(1)
         }
+        // `taskkill` without /F, or anything else asking politely.
+        WM_CLOSE => {
+            with_app(|a| a.quit());
+            LRESULT(0)
+        }
         WM_ENDSESSION if wparam.0 != 0 => {
             with_app(|a| {
                 a.remove_icon();
@@ -997,6 +1005,9 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, wparam: WPARAM, lp
                     true
                 } else if msg == a.msg_show {
                     ipc::open_window("home");
+                    true
+                } else if msg == a.msg_quit {
+                    a.quit();
                     true
                 } else if msg == a.msg_pause {
                     a.toggle_pause();

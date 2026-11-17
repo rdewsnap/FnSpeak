@@ -13,7 +13,7 @@ use fnspeak_ffi::Context;
 use std::time::{Duration, Instant};
 
 pub fn handles(flag: &str) -> bool {
-    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--help" | "-h" | "--version")
+    matches!(flag, "--transcribe" | "--list-devices" | "--record-test" | "--inject-test" | "--fetch-models" | "--quit" | "--help" | "-h" | "--version")
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -36,6 +36,14 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
         "--fetch-models" => fetch_models(&args[1..]),
+        "--quit" => {
+            if crate::ipc::tell_tray(crate::ipc::QUIT, 0) {
+                println!("asked FnSpeak to quit");
+                Ok(())
+            } else {
+                Err("FnSpeak isn't running".to_string())
+            }
+        }
         "--version" => {
             println!("FnSpeak {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -63,6 +71,7 @@ const HELP: &str = "FnSpeak for Windows
   FnSpeak.exe --record-test SECONDS    record from the chosen microphone, print level and transcript
   FnSpeak.exe --inject-test TEXT       paste TEXT into a test window with the app's insert code
               [--foreground --delay S] or into whatever window is in front after S seconds
+  FnSpeak.exe --quit                   quit the running tray app
   FnSpeak.exe --fetch-models [parakeet whisper cleanup speakers]
                                        download models (Parakeet when none are named)";
 
