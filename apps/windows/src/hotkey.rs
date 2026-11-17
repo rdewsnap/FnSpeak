@@ -278,8 +278,11 @@ impl Machine {
         let hotkey = self.config.hotkey;
         let held_mods = self.modifiers_except(e.vk);
 
-        // Esc cancels a recording.
-        if e.down && e.vk == vk::ESCAPE && held_mods == 0 && self.config.escape_cancels && self.active {
+        // Esc cancels a recording. The hotkey's own modifiers don't count:
+        // on the Mac Fn isn't a modifier, so Esc while holding it cancels,
+        // and Right Ctrl held for dictation must work the same.
+        let own = if self.trigger_down { self.hotkey_modifier_bits() } else { 0 };
+        if e.down && e.vk == vk::ESCAPE && held_mods & !own == 0 && self.config.escape_cancels && self.active {
             self.swallow_down(&e, &mut out);
             out.actions.extend(self.cancel());
             return out;
@@ -474,6 +477,18 @@ impl Machine {
     }
 
     /// Modifier bits held, not counting `except`.
+    /// The modifier bits the hotkey itself holds down.
+    fn hotkey_modifier_bits(&self) -> u32 {
+        let hotkey = self.config.hotkey;
+        if hotkey.is_ctrl_win() {
+            mods::CTRL | mods::WIN
+        } else if hotkey.is_modifier_only() {
+            Hotkey::modifier_bit(hotkey.vk).unwrap_or(0)
+        } else {
+            hotkey.modifiers
+        }
+    }
+
     fn modifiers_except(&self, except: u32) -> u32 {
         self.down.iter().filter(|&&k| k != except).filter_map(|&k| Hotkey::modifier_bit(k)).fold(0, |a, b| a | b)
     }
@@ -743,6 +758,28 @@ mod tests {
         assert!(esc.swallow);
         assert_eq!(esc.actions, vec![Action::Cancel]);
         assert!(key(&mut m, vk::ESCAPE, false, 1050).swallow);
+    }
+
+    #[test]
+    fn escape_cancels_while_the_hotkey_is_held() {
+        // Before speech, and after: either way Esc cancels, and neither the
+        // Esc nor the held Right Ctrl reaches the app (Ctrl+Esc opens Start).
+        for heard_speech in [false, true] {
+            let mut m = machine(Hotkey::RIGHT_CTRL, Style::Both, true);
+            let world = World { heard_speech, ..Default::default() };
+            assert_eq!(key_in(&mut m, vk::RCONTROL, true, 0, world).actions, vec![Action::Start]);
+            let esc = key_in(&mut m, vk::ESCAPE, true, 1000, world);
+            assert_eq!(esc.actions, vec![Action::Cancel], "heard speech: {heard_speech}");
+            assert!(esc.swallow && esc.inject.is_empty());
+            assert!(key_in(&mut m, vk::ESCAPE, false, 1050, world).swallow);
+            let up = key_in(&mut m, vk::RCONTROL, false, 1100, world);
+            assert!(up.actions.is_empty() && up.swallow);
+        }
+        // Ctrl+Space held: Ctrl is part of the hotkey.
+        let mut m = machine(Hotkey::CONTROL_SPACE, Style::Both, true);
+        key(&mut m, vk::LCONTROL, true, 0);
+        assert_eq!(key(&mut m, vk::SPACE, true, 10).actions, vec![Action::Start]);
+        assert_eq!(key(&mut m, vk::ESCAPE, true, 500).actions, vec![Action::Cancel]);
     }
 
     #[test]
