@@ -1,6 +1,6 @@
 //! Small Win32 helpers shared by the tray, the overlay and the CLI.
 
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
@@ -11,10 +11,6 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow
 
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-pub fn hstring(text: &str) -> HSTRING {
-    HSTRING::from(text)
 }
 
 pub fn pcwstr(buffer: &[u16]) -> PCWSTR {

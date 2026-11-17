@@ -1,0 +1,973 @@
+//! The settings window's tabs, in the Mac's order with its labels, copy and
+//! defaults (apps/mac/Sources/FnSpeak/Settings). Rows for features Windows
+//! doesn't have yet stay in their place, dimmed, saying so.
+
+use super::kit::{self, Kind, Size, TagKind};
+use super::pages::{add_app_menu, model_download_row};
+use super::theme::{fonts, icon, p};
+use super::{data, App, Tab};
+use crate::config::{self, mods, Hotkey, HOTKEY_PRESETS, NO_SOUND, SOUNDS};
+use crate::download::Item;
+use crate::{audio, autostart, ipc, logging, paths, secret, sounds};
+use eframe::egui::{self, Align, Layout, RichText};
+
+#[derive(Default)]
+pub struct State {
+    pub inputs: Option<Vec<audio::Input>>,
+    pub api_key: Option<String>,
+    pub cloud_notice: Option<(String, bool)>,
+    pub testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    pub login: Option<bool>,
+    pub login_error: Option<String>,
+    pub notice: Option<String>,
+    pub confirm_clear_history: bool,
+    pub confirm_delete_vocabulary: bool,
+    pub mcp_client: String,
+    pub mcp_notice: Option<String>,
+    pub copied: Option<std::time::Instant>,
+}
+
+pub fn tab(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
+    match tab {
+        Tab::General => general(app, ui),
+        Tab::Dictation => dictation(app, ui),
+        Tab::Cleanup => cleanup(app, ui),
+        Tab::Context => context(app, ui),
+        Tab::Notes => notes(app, ui),
+        Tab::Meetings => meetings(app, ui),
+        Tab::Integrations => connectors(app, ui),
+        Tab::Mcp => mcp(app, ui),
+        Tab::Phone => phone(ui),
+        Tab::Account => account(ui),
+        Tab::Privacy => privacy(app, ui),
+        Tab::Advanced => advanced(app, ui),
+        Tab::About => about(ui),
+        _ => {}
+    }
+}
+
+fn opts(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    kit::options(list)
+}
+
+// ---- General ----
+
+fn general(app: &mut App, ui: &mut egui::Ui) {
+    let login = *app.tabs.login.get_or_insert_with(autostart::is_enabled);
+    kit::form(ui, |ui| {
+        if let Some(status) = &app.status {
+            if status.engine == "failed" {
+                let message = status.message.clone();
+                kit::section(ui, Some("Status"), |rows| rows.row(|ui| kit::colored_note(ui, &message, p().critical)));
+            }
+        }
+        kit::section(ui, Some("Startup"), |rows| {
+            let mut on = login;
+            if rows.toggle("Open FnSpeak at login", &mut on) {
+                match autostart::set(on) {
+                    Ok(()) => app.tabs.login_error = None,
+                    Err(e) => app.tabs.login_error = Some(e),
+                }
+                app.tabs.login = Some(autostart::is_enabled());
+            }
+            if let Some(error) = app.tabs.login_error.clone() {
+                rows.row(|ui| kit::colored_note(ui, &error, p().warning));
+            }
+        });
+        kit::section(ui, Some("Appearance"), |rows| {
+            let mut tray = app.settings.show_in_menu_bar;
+            if rows.toggle("Show in the notification area", &mut tray) {
+                app.settings.show_in_menu_bar = tray;
+            }
+            rows.unavailable("Show in the taskbar");
+            rows.note("With the icon hidden, open FnSpeak from the Start menu to get back to it.");
+        });
+        kit::section(ui, Some("Overlay"), |rows| {
+            let positions = opts(&[("bottom", "Bottom center"), ("top", "Top center"), ("left", "Left side"), ("right", "Right side"), ("cursor", "Near the pointer"), ("hidden", "Hidden")]);
+            rows.picker("Position", &mut app.settings.overlay_position, &positions, 170.0);
+            rows.picker("Size", &mut app.settings.overlay_size, &opts(&[("small", "Small"), ("medium", "Medium"), ("large", "Large")]), 170.0);
+            let hidden = app.settings.overlay_position == "hidden";
+            let mut idle = app.settings.show_pill_when_idle;
+            if rows.toggle_enabled("Show pill when idle", &mut idle, !hidden) {
+                app.settings.show_pill_when_idle = idle;
+            }
+            if hidden {
+                rows.note("Errors and notes still appear so a failed dictation is never silent.");
+            } else if app.settings.show_pill_when_idle {
+                rows.note("A small pill stays on screen. Point at it for a menu to dictate, jot a note or record a meeting.");
+            }
+        });
+        kit::section(ui, Some("Feedback"), |rows| {
+            rows.toggle("Play a sound when dictation starts and stops", &mut app.settings.sounds_enabled);
+            if app.settings.sounds_enabled {
+                let mut choices: Vec<(String, String)> = SOUNDS.iter().map(|s| (s.to_string(), s.to_string())).collect();
+                choices.push((NO_SOUND.into(), NO_SOUND.into()));
+                let volume = app.settings.sound_volume;
+                if rows.picker("When it starts", &mut app.settings.start_sound, &choices, 170.0) {
+                    sounds::play(&app.settings.start_sound, volume);
+                }
+                if rows.picker("When it stops", &mut app.settings.stop_sound, &choices, 170.0) {
+                    sounds::play(&app.settings.stop_sound, volume);
+                }
+                rows.labeled("Volume", |ui| {
+                    let mut v = app.settings.sound_volume as f32;
+                    let response = ui.add_sized([180.0, 20.0], egui::Slider::new(&mut v, 0.05..=1.0).show_value(false));
+                    app.settings.sound_volume = v as f64;
+                    if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                        sounds::play(&app.settings.start_sound, v as f64);
+                    }
+                });
+            }
+        });
+        kit::section(ui, Some("Updates"), |rows| {
+            rows.value("Version", env!("CARGO_PKG_VERSION"));
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if kit::button(ui, "Check for Updates").clicked() {
+                        data::open_url(super::RELEASES_URL);
+                    }
+                });
+            });
+            rows.note("FnSpeak only checks when you ask. This opens the releases page on GitHub.");
+        });
+    });
+}
+
+// ---- Dictation ----
+
+/// The hotkey picker, shared by the Dictation tab and onboarding.
+pub fn hotkey_section(app: &mut App, rows: &mut kit::Rows) {
+    let presets: Vec<(String, String)> = HOTKEY_PRESETS.iter().map(|(k, l)| (k.to_string(), l.to_string())).collect();
+    if rows.picker("Dictate with", &mut app.settings.hotkey_preset, &presets, 230.0) {
+        app.stop_recorder();
+    }
+    if app.settings.hotkey_preset == "custom" {
+        let recording = app.recorder.is_some();
+        let label = if recording { "Press a shortcut…".to_string() } else { app.settings.custom_hotkey().display_name() };
+        let mut toggle = false;
+        rows.labeled("Shortcut", |ui| {
+            ui.vertical(|ui| {
+                if kit::button(ui, &label).clicked() {
+                    toggle = true;
+                }
+            });
+        });
+        if let Some(error) = app.recorder.as_ref().and_then(|r| r.error.clone()) {
+            rows.row(|ui| kit::colored_note(ui, &error, p().warning));
+        }
+        if toggle {
+            if recording {
+                app.stop_recorder();
+            } else {
+                app.start_recorder();
+            }
+        }
+    }
+    let key = app.settings.hotkey();
+    let holds_back = key.is_modifier_only() || key.modifiers != 0 || !Hotkey::is_modifier_key(key.vk);
+    if holds_back {
+        let name = key.display_name();
+        let mut keep = app.settings.keep_hotkey;
+        if rows.toggle(&format!("Keep {name} for dictation"), &mut keep) {
+            app.settings.keep_hotkey = keep;
+        }
+        if app.settings.keep_hotkey {
+            let what = match key.vk {
+                config::vk::RMENU | config::vk::LMENU => "a tap of it won't open a menu bar or type an AltGr character",
+                config::vk::LWIN | config::vk::RWIN => "a tap of it won't open Start",
+                config::vk::CAPITAL => "a tap of it won't switch Caps Lock",
+                _ => "pressing it on its own won't reach the app you're in",
+            };
+            rows.note(&format!("While FnSpeak is running, {what}. Used with another key, it still works as usual. Quit FnSpeak and {name} goes back to what it did."));
+        } else if key.is_modifier_only() {
+            rows.note(&format!("Other apps see {name} too. A tap of Alt can move focus to an app's menu bar, which then takes what you dictate."));
+        }
+    }
+    rows.picker("Behavior", &mut app.settings.trigger_style, &opts(&[("hold", "Hold to talk"), ("toggle", "Press to start, press to stop"), ("both", "Both")]), 230.0);
+    let name = key.display_name();
+    let help = match app.settings.trigger_style.as_str() {
+        "hold" => format!("Hold {name} while you talk and let go to finish."),
+        "toggle" => format!("Press {name} to start and press it again to finish."),
+        _ => format!("Hold {name} to talk. Double-tap it for hands-free, then press it again to finish."),
+    };
+    rows.note(&help);
+}
+
+fn dictation(app: &mut App, ui: &mut egui::Ui) {
+    if app.tabs.inputs.is_none() {
+        app.tabs.inputs = Some(audio::inputs());
+    }
+    let level = app.meter_level();
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Hotkey"), |rows| hotkey_section(app, rows));
+        kit::section(ui, Some("While recording"), |rows| {
+            rows.toggle("Press Esc to cancel", &mut app.settings.escape_cancels);
+            rows.toggle("Stop after a pause in speech", &mut app.settings.auto_stop_enabled);
+            if app.settings.auto_stop_enabled {
+                rows.labeled("Silence before stopping", |ui| {
+                    ui.label(RichText::new(format!("{:.1} s", app.settings.auto_stop_seconds)).font(fonts::body()));
+                    let mut v = app.settings.auto_stop_seconds as f32;
+                    ui.add_sized([160.0, 20.0], egui::Slider::new(&mut v, 1.0..=10.0).step_by(0.5).show_value(false));
+                    app.settings.auto_stop_seconds = v as f64;
+                });
+            }
+            rows.note("Ctrl+Alt+Z right after a dictation swaps it for exactly what you said.");
+        });
+        kit::section(ui, Some("Spoken commands"), |rows| {
+            rows.note("End a dictation with “scratch that” to drop the last sentence, or “new line” / “new paragraph” to add a break after the text. Pause before a command; in the middle of a sentence the words are typed as usual.");
+            rows.toggle("Press Enter when a dictation ends with “send it”", &mut app.settings.allow_send_command);
+            rows.note("“Send it” or “send that” after a pause inserts the text, then presses Enter. In chat apps that sends the message right away, so it's off unless you want it.");
+        });
+        kit::section(ui, Some("Microphone"), |rows| {
+            let inputs = app.tabs.inputs.clone().unwrap_or_default();
+            let mut choices = vec![(String::new(), "System default".to_string())];
+            choices.extend(inputs.iter().map(|i| (i.id.clone(), i.name.clone())));
+            let saved = app.settings.microphone_id.clone();
+            if !saved.is_empty() && !inputs.iter().any(|i| i.id == saved) {
+                choices.push((saved, "Disconnected microphone".into()));
+            }
+            rows.picker("Input", &mut app.settings.microphone_id, &choices, 260.0);
+            rows.note("System default follows whatever Windows is using, such as a headset when it's connected. Bluetooth headphones drop to call quality while their microphone is on. Pick this PC's microphone to keep them playing normally.");
+            if data::microphone_allowed() {
+                rows.labeled("Level", |ui| kit::level_meter(ui, level));
+            } else {
+                rows.row(|ui| {
+                    ui.horizontal(|ui| {
+                        kit::soft(ui, "Microphone access is off.");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if kit::button(ui, "Open Settings").clicked() {
+                                data::open_url("ms-settings:privacy-microphone");
+                            }
+                        });
+                    });
+                });
+            }
+        });
+    });
+}
+
+// ---- Cleanup ----
+
+fn cleanup(app: &mut App, ui: &mut egui::Ui) {
+    if app.hardware.is_none() {
+        app.hardware = Some(data::hardware());
+    }
+    if app.tabs.api_key.is_none() {
+        app.tabs.api_key = Some(secret::read(&app.settings.cloud_provider).unwrap_or_default());
+    }
+    if let Some(rx) = &app.tabs.testing {
+        if let Ok(result) = rx.try_recv() {
+            app.tabs.cloud_notice = Some(match result {
+                Ok(m) => (m, true),
+                Err(m) => (m, false),
+            });
+            app.tabs.testing = None;
+        }
+    }
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Mode"), |rows| {
+            if rows.picker("Cleanup", &mut app.settings.mode, &opts(&[("local", "Local model"), ("cloud", "Cloud"), ("filterOnly", "Filter only"), ("raw", "Raw")]), 200.0) {
+                app.tabs.cloud_notice = None;
+            }
+            let explanation = match app.settings.mode.as_str() {
+                "local" => "A small language model on this PC fixes fillers, repeats and self-corrections. Nothing leaves your PC. It adds a moment of delay and needs a few GB of memory.",
+                "cloud" => "The transcript text is sent to the provider below for cleanup. Your voice is never sent. Fast on any PC, but needs a network and an API key.",
+                "filterOnly" => "Fixed rules remove ums, stutters and repeated words. Instant and fully offline, but it doesn't rewrite or follow corrections like \"no, I meant\".",
+                _ => "Inserts exactly what the speech engine heard, with no cleanup at all.",
+            };
+            rows.note(explanation);
+            if let Some(hw) = &app.hardware {
+                let gpu = hw.gpu_gb.map(|g| format!(", {g:.0} GB graphics memory")).unwrap_or_default();
+                rows.note(&format!("Recommended for this PC: {} ({:.0} GB memory{gpu}).", label(&hw.recommended), hw.memory_gb));
+            }
+        });
+        if app.settings.mode == "local" {
+            kit::section(ui, Some("Local model"), |rows| {
+                let models = paths::cleanup_model_candidates();
+                let name = |p: &std::path::PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if models.is_empty() {
+                    rows.row(|ui| model_download_row(app, ui, Item::Cleanup, "Runs on this PC."));
+                } else if models.len() > 1 {
+                    let auto = paths::automatic_cleanup_model().map(|p| name(&p)).unwrap_or_else(|| "none found".into());
+                    let mut choices = vec![(String::new(), format!("Automatic ({auto})"))];
+                    choices.extend(models.iter().map(|m| (name(m), name(m))));
+                    rows.picker("Model", &mut app.settings.cleanup_model, &choices, 260.0);
+                } else {
+                    rows.value("Model", &name(&models[0]));
+                }
+                let server = paths::llama_server(&app.settings.llama_server_path);
+                rows.labeled("llama-server", |ui| {
+                    if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+                        if let Some(path) = data::choose_file("llama-server", "llama-server.exe;*.exe") {
+                            app.settings.llama_server_path = path.display().to_string();
+                        }
+                    }
+                    let shown = server.as_ref().map(|p| paths::tilde(p)).unwrap_or_else(|| "Not found".into());
+                    ui.label(RichText::new(shown).font(fonts::body()).color(p().text_soft));
+                });
+                rows.note("Local cleanup runs llama.cpp's llama-server. Put llama-server.exe next to FnSpeak.exe or in the models folder, or choose it here. Any GGUF in the models folder can be the model.");
+            });
+        }
+        if app.settings.mode == "cloud" {
+            cloud_section(app, ui);
+        }
+        kit::section(ui, Some("Writing style"), |rows| {
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    kit::soft(ui, "How it writes in chat, email and code is set in Style.");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit::button(ui, "Open Style").clicked() {
+                            app.go(Tab::Style);
+                        }
+                    });
+                });
+            });
+        });
+        let kept: Vec<String> = app.data.terms().into_iter().filter(|t| t.source == fnspeak_core::vocab::Source::User).map(|t| t.text).collect();
+        kit::section(ui, Some("Words that always pass through"), |rows| {
+            if kept.is_empty() {
+                rows.row(|ui| kit::soft(ui, "Words you add by hand in Vocabulary are spelled exactly as written."));
+            } else {
+                rows.row(|ui| kit::body(ui, &kept.join(", ")));
+            }
+            rows.row(|ui| {
+                if kit::button(ui, "Edit in Vocabulary").clicked() {
+                    app.go(Tab::Vocabulary);
+                }
+            });
+        });
+        if let Some(warning) = app.status.as_ref().and_then(|s| s.cleanup_warning.clone()) {
+            kit::section(ui, None, |rows| rows.row(|ui| kit::colored_note(ui, &warning, p().warning)));
+        }
+    });
+}
+
+fn label(mode: &str) -> &'static str {
+    match mode {
+        "local" => "Local model",
+        "cloud" => "Cloud",
+        "raw" => "Raw",
+        _ => "Filter only",
+    }
+}
+
+fn cloud_section(app: &mut App, ui: &mut egui::Ui) {
+    kit::section(ui, Some("Cloud"), |rows| {
+        let providers = opts(&[("anthropic", "Anthropic (Claude)"), ("groq", "Groq"), ("custom", "Other OpenAI-compatible")]);
+        if rows.picker("Provider", &mut app.settings.cloud_provider, &providers, 230.0) {
+            app.settings.apply_provider_defaults();
+            app.tabs.api_key = Some(secret::read(&app.settings.cloud_provider).unwrap_or_default());
+            app.tabs.cloud_notice = None;
+        }
+        if app.settings.cloud_provider == "custom" {
+            rows.labeled("Endpoint", |ui| {
+                kit::field(ui, &mut app.settings.custom_base_url, "http://localhost:11434/v1", 300.0);
+            });
+            rows.note("Any server that speaks the OpenAI chat completions API, such as Ollama or LM Studio. The key is optional.");
+        }
+        let mut key = app.tabs.api_key.clone().unwrap_or_default();
+        rows.labeled("API key", |ui| {
+            kit::secret_field(ui, &mut key, "", 300.0);
+        });
+        app.tabs.api_key = Some(key.clone());
+        rows.labeled("Model for corrections", |ui| {
+            kit::field(ui, &mut app.settings.cloud_model, "", 300.0);
+        });
+        rows.labeled("Model for everything else", |ui| {
+            kit::field(ui, &mut app.settings.cloud_light_model, "", 300.0);
+        });
+        rows.row(|ui| {
+            ui.horizontal(|ui| {
+                if kit::button(ui, "Save").clicked() {
+                    match secret::write(&app.settings.cloud_provider, key.trim()) {
+                        Ok(()) => {
+                            // The key isn't in settings.json, so say something changed.
+                            ipc::tell_tray(ipc::SETTINGS_CHANGED, 0);
+                            ipc::tell_tray(ipc::RELOAD_ENGINE, 0);
+                            app.tabs.cloud_notice = Some(("Saved.".into(), true));
+                        }
+                        Err(e) => app.tabs.cloud_notice = Some((e.to_string(), false)),
+                    }
+                }
+                let testing = app.tabs.testing.is_some();
+                if kit::button_kind(ui, "Test connection", Kind::Secondary, Size::Regular, !testing).clicked() {
+                    app.tabs.testing = Some(test_connection(&app.settings, key.trim().to_string()));
+                    app.tabs.cloud_notice = None;
+                }
+                if testing {
+                    ui.spinner();
+                }
+                if let Some((message, ok)) = &app.tabs.cloud_notice {
+                    let color = if *ok { p().good } else { p().critical };
+                    kit::glyph(ui, if *ok { icon::CHECK_CIRCLE } else { icon::WARNING }, 12.0, color);
+                    ui.label(RichText::new(message).font(fonts::support()).color(color));
+                }
+            });
+        });
+        rows.note("The key is encrypted for your Windows account. A test sends one tiny request containing the word \"hi\".");
+    });
+}
+
+/// One tiny request through the core's own cleaner, as the Mac's test does.
+fn test_connection(settings: &config::Settings, key: String) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, OpenAiCompatCleaner};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let provider = settings.cloud_provider.clone();
+    let base = settings.custom_base_url.clone();
+    let model = if settings.cloud_light_model.trim().is_empty() { settings.cloud_model.clone() } else { settings.cloud_light_model.clone() };
+    std::thread::spawn(move || {
+        let result: Result<(), String> = (|| {
+            let llm: Box<dyn fnspeak_core::cleanup::Llm> = match provider.as_str() {
+                "anthropic" => AnthropicCleaner::new(key.clone(), Some(model.clone())).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
+                "groq" => OpenAiCompatCleaner::new("https://api.groq.com/openai/v1", Some(key.clone()), &model).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
+                _ => OpenAiCompatCleaner::new(base.clone(), (!key.is_empty()).then(|| key.clone()), &model).map_err(|e| e.to_string())?.llm().ok_or("no model")?,
+            };
+            llm.complete("Reply with one word.", "hi", 5).map(|_| ()).map_err(|e| e.to_string())
+        })();
+        let _ = tx.send(result.map(|_| "Connected".to_string()));
+    });
+    rx
+}
+
+// ---- Context ----
+
+fn context(app: &mut App, ui: &mut egui::Ui) {
+    if app.running_apps.is_empty() {
+        app.running_apps = data::running_apps();
+    }
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Where names come from"), |rows| {
+            let folder = app.settings.projects_folder.clone();
+            rows.labeled("Projects folder", |ui| {
+                if kit::button_kind(ui, "Choose…", Kind::Secondary, Size::Small, true).clicked() {
+                    if let Some(path) = data::choose_folder() {
+                        app.settings.projects_folder = path.display().to_string();
+                        app.tabs.notice = Some(index_projects(app));
+                    }
+                }
+                ui.label(RichText::new(paths::tilde(std::path::Path::new(&folder))).font(fonts::body()).color(p().text_soft));
+            });
+            rows.unavailable("Contacts");
+            rows.unavailable("Calendar");
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if kit::button(ui, "Re-index now").clicked() {
+                        app.tabs.notice = Some(index_projects(app));
+                    }
+                    kit::note(ui, app.tabs.notice.as_deref().unwrap_or("Names are matched on this PC and never uploaded."));
+                });
+            });
+        });
+        kit::section(ui, Some("On-screen context"), |rows| {
+            rows.toggle("Read the focused field", &mut app.settings.read_focused_field);
+            rows.note("Looks at the text just before your cursor so capitalization and names fit what you're writing. Password fields are never read. Uses Windows UI Automation; nothing to allow.");
+        });
+        kit::section(ui, Some("Excluded apps"), |rows| {
+            rows.note("FnSpeak won't listen or read anything while one of these is in front.");
+            let mut remove = None;
+            for exe in app.settings.excluded_apps.clone() {
+                let label = data::app_label(&exe, &app.running_apps);
+                rows.labeled(&label, |ui| {
+                    if kit::icon_button(ui, icon::REMOVE, "Remove").clicked() {
+                        remove = Some(exe.clone());
+                    }
+                });
+            }
+            if let Some(exe) = remove {
+                app.settings.excluded_apps.retain(|e| *e != exe);
+            }
+            let excluded = app.settings.excluded_apps.clone();
+            rows.row(|ui| {
+                if let Some(exe) = add_app_menu(ui, "exclude-add", &app.running_apps, |e| excluded.iter().any(|x| x.eq_ignore_ascii_case(e))) {
+                    app.settings.excluded_apps.push(exe);
+                }
+            });
+            // Password managers, offered as one-click exclusions.
+            let suggestions = [("1Password", "1password.exe"), ("Bitwarden", "bitwarden.exe"), ("KeePassXC", "keepassxc.exe"), ("KeePass", "keepass.exe"), ("Dashlane", "dashlane.exe")];
+            let pending: Vec<_> = suggestions.iter().filter(|(_, exe)| !app.settings.is_excluded(exe)).collect();
+            if !pending.is_empty() {
+                rows.labeled("Suggested", |ui| {
+                    for (name, exe) in pending.iter().rev() {
+                        if kit::button_kind(ui, name, Kind::Secondary, Size::Small, true).clicked() {
+                            app.settings.excluded_apps.push(exe.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        kit::section(ui, Some("How text is inserted"), |rows| {
+            rows.note("Pasting works almost everywhere. If an app ignores it, pick another method for that app.");
+            let methods = opts(&[("ax", "Insert directly"), ("type", "Type it out")]);
+            let mut remove = None;
+            for exe in app.settings.insertion_overrides.keys().cloned().collect::<Vec<_>>() {
+                let label = data::app_label(&exe, &app.running_apps);
+                let mut method = app.settings.insertion_overrides.get(&exe).cloned().unwrap_or_else(|| "ax".into());
+                rows.labeled(&label, |ui| {
+                    if kit::icon_button(ui, icon::REMOVE, "Remove").clicked() {
+                        remove = Some(exe.clone());
+                    }
+                    if kit::picker(ui, ("insert", &exe), &mut method, &methods, 140.0) {
+                        app.settings.insertion_overrides.insert(exe.clone(), method.clone());
+                    }
+                });
+            }
+            if let Some(exe) = remove {
+                app.settings.insertion_overrides.remove(&exe);
+            }
+            rows.row(|ui| {
+                let set = app.settings.insertion_overrides.clone();
+                if let Some(exe) = add_app_menu(ui, "insert-add", &app.running_apps, |e| set.contains_key(e)) {
+                    app.settings.insertion_overrides.insert(exe, "ax".into());
+                }
+            });
+            rows.note("Insert directly writes into classic Windows text boxes without the clipboard, and pastes anywhere else.");
+        });
+    });
+}
+
+fn index_projects(app: &mut App) -> String {
+    let root = std::path::PathBuf::from(&app.settings.projects_folder);
+    match fnspeak_core::vocab::projects::index_projects(&root) {
+        Ok(terms) => {
+            let n = app.data.replace_projects(terms);
+            format!("Found {n} names in your projects.")
+        }
+        Err(_) => "Couldn't read that folder.".into(),
+    }
+}
+
+// ---- Not on Windows yet ----
+
+fn notes(app: &mut App, ui: &mut egui::Ui) {
+    let shortcut = Hotkey { vk: app.settings.notes_hotkey_key_code, modifiers: app.settings.notes_hotkey_modifiers & mods::ALL }.display_name();
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Notes bar"), |rows| {
+            rows.value("Open with", &shortcut);
+            rows.unavailable("Appears");
+            rows.unavailable("Start listening when the notes bar opens");
+            rows.unavailable("Write titles with the cleanup model");
+            rows.note("The notes bar isn't on Windows yet. Notes you take on a Mac sync once sync comes to Windows.");
+        });
+        kit::section(ui, Some("Dictations"), |rows| rows.unavailable("Also keep long dictations as notes"));
+        kit::section(ui, Some("Markdown files"), |rows| rows.unavailable("Export to"));
+    });
+}
+
+fn meetings(_app: &mut App, ui: &mut egui::Ui) {
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Calendar"), |rows| rows.unavailable("Connect Calendar"));
+        kit::section(ui, Some("Starting"), |rows| {
+            rows.unavailable("Suggest recording when a call starts");
+            rows.unavailable("Ask for a title when starting");
+        });
+        kit::section(ui, Some("Audio"), |rows| rows.unavailable("Record the other side of the call (system audio)"));
+        kit::section(ui, Some("Saving"), |rows| {
+            rows.unavailable("Export folder");
+            rows.unavailable("Delete transcripts after");
+        });
+        kit::section(ui, Some("Summaries"), |rows| rows.note("Meeting recording isn't on Windows yet."));
+    });
+}
+
+fn connectors(_app: &mut App, ui: &mut egui::Ui) {
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Calendars"), |rows| {
+            rows.unavailable("Google");
+            rows.unavailable("Outlook");
+            rows.unavailable("iCloud");
+        });
+        kit::section(ui, Some("Apple Notes"), |rows| rows.unavailable("Put them in this folder"));
+        kit::section(ui, Some("Obsidian and Markdown"), |rows| rows.unavailable("Save each meeting as Markdown when it ends"));
+        kit::section(ui, Some("Calendar events"), |rows| rows.unavailable("Add a summary to the calendar event when a meeting ends"));
+        kit::section(ui, Some("Webhook"), |rows| rows.unavailable("Webhook URL"));
+        kit::section(ui, Some("Shortcuts and links"), |rows| rows.unavailable("Let other apps control FnSpeak with fnspeak:// links"));
+    });
+}
+
+fn phone(ui: &mut egui::Ui) {
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("iPhone link"), |rows| rows.unavailable("Let my iPhone dictate through this PC"));
+        kit::section(ui, Some("Pair your iPhone"), |rows| rows.note("The iPhone link isn't on Windows yet."));
+    });
+}
+
+fn account(ui: &mut egui::Ui) {
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Sign in"), |rows| {
+            rows.unavailable("Email me a sign-in link");
+            rows.unavailable("Continue with Google");
+            rows.note("Accounts, sync and team glossaries aren't on Windows yet. Everything else works without one.");
+        });
+    });
+}
+
+// ---- MCP ----
+
+fn mcp_server() -> std::path::PathBuf {
+    paths::exe_dir().join("fnspeak-mcp.exe")
+}
+
+fn claude_desktop_config() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Claude").join("claude_desktop_config.json")
+}
+
+fn mcp_connected() -> bool {
+    std::fs::read_to_string(claude_desktop_config()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v["mcpServers"]["fnspeak"].is_object())
+}
+
+/// Add fnspeak-mcp to Claude Desktop's config, keeping everything else in it.
+fn add_to_claude_desktop(allow_write: bool) -> Result<(), String> {
+    let path = claude_desktop_config();
+    let mut config: serde_json::Value = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let mut args = vec![];
+    if allow_write {
+        args.push("--allow-write");
+    }
+    if !config["mcpServers"].is_object() {
+        config["mcpServers"] = serde_json::json!({});
+    }
+    config["mcpServers"]["fnspeak"] = serde_json::json!({"command": mcp_server().display().to_string(), "args": args});
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn mcp(app: &mut App, ui: &mut egui::Ui) {
+    if app.tabs.mcp_client.is_empty() {
+        app.tabs.mcp_client = "claudeDesktop".into();
+    }
+    let server = mcp_server();
+    let bundled = server.exists();
+    let write_flag = if app.settings.mcp_allow_write { " --allow-write" } else { "" };
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("What it does"), |rows| {
+            rows.note("FnSpeak includes fnspeak-mcp, a small MCP server that lets your AI search your notes, meetings and dictation history. It works with any app that speaks MCP, runs on your PC, opens your data read-only by default and never uses the network.");
+        });
+        kit::section(ui, Some("Access"), |rows| {
+            rows.toggle("Allow AI tools to create notes", &mut app.settings.mcp_allow_write);
+            rows.note("Adds --allow-write to the setup below. Change it in your AI's config if you set it up already.");
+            if !bundled {
+                let message = format!("This build doesn't include fnspeak-mcp at {}. Build FnSpeak with scripts/build-windows.ps1 to get it.", server.display());
+                rows.row(|ui| kit::colored_note(ui, &message, p().warning));
+            }
+        });
+        kit::section(ui, Some("Add to your AI"), |rows| {
+            rows.picker("Your AI", &mut app.tabs.mcp_client, &opts(&[("claudeDesktop", "Claude Desktop"), ("claudeCode", "Claude Code"), ("cursor", "Cursor"), ("other", "Another app")]), 200.0);
+            let client = app.tabs.mcp_client.clone();
+            if client == "claudeDesktop" {
+                let connected = mcp_connected();
+                rows.labeled("Status", |ui| {
+                    if bundled && kit::button_kind(ui, if connected { "Update" } else { "Add to Claude Desktop" }, Kind::Secondary, Size::Small, true).clicked() {
+                        app.tabs.mcp_notice = Some(match add_to_claude_desktop(app.settings.mcp_allow_write) {
+                            Ok(()) => "Added. Quit and reopen Claude Desktop to see it.".into(),
+                            Err(e) => e,
+                        });
+                    }
+                    if connected {
+                        kit::tag(ui, "Connected", TagKind::Good);
+                    } else {
+                        ui.label(RichText::new("Not set up yet").font(fonts::body()).color(p().text_soft));
+                    }
+                });
+            }
+            if let Some(notice) = app.tabs.mcp_notice.clone() {
+                rows.note(&notice);
+            }
+            let path = server.display().to_string();
+            let snippet = match client.as_str() {
+                "claudeCode" => format!("claude mcp add fnspeak -- \"{path}\"{write_flag}"),
+                _ => {
+                    let args = if app.settings.mcp_allow_write { ", \"args\": [\"--allow-write\"]" } else { "" };
+                    format!("{{\"mcpServers\":{{\"fnspeak\":{{\"command\":{}{args}}}}}}}", serde_json::to_string(&path).unwrap_or_default())
+                }
+            };
+            let steps = match client.as_str() {
+                "claudeDesktop" => "Or add this to Claude Desktop's config file (Settings → Developer → Edit Config):",
+                "claudeCode" => "Run this in a terminal:",
+                "cursor" => "Add this to Cursor's mcp.json (Settings → MCP):",
+                _ => "Point your app's MCP settings at this command:",
+            };
+            rows.note(steps);
+            let copied = app.tabs.copied.is_some_and(|t| t.elapsed().as_secs_f32() < 1.5);
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(if client == "claudeCode" { "Command" } else { "Config" }).font(fonts::body()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit::button_kind(ui, if copied { "Copied" } else { "Copy" }, Kind::Secondary, Size::Small, true).clicked() {
+                            ui.ctx().copy_text(snippet.clone());
+                            app.tabs.copied = Some(std::time::Instant::now());
+                        }
+                    });
+                });
+                egui::Frame::new().fill(super::theme::alpha(p().text_soft, 0.1)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(&snippet).font(egui::FontId::new(11.0, egui::FontFamily::Monospace))).wrap().selectable(true));
+                });
+            });
+        });
+    });
+}
+
+// ---- Privacy ----
+
+fn privacy(app: &mut App, ui: &mut egui::Ui) {
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Permissions"), |rows| {
+            let allowed = data::microphone_allowed();
+            rows.labeled("Microphone", |ui| {
+                if !allowed && kit::button_kind(ui, "Open Settings", Kind::Secondary, Size::Small, true).clicked() {
+                    data::open_url("ms-settings:privacy-microphone");
+                }
+                kit::tag(ui, if allowed { "Allowed" } else { "Off" }, if allowed { TagKind::Good } else { TagKind::Critical });
+            });
+            rows.labeled("Keyboard and other apps", |ui| kit::tag(ui, "Nothing to allow", TagKind::Neutral));
+            rows.note("Windows doesn't ask before an app watches its hotkey or pastes. Apps running as administrator are out of reach unless FnSpeak runs as administrator too.");
+        });
+        let cloud = app.settings.mode == "cloud";
+        kit::section(ui, Some("Where your data goes"), |rows| {
+            rows.row(|ui| {
+                if cloud {
+                    ui.horizontal(|ui| {
+                        kit::glyph(ui, icon::UPLOAD, 13.0, p().warning);
+                        kit::colored_note(ui, "Leaving this PC: dictation text, for cleanup. Everything else stays here.", p().warning);
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        kit::glyph(ui, icon::LOCK, 13.0, p().good);
+                        kit::colored_note(ui, "Nothing leaves this PC with your current settings.", p().good);
+                    });
+                }
+            });
+            let provider = config::cloud_provider_label(&app.settings.cloud_provider);
+            let text_detail = match app.settings.mode.as_str() {
+                "cloud" => format!("After transcription, the text goes to {provider} to be tidied: the transcript, any of your vocabulary it mentions, and some on-screen context (app name, window title and the text before your cursor). Apps you've excluded and password fields are never read."),
+                "local" => "Cleanup runs in a model on this PC.".into(),
+                "filterOnly" => "Fixed rules clean up the text on this PC.".into(),
+                _ => "Nothing is cleaned up, and nothing is sent.".into(),
+            };
+            let facts: [(&str, &str, &str, bool, String); 5] = [
+                (icon::MIC, "Your voice", "Never leaves", true, "Audio is turned into text on this PC and thrown away. It isn't saved.".into()),
+                (icon::TEXT, "Dictation text", if cloud { "Sent for cleanup" } else { "Stays here" }, !cloud, text_detail),
+                (icon::NOTE, "Notes and meetings", "Stay here", true, "Kept in a folder on this PC.".into()),
+                (icon::PERSON, "Projects", "Stay here", true, "Names are read on this PC and kept in a local list. One only leaves inside a cloud cleanup request, and only when you say it.".into()),
+                (icon::CHART, "Analytics", "None collected", true, "No tracking, telemetry or crash reports. The app also goes online for a model download, when you click the button for one.".into()),
+            ];
+            for (glyph, title, status, stays, detail) in facts {
+                rows.row(|ui| {
+                    ui.horizontal_top(|ui| {
+                        kit::glyph(ui, glyph, 13.0, p().text_soft);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                kit::medium(ui, title);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| kit::tag(ui, status, if stays { TagKind::Good } else { TagKind::Warning }));
+                            });
+                            kit::note(ui, &detail);
+                        });
+                    });
+                });
+            }
+        });
+        kit::section(ui, Some("History"), |rows| {
+            rows.labeled(&format!("Keep dictation history for {} days", app.settings.history_days), |ui| {
+                if kit::button_kind(ui, "+", Kind::Secondary, Size::Small, app.settings.history_days < 365).clicked() {
+                    app.settings.history_days += 1;
+                }
+                if kit::button_kind(ui, "−", Kind::Secondary, Size::Small, app.settings.history_days > 1).clicked() {
+                    app.settings.history_days -= 1;
+                }
+            });
+            rows.note("History is the text only, stored on this PC, and older entries are deleted automatically.");
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if !app.tabs.confirm_clear_history {
+                        if kit::button(ui, "Clear history…").clicked() {
+                            app.tabs.confirm_clear_history = true;
+                        }
+                    } else {
+                        kit::soft(ui, "Delete all dictation history? This can't be undone.");
+                        if kit::button_kind(ui, "Delete history", Kind::Destructive, Size::Regular, true).clicked() {
+                            app.tabs.notice = Some(match app.data.purge_history(0) {
+                                Some(n) => format!("Deleted {n} dictations."),
+                                None => "Couldn't clear history.".into(),
+                            });
+                            app.tabs.confirm_clear_history = false;
+                        }
+                        if kit::button(ui, "Cancel").clicked() {
+                            app.tabs.confirm_clear_history = false;
+                        }
+                    }
+                });
+            });
+        });
+        kit::section(ui, Some("Vocabulary"), |rows| {
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if !app.tabs.confirm_delete_vocabulary {
+                        if kit::button(ui, "Delete all vocabulary…").clicked() {
+                            app.tabs.confirm_delete_vocabulary = true;
+                        }
+                    } else {
+                        kit::soft(ui, "Delete every term? Names from projects come back at the next re-index.");
+                        if kit::button_kind(ui, "Delete all terms", Kind::Destructive, Size::Regular, true).clicked() {
+                            let all = app.data.terms();
+                            for term in &all {
+                                app.data.remove_term(&term.text);
+                            }
+                            app.tabs.notice = Some(format!("Deleted {} terms.", all.len()));
+                            app.tabs.confirm_delete_vocabulary = false;
+                        }
+                        if kit::button(ui, "Cancel").clicked() {
+                            app.tabs.confirm_delete_vocabulary = false;
+                        }
+                    }
+                });
+            });
+        });
+        kit::section(ui, Some("Your data"), |rows| {
+            rows.value("Folder", &paths::tilde(&paths::data_dir()));
+            rows.row(|ui| {
+                if kit::button(ui, "Open data folder").clicked() {
+                    data::open_folder(&paths::data_dir());
+                }
+            });
+            if let Some(notice) = app.tabs.notice.clone() {
+                rows.note(&notice);
+            }
+        });
+    });
+}
+
+// ---- Advanced ----
+
+fn advanced(app: &mut App, ui: &mut egui::Ui) {
+    if app.hardware.is_none() {
+        app.hardware = Some(data::hardware());
+    }
+    kit::form(ui, |ui| {
+        kit::section(ui, Some("Speech engine"), |rows| {
+            let mut engines = vec![("parakeet".to_string(), "Parakeet (faster)".to_string())];
+            engines.push(("whisper".into(), if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)".into() } else { "Whisper (not in this build)".into() }));
+            rows.picker("Engine", &mut app.settings.speech_engine, &engines, 320.0);
+            match paths::parakeet_model() {
+                Some(model) => rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => rows.row(|ui| model_download_row(app, ui, Item::Parakeet, "Fast, and runs well on the CPU.")),
+            }
+            match paths::whisper_model() {
+                Some(model) => rows.value("Whisper model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                None => rows.row(|ui| model_download_row(app, ui, Item::Whisper, "Uses your vocabulary while listening.")),
+            }
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if kit::button(ui, "Show models folder").clicked() {
+                        data::open_folder(&paths::models_dir());
+                    }
+                    if kit::button(ui, "Reload models").clicked() {
+                        ipc::tell_tray(ipc::RELOAD_ENGINE, 0);
+                    }
+                });
+            });
+            if let Some(status) = &app.status {
+                if status.engine == "failed" {
+                    let message = status.message.clone();
+                    rows.row(|ui| kit::colored_note(ui, &message, p().critical));
+                }
+            }
+        });
+        if app.settings.mode == "local" {
+            kit::section(ui, Some("Fast model"), |rows| {
+                let main = paths::cleanup_model(&app.settings.cleanup_model);
+                let mut choices = vec![(String::new(), "None".to_string())];
+                for model in paths::cleanup_model_candidates() {
+                    if Some(&model) != main.as_ref() {
+                        let name = model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        choices.push((name.clone(), name));
+                    }
+                }
+                rows.picker("Fast model for simple dictations", &mut app.settings.fast_cleanup_model, &choices, 240.0);
+                rows.note("Dictations with no self-corrections go to this smaller model; the rest use the main one. Put extra .gguf files in the models folder. Uses more memory, since both models stay loaded.");
+            });
+        }
+        if let Some(hw) = &app.hardware {
+            let (memory, gpu, gpu_name, recommended) = (hw.memory_gb, hw.gpu_gb, hw.gpu_name.clone(), hw.recommended.clone());
+            kit::section(ui, Some("This PC"), |rows| {
+                rows.value("Memory", &format!("{memory:.0} GB"));
+                rows.value("Graphics", &gpu_name.unwrap_or_else(|| "None found".into()));
+                if let Some(gpu) = gpu {
+                    rows.value("GPU memory", &format!("{gpu:.0} GB"));
+                }
+                rows.value("Recommended cleanup", label(&recommended));
+                rows.row(|ui| {
+                    ui.horizontal(|ui| {
+                        if kit::button(ui, "Detect again").clicked() {
+                            app.hardware = Some(data::hardware());
+                        }
+                        if kit::button_kind(ui, "Use recommended", Kind::Secondary, Size::Regular, app.settings.mode != recommended).clicked() {
+                            app.settings.mode = recommended.clone();
+                        }
+                    });
+                });
+            });
+        }
+        kit::section(ui, Some("Troubleshooting"), |rows| {
+            rows.picker("Log level", &mut app.settings.log_level, &opts(&[("error", "Errors only"), ("info", "Normal"), ("debug", "Detailed")]), 170.0);
+            rows.note("Logs record what FnSpeak did and how long it took, never what you said. A new level applies the next time FnSpeak starts.");
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    if kit::button(ui, "Show logs").clicked() {
+                        data::open_folder(&paths::logs_dir());
+                    }
+                    if kit::button(ui, "Copy log path").clicked() {
+                        ui.ctx().copy_text(logging::path().display().to_string());
+                    }
+                });
+            });
+        });
+    });
+}
+
+// ---- About ----
+
+fn about(ui: &mut egui::Ui) {
+    let credits = [("sherpa-onnx", "Apache 2.0", "https://github.com/k2-fsa/sherpa-onnx"), ("whisper.cpp", "MIT", "https://github.com/ggml-org/whisper.cpp"), ("llama.cpp", "MIT", "https://github.com/ggml-org/llama.cpp"), ("egui", "MIT or Apache 2.0", "https://github.com/emilk/egui")];
+    kit::form(ui, |ui| {
+        kit::section(ui, None, |rows| {
+            rows.row(|ui| {
+                ui.horizontal(|ui| {
+                    kit::glyph(ui, icon::KEYBOARD, 40.0, p().text);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new("FnSpeak").font(egui::FontId::new(20.0, super::theme::fonts::bold())));
+                        kit::soft(ui, &format!("Version {}", env!("CARGO_PKG_VERSION")));
+                        kit::soft(ui, "Dictation that stays on your PC.");
+                    });
+                });
+            });
+            rows.row(|ui| {
+                if kit::text_link(ui, "FnSpeak on GitHub").clicked() {
+                    data::open_url(super::REPO_URL);
+                }
+            });
+            rows.row(|ui| {
+                if kit::text_link(ui, "Release notes and downloads").clicked() {
+                    data::open_url(super::RELEASES_URL);
+                }
+            });
+        });
+        kit::section(ui, Some("License"), |rows| {
+            rows.row(|ui| kit::body(ui, "FnSpeak is free software under the GNU Affero General Public License, version 3 or later. © 2026 Ryan Dewsnap."));
+        });
+        kit::section(ui, Some("Built with"), |rows| {
+            for (name, license, url) in credits {
+                rows.labeled(name, |ui| {
+                    ui.label(RichText::new(license).font(fonts::body()).color(p().text_soft));
+                    if kit::icon_button(ui, icon::OUT, url).clicked() {
+                        data::open_url(url);
+                    }
+                });
+            }
+            rows.note("Thanks to the authors and contributors of these projects.");
+        });
+    });
+}

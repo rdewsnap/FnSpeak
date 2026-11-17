@@ -14,9 +14,12 @@ fn media_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(&windir).join("Media").join(format!("{name}.wav"))
 }
 
-/// Mono samples and their rate, decoded once each.
-fn decoded(name: &str) -> Option<Arc<(Vec<f32>, u32)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<(Vec<f32>, u32)>>>> = OnceLock::new();
+/// Mono samples and their rate.
+type Sound = Arc<(Vec<f32>, u32)>;
+
+/// A sound, decoded once.
+fn decoded(name: &str) -> Option<Sound> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Sound>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
         return Some(hit.clone());

@@ -257,7 +257,7 @@ fn app_icon() -> HICON {
     unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
         let size = GetSystemMetrics(SM_CXSMICON);
-        LoadImageW(Some(instance.into()), windows::core::PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
+        LoadImageW(Some(instance.into()), windows::core::PCWSTR(std::ptr::dangling::<u16>()), IMAGE_ICON, size, size, LR_DEFAULTCOLOR)
             .map(|h| HICON(h.0))
             .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
     }

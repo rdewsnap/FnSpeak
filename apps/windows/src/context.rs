@@ -21,7 +21,6 @@ use windows::Win32::UI::Accessibility::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct Foreground {
-    pub hwnd: isize,
     pub pid: u32,
     /// The exe name, `slack.exe`.
     pub app_id: String,
@@ -39,7 +38,7 @@ pub fn foreground() -> Foreground {
     let pid = win::window_pid(hwnd);
     let path = win::process_path(pid).unwrap_or_default();
     let app_id = std::path::Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Foreground { hwnd: hwnd.0 as isize, pid, app_name: friendly_name(&path, &app_id), app_id, window_title: win::window_text(hwnd), class: win::class_name(hwnd) }
+    Foreground { pid, app_name: friendly_name(&path, &app_id), app_id, window_title: win::window_text(hwnd), class: win::class_name(hwnd) }
 }
 
 /// "Slack" for slack.exe, from the exe's version info, looked up once each.
@@ -90,7 +89,7 @@ pub fn is_shell_window(class: &str) -> bool {
 }
 
 /// What has keyboard focus, as far as dictated text is concerned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Target {
     /// A text field: insert.
     Field,
@@ -98,6 +97,7 @@ pub enum Target {
     Nothing,
     /// Can't tell. Plenty of apps say little through UI Automation, so
     /// this is treated as a field.
+    #[default]
     Unknown,
 }
 
@@ -121,7 +121,6 @@ enum Request {
     Watch { needle: String },
     WatchCheck { final_look: bool, force: bool, reply: Sender<Option<(String, String)>> },
     WatchTick { reply: Sender<Option<(String, String)>> },
-    WatchStop,
 }
 
 fn worker() -> &'static Mutex<Sender<Request>> {
@@ -147,12 +146,6 @@ pub fn text_before(max: usize, timeout: Duration) -> String {
     ask(|reply| Request::TextBefore { max, reply }, timeout)
 }
 
-impl Default for Target {
-    fn default() -> Self {
-        Target::Unknown
-    }
-}
-
 pub fn target(timeout: Duration) -> Target {
     ask(|reply| Request::Target { reply }, timeout)
 }
@@ -171,10 +164,6 @@ pub fn watch_tick() -> Option<(String, String)> {
 /// The user moved on: one last look.
 pub fn watch_finish() -> Option<(String, String)> {
     ask(|reply| Request::WatchCheck { final_look: true, force: true, reply }, Duration::from_millis(500))
-}
-
-pub fn watch_stop() {
-    let _ = worker().lock().unwrap_or_else(|e| e.into_inner()).send(Request::WatchStop);
 }
 
 /// The EditWatcher's timings, from EditWatcher.swift.
@@ -232,7 +221,6 @@ fn serve(rx: Receiver<Request>) {
             Request::WatchTick { reply } => {
                 let _ = reply.send(uia.tick());
             }
-            Request::WatchStop => uia.watch = None,
         }
     }
 }
@@ -381,7 +369,7 @@ impl Uia {
     /// report an edit once it has held still between two looks.
     fn check(&mut self, final_look: bool, force: bool) -> Option<(String, String)> {
         let mut w = self.watch.take()?;
-        let Some(value) = Self::value(&w.element) else { return None };
+        let value = Self::value(&w.element)?;
         w.last_check = Instant::now();
         let now = utf16(&value);
         let result = match region(&w, &now) {

@@ -390,10 +390,6 @@ impl Pill {
         pill
     }
 
-    pub fn state(&self) -> &State {
-        &self.state
-    }
-
     pub fn is_idle(&self) -> bool {
         matches!(self.state, State::Hidden | State::Idle)
     }

@@ -359,7 +359,6 @@ fn copy(owner: HWND, text: &str) -> Outcome {
 
 fn paste(owner: HWND, text: &str) -> Outcome {
     let saved;
-    let sequence;
     {
         let Some(clipboard) = Clipboard::open(owner) else { return Outcome::Failed };
         saved = clipboard.snapshot();
@@ -368,7 +367,7 @@ fn paste(owner: HWND, text: &str) -> Outcome {
         }
         clipboard.mark_private();
     }
-    sequence = unsafe { GetClipboardSequenceNumber() };
+    let sequence = unsafe { GetClipboardSequenceNumber() };
 
     wait_for_modifiers();
     // Right Ctrl may still be down from the hotkey in the app's eyes if it
