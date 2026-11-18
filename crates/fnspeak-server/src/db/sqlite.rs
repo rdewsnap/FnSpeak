@@ -13,7 +13,12 @@ const MIGRATIONS: &[&str] = &[
     // with databases that ran it; new migrations go after it.
     "",
     include_str!("../../migrations/sqlite/0006_team_snippets.sql"),
-    include_str!("../../migrations/sqlite/0007_word_pack_choices.sql"),
+    // Slots 7 and 8 are held for the hosted service, which has its own
+    // migrations there. They stay as no-ops so `user_version` means the
+    // same thing on every server; new migrations go after them.
+    "",
+    "",
+    include_str!("../../migrations/sqlite/0009_word_pack_choices.sql"),
 ];
 
 /// One connection behind a mutex. SQLite serializes writers anyway, and a

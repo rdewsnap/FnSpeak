@@ -12,7 +12,8 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     (4, "glossary", include_str!("../../migrations/postgres/0004_glossary.sql")),
     // Version 5 is retired; number new migrations from 6.
     (6, "team_snippets", include_str!("../../migrations/postgres/0006_team_snippets.sql")),
-    (7, "word_pack_choices", include_str!("../../migrations/postgres/0007_word_pack_choices.sql")),
+    // Versions 7 and 8 are held for the hosted service; number new migrations from 9.
+    (9, "word_pack_choices", include_str!("../../migrations/postgres/0009_word_pack_choices.sql")),
 ];
 
 pub struct Postgres {
