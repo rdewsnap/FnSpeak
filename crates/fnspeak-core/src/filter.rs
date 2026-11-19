@@ -84,6 +84,81 @@ impl Token {
     }
 }
 
+/// A sentence this short or shorter takes the next one onto it.
+const JOIN_BEFORE_WORDS: usize = 15;
+/// A joined sentence never grows past this, so a chain of "and"s can't
+/// turn into one long run-on.
+const JOIN_TOTAL_WORDS: usize = 30;
+const JOINERS: [&str; 5] = ["And", "But", "So", "Or", "Because"];
+
+/// Speech recognizers end a sentence at every breath, so dictation comes out
+/// as "It was a good film. But you are right." This joins a sentence that
+/// starts with And, But, So, Or or Because onto the one before it with a
+/// comma, when the one before is short. Sentences are only ever joined across
+/// a single space: a line break or a question is left alone.
+pub fn join_conjunction_sentences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Words in the sentence being built at the end of `out`.
+    let mut words = 0usize;
+    let mut rest = text;
+    loop {
+        let Some(end) = sentence_end(rest) else {
+            out.push_str(rest);
+            return out;
+        };
+        let (sentence, after) = rest.split_at(end);
+        out.push_str(sentence);
+        words += sentence.split_whitespace().count();
+        let next = &after[1..];
+        let next_words = sentence_end(next).map_or(next, |e| &next[..e]).split_whitespace().count();
+        let joiner = JOINERS.iter().find(|j| {
+            next.strip_prefix(**j).is_some_and(|tail| tail.starts_with(' '))
+        });
+        match joiner {
+            Some(j) if plain_stop(sentence) && words <= JOIN_BEFORE_WORDS && words + next_words <= JOIN_TOTAL_WORDS => {
+                out.pop();
+                out.push_str(", ");
+                out.push_str(&j.to_lowercase());
+                rest = &next[j.len()..];
+            }
+            _ => {
+                out.push(' ');
+                words = 0;
+                rest = next;
+            }
+        }
+    }
+}
+
+/// Where the first sentence of `text` ends, counting its closing mark: the
+/// index of the single space that is followed by a capital letter. `None`
+/// when `text` is one sentence, or the gap is anything but one space.
+fn sentence_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while let Some(off) = text[i..].find(' ') {
+        let at = i + off;
+        let before = text[..at].chars().next_back();
+        let after = text[at + 1..].chars().next();
+        if before.is_some_and(|c| matches!(c, '.' | '!' | '?' | '…')) && after.is_some_and(char::is_uppercase) {
+            return Some(at);
+        }
+        i = at + 1;
+        if i >= bytes.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// Ends in one full stop after a lowercase letter or a digit: not "...",
+/// not "?", not an initial or an abbreviation like "U.S.".
+fn plain_stop(sentence: &str) -> bool {
+    let mut back = sentence.chars().rev();
+    back.next() == Some('.') && back.next().is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+        && !sentence.rsplit(' ').next().unwrap_or("").trim_end_matches('.').contains('.')
+}
+
 fn is_trailing_punct(c: char) -> bool {
     matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '…')
 }
@@ -245,7 +320,7 @@ fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use super::filter;
+    use super::{filter, join_conjunction_sentences};
 
     #[test]
     fn collapses_a_sentence_the_model_looped() {
@@ -337,4 +412,40 @@ mod tests {
         assert_eq!(filter(""), "");
         assert_eq!(filter("um uh"), "");
     }
+    #[test]
+    fn joins_a_short_sentence_to_the_and_or_but_after_it() {
+        assert_eq!(join_conjunction_sentences("I thought it was a good film. But you are right."), "I thought it was a good film, but you are right.");
+        assert_eq!(join_conjunction_sentences("You are forced to. And you also don't see the litter there. People just leave."),
+                   "You are forced to, and you also don't see the litter there. People just leave.");
+        assert_eq!(join_conjunction_sentences("They're talking. Or maybe it was on the radio?"), "They're talking, or maybe it was on the radio?");
+    }
+
+    #[test]
+    fn leaves_other_sentences_alone() {
+        for text in [
+            "It was late. We went home.",
+            "Is that right? But I thought so.",
+            "Well... And then nothing.",
+            "First line.\nAnd a second.",
+            "She moved to the U.S. And stayed.",
+            "It was late. And, well, we went home.",
+            "It was late. Andrew went home.",
+            "one sentence only",
+            "",
+        ] {
+            assert_eq!(join_conjunction_sentences(text), text);
+        }
+    }
+
+    #[test]
+    fn a_long_sentence_is_not_made_longer() {
+        let long = "We spent the whole of the afternoon going through every single one of the boxes in the garage together. And we found nothing.";
+        assert_eq!(join_conjunction_sentences(long), long);
+        // A chain stops once the joined sentence is long enough.
+        let chain = "We looked in the hall. And we looked in the garage for a while. And then we went through the kitchen cupboards one by one. And we found it at last behind the old bread bin.";
+        let joined = join_conjunction_sentences(chain);
+        assert!(joined.starts_with("We looked in the hall, and we looked in the garage for a while, and then"), "{joined}");
+        assert!(joined.contains(". And we found it"), "{joined}");
+    }
+
 }

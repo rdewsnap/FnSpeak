@@ -9,7 +9,7 @@ use crate::apps::{self, AppKnowledge};
 use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
-use crate::filter::filter;
+use crate::filter::{filter, join_conjunction_sentences};
 use crate::history::History;
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{is_silent, sanitize, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
@@ -427,6 +427,15 @@ impl Pipeline {
         }
 
         result.timings.cleanup_ms = started.elapsed().as_millis() as u64;
+        // Last, on whatever text won: the recognizer's breath-length
+        // sentences joined. Not in code, not in a command, and not if it
+        // would touch a snippet trigger.
+        if !applied.verbatim && style != Some(Style::Code) {
+            let joined = join_conjunction_sentences(&result.text);
+            if snippets::find(&joined, &active).len() == snippets::find(&result.text, &active).len() {
+                result.text = joined;
+            }
+        }
         let (expanded, ranges) = snippets::expand(&result.text, &active);
         result.expanded_snippets = ranges.len() as u32;
         // Snippet text is inserted as saved, capital letter included.
