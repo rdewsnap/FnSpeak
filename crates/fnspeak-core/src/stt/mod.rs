@@ -31,9 +31,29 @@ pub struct SttHints {
     pub vocabulary: Vec<String>,
 }
 
+/// A word the speech engine heard, and how many seconds into the clip it
+/// starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimedWord {
+    pub word: String,
+    pub start: f32,
+}
+
+/// Whether `words` are exactly the words of `text`, in order. Engines that
+/// time words only hand them back when this holds.
+pub fn words_match(text: &str, words: &[TimedWord]) -> bool {
+    text.split_whitespace().eq(words.iter().map(|w| w.word.as_str()))
+}
+
 pub trait SttEngine: Send {
     fn name(&self) -> &'static str;
     fn transcribe(&mut self, audio: &[f32], hints: &SttHints) -> Result<String, SttError>;
+
+    /// Transcribe, and say when each word starts if the engine can tell.
+    /// The words are either exactly the text's words in order, or empty.
+    fn transcribe_timed(&mut self, audio: &[f32], hints: &SttHints) -> Result<(String, Vec<TimedWord>), SttError> {
+        Ok((self.transcribe(audio, hints)?, Vec::new()))
+    }
 
     /// Transcribe a clip that continues `preceding`, the text already
     /// transcribed from the audio just before it. Engines with a prompt use it

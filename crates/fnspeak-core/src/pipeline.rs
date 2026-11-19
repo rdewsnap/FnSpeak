@@ -12,7 +12,7 @@ use crate::context::{DictationContext, Style};
 use crate::filter::filter;
 use crate::history::History;
 use crate::snippets::{self, SnippetStore};
-use crate::stt::{is_silent, sanitize, SttEngine, SttError, SttHints, SAMPLE_RATE};
+use crate::stt::{is_silent, sanitize, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -225,20 +225,38 @@ impl Pipeline {
     /// to what was said. `context` is text to pick vocabulary hints from.
     /// Returns the raw and filtered transcripts.
     pub fn transcribe_verbatim(&mut self, audio: &[f32], context: &str) -> Result<(String, String), PipelineError> {
+        let (raw, filtered, _) = self.transcribe_verbatim_timed(audio, context)?;
+        Ok((raw, filtered))
+    }
+
+    /// [`transcribe_verbatim`](Self::transcribe_verbatim), plus when each
+    /// word of the raw transcript starts if the speech engine can tell.
+    /// The words are exactly the raw transcript's, or there are none.
+    pub fn transcribe_verbatim_timed(&mut self, audio: &[f32], context: &str) -> Result<(String, String, Vec<TimedWord>), PipelineError> {
         if is_silent(audio) {
-            return Ok((String::new(), String::new()));
+            return Ok((String::new(), String::new(), Vec::new()));
         }
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let hints = self.speech_hints(context)?;
-        let raw = sanitize(&self.stt.transcribe(audio, &hints)?, seconds);
+        let (heard, words) = self.stt.transcribe_timed(audio, &hints)?;
+        let raw = sanitize(&heard, seconds);
+        let words = if words_match(&raw, &words) { words } else { Vec::new() };
+        let filtered = self.filter_verbatim(&raw)?;
+        Ok((raw, filtered, words))
+    }
+
+    /// The rule-based part of [`transcribe_verbatim`](Self::transcribe_verbatim)
+    /// for text that's already transcribed: the filler filter and vocabulary
+    /// fixes. For when a transcript is cut up after the fact.
+    pub fn filter_verbatim(&self, raw: &str) -> Result<String, PipelineError> {
         if raw.is_empty() || self.mode == CleanupMode::Raw {
-            return Ok((raw.clone(), raw));
+            return Ok(raw.to_string());
         }
-        let filtered = filter(&raw);
+        let filtered = filter(raw);
         let corrections = self.vocab.corrections()?;
         let filtered = pack_fix(&self.word_packs, &filtered, None, &self.user_vocab(&corrections)?);
         let suggestions = self.vocab.suggest(&filtered)?;
-        Ok((raw, apply_suggestions(&filtered, &suggestions, AUTO_APPLY_SCORE)))
+        Ok(apply_suggestions(&filtered, &suggestions, AUTO_APPLY_SCORE))
     }
 
     /// Terms for the speech engine: the user's vocabulary as ranked by

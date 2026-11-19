@@ -3,10 +3,11 @@
 //!
 //! Each recording goes through the same steps as a live meeting's system
 //! audio: cut into utterances at pauses, each utterance fingerprinted and
-//! grouped by the speaker labeller. The labels are then compared with the
+//! labelled as it arrives, then everything labelled again by the pass that
+//! runs when the meeting ends. Both sets of labels are compared with the
 //! reference. Speech-to-text is left out unless `--parakeet` is given, so
 //! every utterance counts as speech (the app skips the ones that transcribe
-//! to nothing).
+//! to nothing) and the second pass is scored by time, not by word.
 //!
 //! The manifest is tab-separated, one recording per line:
 //!
@@ -20,12 +21,16 @@
 //!   DER      diarization error rate: missed speech + false alarm + wrong
 //!            speaker, over the reference's speech time. Overlapping speech
 //!            counts once per speaker, so talking over each other is a miss.
-//!   wrong    the wrong-speaker part alone, which is what the labeller owns.
+//!   wrong    the wrong-speaker part alone, which is what the labelling owns.
 //!   floor    the wrong-speaker part if every utterance had gone to whoever
-//!            spoke most of it: what cutting at pauses costs by itself.
+//!            spoke most of it: the best one label per utterance can do.
 //!   voices   how many speakers were found, against how many there were.
 //!   split    people who ended up as two or more voices.
 //!   merged   people with no voice of their own, folded into someone else's.
+//!   words    with `--parakeet`: of the words transcribed while someone in
+//!            the reference was talking, the share that sit under the right
+//!            speaker. This is where splitting an utterance's words at a
+//!            change of voice shows up.
 
 #[allow(dead_code)]
 mod metrics;
@@ -34,15 +39,17 @@ use anyhow::{bail, Context as _, Result};
 use clap::Parser;
 use fnspeak_core::meeting::{Segmenter, VadConfig};
 use fnspeak_core::speakers::{
-    cosine, LabellerConfig, SherpaEmbedder, SpeakerLabeller, VoiceEmbedder, VoiceLabeller, MAX_SPEAKERS, MIN_FINGERPRINT_MS,
-    NEW_VOICE_MS, SPEAKER_MATCH_THRESHOLD,
+    cosine, fingerprinted, split_words, window_starts, LabellerConfig, SecondPassConfig, SherpaEmbedder, Span, SpeakerLabeller, VoiceEmbedder, VoiceLabeller,
+    MAX_SPEAKERS, MIN_FINGERPRINT_MS, NEW_VOICE_MS, SECOND_PASS_MIN_MS, SPEAKER_MATCH_THRESHOLD, WINDOW_MS,
 };
-use fnspeak_core::stt::{is_silent, sanitize, ParakeetConfig, ParakeetEngine, SttEngine, SttHints, SAMPLE_RATE};
+use fnspeak_core::stt::{is_silent, sanitize, ParakeetConfig, ParakeetEngine, SttEngine, SttHints, TimedWord, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[derive(Parser)]
 #[command(about = "Score meeting speaker labelling on recordings with known speakers")]
@@ -64,7 +71,8 @@ struct Args {
     new_voice_ms: u32,
     #[arg(long, default_value_t = MAX_SPEAKERS)]
     max_speakers: usize,
-    /// Try each of these thresholds (comma-separated) and print one line each.
+    /// Try each of these thresholds (comma-separated) and print one line
+    /// each, for the live labels.
     #[arg(long, value_delimiter = ',')]
     sweep_threshold: Vec<f32>,
     /// Try each of these fingerprint minimums too.
@@ -83,9 +91,25 @@ struct Args {
     level: f32,
     /// Parakeet model folder. With it each utterance is transcribed too:
     /// the ones that come out empty are dropped the way the app drops them,
-    /// and the words are scored if the reference has them.
+    /// and words are scored by which speaker they end up under.
     #[arg(long)]
     parakeet: Option<PathBuf>,
+    /// Second pass: how alike groups must be to join, if not the app's.
+    #[arg(long)]
+    pass_cut: Option<f32>,
+    /// Second pass: the least speech a voice needs, if not the app's.
+    #[arg(long)]
+    pass_min_group_ms: Option<u32>,
+    /// Second pass: that least as a share of a short meeting, if not the app's.
+    #[arg(long)]
+    pass_min_group_share: Option<f32>,
+    /// Second pass: the least speech a voice needs however short the meeting, if not the app's.
+    #[arg(long)]
+    pass_min_group_floor_ms: Option<u32>,
+    /// Only the first this many minutes of each recording, to see how a
+    /// short meeting fares.
+    #[arg(long)]
+    minutes: Option<f64>,
     /// Seconds either side of each reference boundary left unscored.
     #[arg(long, default_value_t = 0.25)]
     collar: f32,
@@ -101,19 +125,27 @@ struct Args {
 /// Scoring resolution.
 const FRAME_MS: u64 = 10;
 const FRAME_SAMPLES: u64 = SAMPLE_RATE as u64 * FRAME_MS / 1000;
-/// Nothing shorter is ever fingerprinted, whatever the sweep asks for.
-const EMBED_FLOOR_MS: u32 = 400;
 /// A voice or a person with less than this share of the speech is a stray.
 const MAIN_SHARE: f64 = 0.02;
+/// A word counts as under the right speaker if that person talks within
+/// this long after it starts: word times and reference times are both loose.
+const WORD_SLACK_MS: u64 = 300;
 
 #[derive(Serialize, Deserialize)]
 struct Utt {
     start: u64,
     len: usize,
+    /// Of the whole utterance, when it's long enough to have one.
     emb: Option<Vec<f32>>,
+    /// Of each window inside it, in order.
+    #[serde(default)]
+    windows: Vec<Option<Vec<f32>>>,
     /// What the speech model heard, when it was asked.
     #[serde(default)]
     text: Option<String>,
+    /// Each word with the second it starts, when the speech model said.
+    #[serde(default)]
+    words: Vec<(String, f32)>,
 }
 
 struct Recording {
@@ -123,7 +155,7 @@ struct Recording {
     /// Utterances left out because they transcribed to nothing.
     wordless: usize,
     /// Word errors and reference words, when both sides have words.
-    words: Option<(usize, usize)>,
+    word_errors: Option<(usize, usize)>,
 }
 
 struct Reference {
@@ -147,8 +179,8 @@ fn main() -> Result<()> {
         vad.max_utterance_ms = ms;
     }
     let floor = args.sweep_min_ms.iter().copied().chain([args.min_fingerprint_ms]).min().unwrap_or(0);
-    if floor < EMBED_FLOOR_MS {
-        bail!("fingerprint minimums under {EMBED_FLOOR_MS} ms aren't supported");
+    if floor < SECOND_PASS_MIN_MS {
+        bail!("fingerprint minimums under {SECOND_PASS_MIN_MS} ms aren't supported");
     }
 
     let manifest = fs::read_to_string(&args.manifest).with_context(|| format!("reading {}", args.manifest.display()))?;
@@ -159,15 +191,21 @@ fn main() -> Result<()> {
         let fields: Vec<&str> = line.split('\t').collect();
         let [id, wav, reference] = fields[..] else { bail!("manifest line needs id, wav, reference: {line}") };
         let (mut utts, samples) = utterances(id, Path::new(wav), &vad, &args, &mut embedder, &mut stt)?;
-        let reference = read_reference(Path::new(reference), samples, args.collar)?;
+        let mut reference = read_reference(Path::new(reference), samples, args.collar)?;
+        if let Some(minutes) = args.minutes {
+            let samples = (minutes * 60.0 * SAMPLE_RATE as f64) as u64;
+            utts.retain(|u| u.start + u.len as u64 <= samples);
+            let frames = ((samples / FRAME_SAMPLES) as usize).min(reference.talking.len());
+            reference.talking.truncate(frames);
+            reference.scored.truncate(frames);
+        }
         // The app stores nothing for an utterance with no words in it.
         let heard = utts.len();
         utts.retain(|u| u.text.as_ref().is_none_or(|t| !t.trim().is_empty()));
         let said = utts.iter().filter_map(|u| u.text.as_deref()).collect::<Vec<_>>().join(" ");
-        let words = (!said.is_empty() && !reference.words.is_empty()).then(|| metrics::word_errors(&reference.words, &said));
-        recordings.push(Recording { id: id.to_string(), utts, reference, wordless: heard, words });
-        let r = recordings.last_mut().unwrap();
-        r.wordless -= r.utts.len();
+        let word_errors = (!said.is_empty() && !reference.words.is_empty()).then(|| metrics::word_errors(&reference.words, &said));
+        let wordless = heard - utts.len();
+        recordings.push(Recording { id: id.to_string(), utts, reference, wordless, word_errors });
     }
     if recordings.is_empty() {
         bail!("no recordings in {}", args.manifest.display());
@@ -184,8 +222,13 @@ fn main() -> Result<()> {
         max_speakers: args.max_speakers,
     };
     if args.sweep_threshold.is_empty() && args.sweep_min_ms.is_empty() {
-        let scores: Vec<Score> = recordings.iter().map(|r| run(r, base, args.details.as_deref())).collect::<Result<_>>()?;
-        print_report(&recordings, &scores, base);
+        let mut second = SecondPassConfig::default();
+        second.cut = args.pass_cut.unwrap_or(second.cut);
+        second.min_group_ms = args.pass_min_group_ms.unwrap_or(second.min_group_ms);
+        second.min_group_share = args.pass_min_group_share.unwrap_or(second.min_group_share);
+        second.min_group_floor_ms = args.pass_min_group_floor_ms.unwrap_or(second.min_group_floor_ms);
+        let outcomes: Vec<Outcome> = recordings.iter().map(|r| run(r, base, second, args.details.as_deref())).collect::<Result<_>>()?;
+        print_report(&recordings, &outcomes, base);
         return Ok(());
     }
 
@@ -195,7 +238,7 @@ fn main() -> Result<()> {
     for &min_fingerprint_ms in &minimums {
         for &threshold in &thresholds {
             let config = LabellerConfig { threshold, min_fingerprint_ms, ..base };
-            let scores: Vec<Score> = recordings.iter().map(|r| run(r, config, None)).collect::<Result<_>>()?;
+            let scores: Vec<Score> = recordings.iter().map(|r| run(r, config, SecondPassConfig::default(), None).map(|o| o.live)).collect::<Result<_>>()?;
             let der: Vec<f64> = scores.iter().map(Score::der).collect();
             let wrong: Vec<f64> = scores.iter().map(Score::wrong).collect();
             let floor: Vec<f64> = scores.iter().map(|s| s.floor).collect();
@@ -236,7 +279,8 @@ fn utterances(
     }
     let cache = args.cache.as_ref().map(|dir| {
         let model = args.model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        dir.join(format!("{id}-{model}-s{}-u{}-l{}{}.json", vad.end_silence_ms, vad.max_utterance_ms, args.level, if args.parakeet.is_some() { "-stt" } else { "" }))
+        let words = if args.parakeet.is_some() { "-words" } else { "" };
+        dir.join(format!("{id}-{model}-s{}-u{}-l{}-windows{words}.json", vad.end_silence_ms, vad.max_utterance_ms, args.level))
     });
     if let Some(file) = cache.as_ref().filter(|f| f.exists()) {
         let cached: Cached = serde_json::from_slice(&fs::read(file)?).with_context(|| format!("reading {}", file.display()))?;
@@ -248,16 +292,21 @@ fn utterances(
     // A tenth of a second at a time, about what the app's audio taps deliver.
     let mut cut: Vec<_> = audio.chunks(SAMPLE_RATE as usize / 10).flat_map(|c| segmenter.push(c)).collect();
     cut.extend(segmenter.flush());
-    let floor = EMBED_FLOOR_MS as usize * SAMPLE_RATE as usize / 1000;
+    let window = WINDOW_MS as usize * SAMPLE_RATE as usize / 1000;
     let utts: Vec<Utt> = cut
         .into_iter()
         .map(|u| {
-            let emb = if u.audio.len() >= floor { embedder.embed(&u.audio) } else { None };
-            let text = match &args.parakeet {
-                Some(dir) => Some(transcribe(stt, dir, &u.audio)?),
-                None => None,
+            // The same fingerprints the labeller would ask for, in its order.
+            let emb = if fingerprinted(u.audio.len(), SECOND_PASS_MIN_MS) { embedder.embed(&u.audio) } else { None };
+            let windows = window_starts(u.audio.len()).map(|at| embedder.embed(&u.audio[at..at + window])).collect();
+            let (text, words) = match &args.parakeet {
+                Some(dir) => {
+                    let (text, words) = transcribe(stt, dir, &u.audio)?;
+                    (Some(text), words.into_iter().map(|w| (w.word, w.start)).collect())
+                }
+                None => (None, Vec::new()),
             };
-            Ok(Utt { start: u.start_sample, len: u.audio.len(), emb, text })
+            Ok(Utt { start: u.start_sample, len: u.audio.len(), emb, windows, text, words })
         })
         .collect::<Result<_>>()?;
     eprintln!("{id}: {} utterances from {:.0} min", utts.len(), audio.len() as f64 / SAMPLE_RATE as f64 / 60.0);
@@ -271,16 +320,18 @@ fn utterances(
 
 /// One utterance through the speech model, as a meeting would: silence
 /// isn't sent, and what comes back is tidied the same way.
-fn transcribe(stt: &mut Option<ParakeetEngine>, dir: &Path, audio: &[f32]) -> Result<String> {
+fn transcribe(stt: &mut Option<ParakeetEngine>, dir: &Path, audio: &[f32]) -> Result<(String, Vec<TimedWord>)> {
     if is_silent(audio) {
-        return Ok(String::new());
+        return Ok((String::new(), Vec::new()));
     }
     if stt.is_none() {
         // Two threads: this runs beside other work.
         *stt = Some(ParakeetEngine::load(ParakeetConfig { threads: 2, ..ParakeetConfig::new(dir) })?);
     }
-    let text = stt.as_mut().unwrap().transcribe(audio, &SttHints::default())?;
-    Ok(sanitize(&text, audio.len() as f32 / SAMPLE_RATE as f32))
+    let (text, words) = stt.as_mut().unwrap().transcribe_timed(audio, &SttHints::default())?;
+    let tidy = sanitize(&text, audio.len() as f32 / SAMPLE_RATE as f32);
+    let words = if tidy == text { words } else { Vec::new() };
+    Ok((tidy, words))
 }
 
 fn read_wav(path: &Path, level: f32) -> Result<Vec<f32>> {
@@ -349,12 +400,13 @@ fn read_reference(path: &Path, samples: u64, collar: f32) -> Result<Reference> {
     Ok(Reference { speakers, talking, scored, words })
 }
 
-/// Hands the labeller the fingerprint the bench already has.
-struct Replay(Arc<Mutex<Option<Vec<f32>>>>);
+/// Hands the labeller the fingerprints the bench already has, in the order
+/// it asks for them.
+struct Replay(Arc<Mutex<VecDeque<Option<Vec<f32>>>>>);
 
 impl VoiceEmbedder for Replay {
     fn embed(&mut self, _audio: &[f32]) -> Option<Vec<f32>> {
-        self.0.lock().unwrap().take()
+        self.0.lock().unwrap().pop_front().expect("the labeller asked for a fingerprint the bench didn't make")
     }
 }
 
@@ -377,6 +429,10 @@ struct Score {
     short: usize,
     /// Share of utterance time in utterances where a second person has over a second.
     shared: f64,
+    /// Which person each voice was paired with.
+    paired: Vec<Option<usize>>,
+    /// Words under the right speaker, and words that could be judged.
+    words: (usize, usize),
 }
 
 impl Score {
@@ -388,44 +444,79 @@ impl Score {
     }
 }
 
-/// Label one recording with the app's labeller and score it.
-fn run(recording: &Recording, config: LabellerConfig, details: Option<&Path>) -> Result<Score> {
+/// One recording's labels as they were live and after the second pass.
+struct Outcome {
+    live: Score,
+    after: Score,
+    /// How long the second pass took.
+    pass_ms: f64,
+    /// Utterances the second pass divided between voices.
+    divided: usize,
+}
+
+/// Label one recording with the app's labeller, live and after, and score both.
+fn run(recording: &Recording, config: LabellerConfig, second: SecondPassConfig, details: Option<&Path>) -> Result<Outcome> {
     let reference = &recording.reference;
-    let next = Arc::new(Mutex::new(None));
-    let mut labeller = VoiceLabeller::with_config(Box::new(Replay(next.clone())), config);
+    let utts = &recording.utts;
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let mut labeller = VoiceLabeller::with_config(Box::new(Replay(queue.clone())), config).with_second_pass(second);
     if let Some(dir) = details {
         fs::create_dir_all(dir)?;
         labeller = labeller.with_diagnostics(dir.join(format!("{}.speakers.txt", recording.id)));
     }
-    let longest = recording.utts.iter().map(|u| u.len).max().unwrap_or(0);
+    let longest = utts.iter().map(|u| u.len).max().unwrap_or(0);
     let silence = vec![0.0f32; longest];
 
     // Voice 0 is "others": far-side speech before any voice was told apart.
-    let mut labels: Vec<usize> = Vec::with_capacity(recording.utts.len());
-    for utt in &recording.utts {
-        *next.lock().unwrap() = utt.emb.clone();
+    let mut labels: Vec<usize> = Vec::with_capacity(utts.len());
+    for utt in utts {
+        {
+            let mut queue = queue.lock().unwrap();
+            if fingerprinted(utt.len, config.min_fingerprint_ms) {
+                queue.push_back(utt.emb.clone());
+            }
+            queue.extend(utt.windows.iter().cloned());
+        }
         let label = labeller.label(&silence[..utt.len], (utt.start * 1000 / SAMPLE_RATE as u64) as i64);
         labels.push(match label {
             Some(l) => l.trim_start_matches("Speaker ").parse::<usize>().context("an unexpected label")?,
             None => 0,
         });
     }
+    let live_voices = labeller.voices().len();
+    let started = Instant::now();
+    let relabelling = labeller.second_pass();
+    let pass_ms = started.elapsed().as_secs_f64() * 1000.0;
     labeller.finish();
-    let voices = labeller.voices().len();
 
-    let mut score = tally(reference, &recording.utts, &labels, voices + 1);
-    score.voices = voices;
-    score.utterances = recording.utts.len();
-    score.short = recording.utts.iter().filter(|u| (u.len as u64 * 1000) < config.min_fingerprint_ms as u64 * SAMPLE_RATE as u64).count();
+    let whole = |utt: &Utt, voice: usize| vec![Span { from_ms: 0, to_ms: (utt.len as u64 * 1000 / SAMPLE_RATE as u64) as u32, voice }];
+    let live_spans: Vec<Vec<Span>> = utts.iter().zip(&labels).map(|(u, &l)| whole(u, l)).collect();
+    let (after_spans, after_voices) = match relabelling {
+        Some(r) => {
+            let voices = r.voices.len();
+            // With words, a stretch only stands if words fall in it, as in the app.
+            let spans = utts.iter().zip(r.spans).map(|(u, spans)| if u.text.is_some() { by_words(u, &spans) } else { spans }).collect();
+            (spans, voices)
+        }
+        None => (live_spans.clone(), live_voices + 1),
+    };
+    let divided = after_spans.iter().filter(|s| s.len() > 1).count();
+
+    let mut live = tally(reference, utts, &live_spans, live_voices + 1);
+    let mut after = tally(reference, utts, &after_spans, after_voices);
+    live.voices = live_voices;
+    after.voices = after_voices;
+    live.words = words_right(reference, utts, &live_spans, &live.paired);
+    after.words = words_right(reference, utts, &after_spans, &after.paired);
 
     // What each utterance holds, by the reference.
     let people = reference.speakers.len();
-    let mut dominant = Vec::with_capacity(recording.utts.len());
+    let mut dominant = Vec::with_capacity(utts.len());
     let (mut shared, mut total) = (0u64, 0u64);
-    let mut rows = String::from("start_s\tseconds\tlabel\tmostly\tshare\tpeople_over_1s\n");
-    for (utt, label) in recording.utts.iter().zip(&labels) {
+    let mut rows = String::from("start_s\tseconds\tlive\tafter\tmostly\tshare\tpeople_over_1s\n");
+    for ((utt, label), spans) in utts.iter().zip(&labels).zip(&after_spans) {
         let mut each = vec![0u64; people];
-        for f in frames_of(utt, reference.talking.len()) {
+        for f in frames_of(utt.start, utt.len as u64, reference.talking.len()) {
             (0..people).filter(|p| reference.talking[f] >> p & 1 == 1).for_each(|p| each[p] += 1);
         }
         let most = (0..people).max_by_key(|&p| each[p]).unwrap_or(0);
@@ -434,34 +525,69 @@ fn run(recording: &Recording, config: LabellerConfig, details: Option<&Path>) ->
         if over_1s > 1 {
             shared += utt.len as u64;
         }
-        dominant.push(if each[most] > 0 { most + 1 } else { 0 });
+        dominant.push(whole(utt, if each[most] > 0 { most + 1 } else { 0 }));
         let who = if each[most] > 0 { reference.speakers[most].as_str() } else { "-" };
         let share = each[most] as f64 / each.iter().sum::<u64>().max(1) as f64;
-        let _ = writeln!(rows, "{:.2}\t{:.2}\t{label}\t{who}\t{share:.2}\t{over_1s}", utt.start as f64 / SAMPLE_RATE as f64, utt.len as f64 / SAMPLE_RATE as f64);
+        let after: Vec<String> = spans.iter().map(|s| format!("{}-{}:{}", s.from_ms, s.to_ms, s.voice + 1)).collect();
+        let _ = writeln!(
+            rows,
+            "{:.2}\t{:.2}\t{label}\t{}\t{who}\t{share:.2}\t{over_1s}",
+            utt.start as f64 / SAMPLE_RATE as f64,
+            utt.len as f64 / SAMPLE_RATE as f64,
+            after.join(",")
+        );
     }
-    score.shared = shared as f64 / total.max(1) as f64;
-    score.floor = tally(reference, &recording.utts, &dominant, people + 1).wrong();
+    let floor = tally(reference, utts, &dominant, people + 1).wrong();
+    let short = utts.iter().filter(|u| (u.len as u64 * 1000) < config.min_fingerprint_ms as u64 * SAMPLE_RATE as u64).count();
+    for score in [&mut live, &mut after] {
+        score.utterances = utts.len();
+        score.short = short;
+        score.shared = shared as f64 / total.max(1) as f64;
+        score.floor = floor;
+    }
     if let Some(dir) = details {
         fs::write(dir.join(format!("{}.utterances.tsv", recording.id)), rows)?;
     }
-    Ok(score)
+    Ok(Outcome { live, after, pass_ms, divided })
 }
 
-fn frames_of(utt: &Utt, frames: usize) -> std::ops::Range<usize> {
-    let start = ((utt.start / FRAME_SAMPLES) as usize).min(frames);
-    let end = (((utt.start + utt.len as u64) / FRAME_SAMPLES) as usize).min(frames);
-    start..end
+fn timed(utt: &Utt) -> Vec<TimedWord> {
+    utt.words.iter().map(|(word, start)| TimedWord { word: word.clone(), start: *start }).collect()
+}
+
+/// The spans as the app would store them: only where words fall, and one
+/// label for the whole utterance when the speech model gave no word times.
+fn by_words(utt: &Utt, spans: &[Span]) -> Vec<Span> {
+    split_words(&timed(utt), spans).into_iter().map(|piece| Span { from_ms: piece.from_ms, to_ms: piece.to_ms, voice: piece.voice }).collect()
+}
+
+fn frames_of(start: u64, len: u64, frames: usize) -> std::ops::Range<usize> {
+    let from = ((start / FRAME_SAMPLES) as usize).min(frames);
+    let to = (((start + len) / FRAME_SAMPLES) as usize).min(frames);
+    from..to
+}
+
+/// The voice heard at each frame, from each utterance's spans.
+fn heard(utts: &[Utt], spans: &[Vec<Span>], frames: usize) -> Vec<Option<usize>> {
+    let mut heard: Vec<Option<usize>> = vec![None; frames];
+    let samples = |ms: u32| ms as u64 * SAMPLE_RATE as u64 / 1000;
+    for (utt, spans) in utts.iter().zip(spans) {
+        let last = spans.len().saturating_sub(1);
+        for (at, span) in spans.iter().enumerate() {
+            let from = utt.start + samples(span.from_ms);
+            let to = if at == last { utt.start + utt.len as u64 } else { utt.start + samples(span.to_ms) };
+            heard[frames_of(from, to.saturating_sub(from), frames)].iter_mut().for_each(|h| *h = Some(span.voice));
+        }
+    }
+    heard
 }
 
 /// Compare labels with the reference, pairing voices with people whichever
 /// way gives the most agreement.
-fn tally(reference: &Reference, utts: &[Utt], labels: &[usize], voices: usize) -> Score {
+fn tally(reference: &Reference, utts: &[Utt], spans: &[Vec<Span>], voices: usize) -> Score {
     let people = reference.speakers.len();
     let frames = reference.talking.len();
-    let mut heard: Vec<Option<usize>> = vec![None; frames];
-    for (utt, &label) in utts.iter().zip(labels) {
-        heard[frames_of(utt, frames)].iter_mut().for_each(|h| *h = Some(label));
-    }
+    let heard = heard(utts, spans, frames);
 
     let mut score = Score { people, ..Default::default() };
     // overlap[voice][person]: frames where the voice was heard and the person was talking.
@@ -492,16 +618,29 @@ fn tally(reference: &Reference, utts: &[Utt], labels: &[usize], voices: usize) -
     // Best one-to-one pairing, by trying every set of people already taken.
     let sets = 1usize << people;
     let mut best = vec![vec![0u64; sets]; voices + 1];
+    let mut choice = vec![vec![None; sets]; voices];
     for voice in (0..voices).rev() {
         for taken in 0..sets {
             let mut top = best[voice + 1][taken];
             for p in (0..people).filter(|p| taken >> p & 1 == 0) {
-                top = top.max(overlap[voice][p] + best[voice + 1][taken | 1 << p]);
+                let with = overlap[voice][p] + best[voice + 1][taken | 1 << p];
+                if with > top {
+                    top = with;
+                    choice[voice][taken] = Some(p);
+                }
             }
             best[voice][taken] = top;
         }
     }
     score.wrong = matched_at_all - best[0][0];
+    let mut taken = 0;
+    for choices in &choice {
+        let person = choices[taken];
+        if let Some(p) = person {
+            taken |= 1 << p;
+        }
+        score.paired.push(person);
+    }
 
     let heard_total: u64 = voice_time.iter().sum();
     let speech_total: u64 = person_time.iter().sum();
@@ -524,75 +663,133 @@ fn tally(reference: &Reference, utts: &[Utt], labels: &[usize], voices: usize) -
     score
 }
 
-fn print_report(recordings: &[Recording], scores: &[Score], config: LabellerConfig) {
+/// Of the words transcribed while someone in the reference was talking, how
+/// many sit under that person's voice.
+fn words_right(reference: &Reference, utts: &[Utt], spans: &[Vec<Span>], paired: &[Option<usize>]) -> (usize, usize) {
+    let frames = reference.talking.len();
+    let (mut right, mut judged) = (0, 0);
+    for (utt, spans) in utts.iter().zip(spans) {
+        let Some(text) = &utt.text else { continue };
+        // No word times: spread the words evenly, which is all the app could do too.
+        let seconds = utt.len as f32 / SAMPLE_RATE as f32;
+        let count = text.split_whitespace().count();
+        let starts: Vec<f32> = if utt.words.is_empty() {
+            (0..count).map(|i| seconds * i as f32 / count.max(1) as f32).collect()
+        } else {
+            utt.words.iter().map(|w| w.1).collect()
+        };
+        for start in starts {
+            let ms = (start.max(0.0) * 1000.0) as u32;
+            let Some(span) = spans.iter().find(|s| ms < s.to_ms).or(spans.last()) else { continue };
+            let from = (((utt.start * 1000 / SAMPLE_RATE as u64 + ms as u64) / FRAME_MS) as usize).min(frames);
+            let to = (from + (WORD_SLACK_MS / FRAME_MS) as usize).min(frames);
+            let talking = reference.talking[from..to].iter().fold(0u32, |all, t| all | t);
+            if talking == 0 {
+                continue;
+            }
+            judged += 1;
+            if paired.get(span.voice).copied().flatten().is_some_and(|p| talking >> p & 1 == 1) {
+                right += 1;
+            }
+        }
+    }
+    (right, judged)
+}
+
+fn print_report(recordings: &[Recording], outcomes: &[Outcome], config: LabellerConfig) {
     println!(
         "threshold {}  min_fingerprint_ms {}  new_voice_ms {}  max_speakers {}",
         config.threshold, config.min_fingerprint_ms, config.new_voice_ms, config.max_speakers
     );
-    println!("recording     DER   miss  false  wrong  floor  people  voices  (all)  split  merged  utts  short  shared");
-    for (r, s) in recordings.iter().zip(scores) {
-        let speech = s.speech.max(1) as f64;
+    let with_words = outcomes.iter().any(|o| o.live.words.1 > 0);
+    for (title, pick) in [("LIVE, as each utterance arrives", 0), ("AFTER the meeting, second pass", 1)] {
+        println!("\n{title}");
         println!(
-            "{:<10}  {:>5.1}  {:>5.1}  {:>5.1}  {:>5.1}  {:>5.1}  {:>6}  {:>6}  {:>5}  {:>5}  {:>6}  {:>4}  {:>4.0}%  {:>5.0}%",
-            r.id,
-            100.0 * s.der(),
-            100.0 * s.miss as f64 / speech,
-            100.0 * s.false_alarm as f64 / speech,
-            100.0 * s.wrong(),
-            100.0 * s.floor,
-            s.people,
-            s.main_voices,
-            s.voices,
-            s.split,
-            s.merged,
-            s.utterances,
-            100.0 * s.short as f64 / s.utterances.max(1) as f64,
-            100.0 * s.shared,
+            "recording        DER   miss  false  wrong  floor  people  voices  (all)  split  merged  utts  short  shared{}",
+            if with_words { "  words right" } else { "" }
         );
+        for (r, o) in recordings.iter().zip(outcomes) {
+            let s = if pick == 0 { &o.live } else { &o.after };
+            let speech = s.speech.max(1) as f64;
+            let words = if with_words { format!("  {:>10.1}%", 100.0 * s.words.0 as f64 / s.words.1.max(1) as f64) } else { String::new() };
+            println!(
+                "{:<13}  {:>5.1}  {:>5.1}  {:>5.1}  {:>5.1}  {:>5.1}  {:>6}  {:>6}  {:>5}  {:>5}  {:>6}  {:>4}  {:>4.0}%  {:>5.0}%{words}",
+                r.id,
+                100.0 * s.der(),
+                100.0 * s.miss as f64 / speech,
+                100.0 * s.false_alarm as f64 / speech,
+                100.0 * s.wrong(),
+                100.0 * s.floor,
+                s.people,
+                s.main_voices,
+                s.voices,
+                s.split,
+                s.merged,
+                s.utterances,
+                100.0 * s.short as f64 / s.utterances.max(1) as f64,
+                100.0 * s.shared,
+            );
+        }
     }
-    let der: Vec<f64> = scores.iter().map(Score::der).collect();
-    let wrong: Vec<f64> = scores.iter().map(Score::wrong).collect();
-    let floor: Vec<f64> = scores.iter().map(|s| s.floor).collect();
-    let off: Vec<f64> = scores.iter().map(|s| s.main_voices as f64 - s.people as f64).collect();
-    let abs: Vec<f64> = off.iter().map(|o| o.abs()).collect();
+
     let spread = |v: &[f64]| {
         format!(
-            "mean {:.1}  sd {:.1}  min {:.1}  max {:.1}",
+            "mean {:>5.1}  sd {:>4.1}  min {:>5.1}  max {:>5.1}",
             100.0 * mean(v),
             100.0 * sd(v),
             100.0 * v.iter().copied().fold(f64::INFINITY, f64::min),
             100.0 * v.iter().copied().fold(f64::NEG_INFINITY, f64::max)
         )
     };
-    let speech: u64 = scores.iter().map(|s| s.speech).sum();
-    let errors: u64 = scores.iter().map(|s| s.miss + s.false_alarm + s.wrong).sum();
-    println!("\n{} recordings", scores.len());
-    println!("DER    {}  (all speech pooled: {:.1})", spread(&der), 100.0 * errors as f64 / speech.max(1) as f64);
-    println!("wrong  {}", spread(&wrong));
-    println!("floor  {}", spread(&floor));
+    let people: usize = outcomes.iter().map(|o| o.live.people).sum();
+    println!("\n{} recordings, {:.1} people each on average", outcomes.len(), people as f64 / outcomes.len() as f64);
+    for (name, pick) in [("live ", 0), ("after", 1)] {
+        let scores: Vec<&Score> = outcomes.iter().map(|o| if pick == 0 { &o.live } else { &o.after }).collect();
+        let der: Vec<f64> = scores.iter().map(|s| s.der()).collect();
+        let wrong: Vec<f64> = scores.iter().map(|s| s.wrong()).collect();
+        let voices: Vec<f64> = scores.iter().map(|s| s.voices as f64).collect();
+        let right = scores.iter().filter(|s| s.voices == s.people).count();
+        println!("{name}  DER    {}", spread(&der));
+        println!("{name}  wrong  {}", spread(&wrong));
+        println!(
+            "{name}  voices found {:.1} (right count in {} of {}), people split {}, merged {} (of {people})",
+            mean(&voices),
+            right,
+            scores.len(),
+            scores.iter().map(|s| s.split).sum::<usize>(),
+            scores.iter().map(|s| s.merged).sum::<usize>(),
+        );
+        if with_words {
+            let (right, judged) = scores.iter().fold((0, 0), |a, s| (a.0 + s.words.0, a.1 + s.words.1));
+            println!("{name}  words under the right speaker: {:.1}% of {judged}", 100.0 * right as f64 / judged.max(1) as f64);
+        }
+    }
+    let floor: Vec<f64> = outcomes.iter().map(|o| o.live.floor).collect();
+    println!("floor  wrong  {}   (best that one label per utterance can do)", spread(&floor));
+    let pass: Vec<f64> = outcomes.iter().map(|o| o.pass_ms).collect();
     println!(
-        "voices found minus people: mean {:+.2}, off by {:.2} on average; right count in {} of {}",
-        mean(&off),
-        mean(&abs),
-        off.iter().filter(|o| **o == 0.0).count(),
-        off.len()
+        "second pass took {:.0} ms on average, {:.0} ms at most; it divided {} of {} utterances between voices",
+        mean(&pass),
+        pass.iter().copied().fold(0.0, f64::max),
+        outcomes.iter().map(|o| o.divided).sum::<usize>(),
+        outcomes.iter().map(|o| o.live.utterances).sum::<usize>(),
     );
     let wordless: usize = recordings.iter().map(|r| r.wordless).sum();
     if wordless > 0 {
         println!("utterances with no words in them, left out: {wordless}");
     }
-    let words: Vec<(usize, usize)> = recordings.iter().filter_map(|r| r.words).collect();
-    if !words.is_empty() {
-        let each: Vec<String> = words.iter().map(|w| format!("{:.1}", 100.0 * w.0 as f64 / w.1.max(1) as f64)).collect();
-        let (errors, total) = words.iter().fold((0, 0), |a, w| (a.0 + w.0, a.1 + w.1));
-        println!("word error rate, everything said in order: {:.1}%  (per recording: {})", 100.0 * errors as f64 / total.max(1) as f64, each.join(" "));
+    let errors: Vec<(usize, usize)> = recordings.iter().filter_map(|r| r.word_errors).collect();
+    if !errors.is_empty() {
+        let each: Vec<String> = errors.iter().map(|w| format!("{:.1}", 100.0 * w.0 as f64 / w.1.max(1) as f64)).collect();
+        let (wrong, total) = errors.iter().fold((0, 0), |a, w| (a.0 + w.0, a.1 + w.1));
+        println!(
+            "word error rate, everything said in order: {:.1}%  (per recording: {})",
+            100.0 * wrong as f64 / total.max(1) as f64,
+            each.join(" ")
+        );
+        let untimed = recordings.iter().flat_map(|r| &r.utts).filter(|u| u.words.is_empty()).count();
+        println!("utterances the speech model gave no word times for (one label each): {untimed}");
     }
-    println!(
-        "people split in two or more: {}   people merged into someone else: {}   (of {})",
-        scores.iter().map(|s| s.split).sum::<usize>(),
-        scores.iter().map(|s| s.merged).sum::<usize>(),
-        scores.iter().map(|s| s.people).sum::<usize>()
-    );
 }
 
 /// How utterances that are nearly all one person score against each other,
@@ -609,7 +806,7 @@ fn print_pairs(recordings: &[Recording]) {
         for utt in &recording.utts {
             let Some(emb) = &utt.emb else { continue };
             let mut each = vec![0u64; people];
-            for f in frames_of(utt, reference.talking.len()) {
+            for f in frames_of(utt.start, utt.len as u64, reference.talking.len()) {
                 (0..people).filter(|p| reference.talking[f] >> p & 1 == 1).for_each(|p| each[p] += 1);
             }
             let total: u64 = each.iter().sum();

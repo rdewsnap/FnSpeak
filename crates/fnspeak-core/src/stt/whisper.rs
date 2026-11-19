@@ -1,4 +1,4 @@
-use super::{SttEngine, SttError, SttHints};
+use super::{words_match, SttEngine, SttError, SttHints, TimedWord};
 use std::path::PathBuf;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
@@ -116,6 +116,19 @@ impl SttEngine for WhisperEngine {
     }
 
     fn transcribe_continuing(&mut self, audio: &[f32], hints: &SttHints, preceding: &str) -> Result<String, SttError> {
+        Ok(self.run(audio, hints, preceding)?.0)
+    }
+
+    /// Whisper times its segments (a phrase or a sentence each), not its
+    /// words, so a word's start is placed by how far into its segment's
+    /// text it sits. Good to a second or so.
+    fn transcribe_timed(&mut self, audio: &[f32], hints: &SttHints) -> Result<(String, Vec<TimedWord>), SttError> {
+        self.run(audio, hints, "")
+    }
+}
+
+impl WhisperEngine {
+    fn run(&mut self, audio: &[f32], hints: &SttHints, preceding: &str) -> Result<(String, Vec<TimedWord>), SttError> {
         let strategy = if self.config.beam_size > 1 {
             SamplingStrategy::BeamSearch { beam_size: self.config.beam_size, patience: -1.0 }
         } else {
@@ -145,18 +158,28 @@ impl SttEngine for WhisperEngine {
         self.state.full(params, audio).map_err(|e| SttError::Transcribe(e.to_string()))?;
 
         let mut text = String::new();
+        let mut words = Vec::new();
         for segment in self.state.as_iter() {
             let piece = segment.to_str_lossy().map_err(|e| SttError::Transcribe(e.to_string()))?;
+            // Segment times are in hundredths of a second.
+            let (from, to) = (segment.start_timestamp() as f32 / 100.0, segment.end_timestamp() as f32 / 100.0);
+            let mut at = 0;
+            for word in piece.split_whitespace() {
+                at += piece[at..].find(word).unwrap_or(0);
+                words.push(TimedWord { word: word.to_string(), start: from + (to - from).max(0.0) * at as f32 / piece.len().max(1) as f32 });
+                at += word.len();
+            }
             text.push_str(&piece);
         }
         let text = text.trim().to_string();
+        let words = Some(words).filter(|w| words_match(&text, w)).unwrap_or_default();
 
         // Whisper sometimes repeats its prompt back when it hears nothing useful.
         let echoed = prompt.as_deref().is_some_and(|p| text == p || text.starts_with("Names and terms:"));
         if echoed || (!preceding.is_empty() && text == preceding_tail(preceding)) {
-            return Ok(String::new());
+            return Ok((String::new(), Vec::new()));
         }
-        Ok(text)
+        Ok((text, words))
     }
 }
 

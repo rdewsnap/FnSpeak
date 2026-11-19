@@ -1,5 +1,7 @@
-use super::{SttEngine, SttError, SttHints, SAMPLE_RATE};
-use sherpa_rs::transducer::{TransducerConfig, TransducerRecognizer};
+use super::{words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use sherpa_rs::sherpa_rs_sys as sys;
+use sherpa_rs::transducer::TransducerConfig;
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -32,7 +34,7 @@ impl ParakeetConfig {
 
 pub struct ParakeetEngine {
     config: ParakeetConfig,
-    recognizer: TransducerRecognizer,
+    recognizer: Recognizer,
     /// Vocabulary the recognizer was last built with (hotwords are fixed at load).
     loaded_hotwords: Vec<String>,
 }
@@ -58,7 +60,125 @@ fn find(dir: &Path, stem: &str) -> Result<String, SttError> {
     Err(SttError::Load(format!("no {stem}.onnx in {}", dir.display())))
 }
 
-fn build(config: &ParakeetConfig, hotwords: &[String]) -> Result<TransducerRecognizer, SttError> {
+/// sherpa-onnx's offline recognizer, held directly rather than through
+/// sherpa-rs's wrapper: that one returns only the text, and telling meeting
+/// speakers apart inside an utterance needs to know when each word was said.
+struct Recognizer(*const sys::SherpaOnnxOfflineRecognizer);
+
+impl Recognizer {
+    fn new(config: TransducerConfig) -> Result<Self, String> {
+        let text = |s: &str| CString::new(s).map_err(|e| e.to_string());
+        let provider = text(&config.provider.clone().unwrap_or_else(sherpa_rs::get_default_provider))?;
+        let (encoder, decoder, joiner) = (text(&config.encoder)?, text(&config.decoder)?, text(&config.joiner)?);
+        let (tokens, model_type) = (text(&config.tokens)?, text(&config.model_type)?);
+        let (modeling_unit, bpe_vocab) = (text(&config.modeling_unit)?, text(&config.bpe_vocab)?);
+        let (hotwords_file, decoding_method) = (text(&config.hotwords_file)?, text(&config.decoding_method)?);
+        // Everything not set here is zero, which sherpa-onnx reads as "unused".
+        let recognizer = unsafe {
+            let model_config = sys::SherpaOnnxOfflineModelConfig {
+                transducer: sys::SherpaOnnxOfflineTransducerModelConfig {
+                    encoder: encoder.as_ptr(),
+                    decoder: decoder.as_ptr(),
+                    joiner: joiner.as_ptr(),
+                },
+                tokens: tokens.as_ptr(),
+                num_threads: config.num_threads,
+                debug: config.debug.into(),
+                provider: provider.as_ptr(),
+                model_type: model_type.as_ptr(),
+                modeling_unit: modeling_unit.as_ptr(),
+                bpe_vocab: bpe_vocab.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            let recognizer_config = sys::SherpaOnnxOfflineRecognizerConfig {
+                model_config,
+                feat_config: sys::SherpaOnnxFeatureConfig { sample_rate: config.sample_rate, feature_dim: config.feature_dim },
+                hotwords_file: hotwords_file.as_ptr(),
+                blank_penalty: config.blank_penalty,
+                decoding_method: decoding_method.as_ptr(),
+                hotwords_score: config.hotwords_score,
+                ..std::mem::zeroed()
+            };
+            sys::SherpaOnnxCreateOfflineRecognizer(&recognizer_config)
+        };
+        if recognizer.is_null() {
+            return Err("the speech model wouldn't load".into());
+        }
+        Ok(Recognizer(recognizer))
+    }
+
+    /// The text, and each token with the second it starts.
+    fn transcribe(&mut self, samples: &[f32]) -> (String, Vec<(String, f32)>) {
+        unsafe {
+            let stream = sys::SherpaOnnxCreateOfflineStream(self.0);
+            sys::SherpaOnnxAcceptWaveformOffline(stream, SAMPLE_RATE as i32, samples.as_ptr(), samples.len() as i32);
+            sys::SherpaOnnxDecodeOfflineStream(self.0, stream);
+            let result = sys::SherpaOnnxGetOfflineStreamResult(stream);
+            let mut text = String::new();
+            let mut tokens = Vec::new();
+            if !result.is_null() {
+                let r = &*result;
+                if !r.text.is_null() {
+                    text = CStr::from_ptr(r.text).to_string_lossy().into_owned();
+                }
+                if !r.timestamps.is_null() && !r.tokens_arr.is_null() {
+                    for i in 0..r.count.max(0) as usize {
+                        let token = *r.tokens_arr.add(i);
+                        if !token.is_null() {
+                            tokens.push((CStr::from_ptr(token).to_string_lossy().into_owned(), *r.timestamps.add(i)));
+                        }
+                    }
+                }
+                sys::SherpaOnnxDestroyOfflineRecognizerResult(result);
+            }
+            sys::SherpaOnnxDestroyOfflineStream(stream);
+            (text, tokens)
+        }
+    }
+}
+
+impl Drop for Recognizer {
+    fn drop(&mut self) {
+        unsafe { sys::SherpaOnnxDestroyOfflineRecognizer(self.0) }
+    }
+}
+
+/// Put word pieces back together into words. A piece that begins a word
+/// carries a leading space (or the "\u{2581}" marker); the rest continue the
+/// word before them. Each word starts when its first piece does.
+fn words(tokens: &[(String, f32)]) -> Vec<TimedWord> {
+    let mut words: Vec<TimedWord> = Vec::new();
+    for (token, start) in tokens {
+        let begins = token.starts_with([' ', '\u{2581}']);
+        let piece = token.trim_start_matches([' ', '\u{2581}']);
+        match words.last_mut() {
+            Some(word) if !begins => word.word.push_str(piece),
+            _ if piece.is_empty() => {}
+            _ => words.push(TimedWord { word: piece.to_string(), start: *start }),
+        }
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_pieces_join_into_words_with_their_start() {
+        let tokens: Vec<(String, f32)> =
+            [(" The", 0.24), (" lau", 0.48), ("n", 0.56), ("ch", 0.64), (" is", 0.88), (" Fri", 1.04), ("day", 1.2), (".", 1.36)].map(|(t, s)| (t.to_string(), s)).into();
+        let words = words(&tokens);
+        assert_eq!(words.iter().map(|w| (w.word.as_str(), w.start)).collect::<Vec<_>>(), [("The", 0.24), ("launch", 0.48), ("is", 0.88), ("Friday.", 1.04)]);
+        assert!(words_match("The launch is Friday.", &words));
+        // The other marker for the start of a word, and a first piece with none.
+        let marked: Vec<(String, f32)> = [("ok", 0.1), ("\u{2581}so", 0.5)].map(|(t, s)| (t.to_string(), s)).into();
+        assert_eq!(super::words(&marked).iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), ["ok", "so"]);
+        assert!(!words_match("ok then so", &super::words(&marked)));
+    }
+}
+
+fn build(config: &ParakeetConfig, hotwords: &[String]) -> Result<Recognizer, SttError> {
     let dir = &config.model_dir;
     let tokens = dir.join("tokens.txt");
     if !tokens.exists() {
@@ -92,7 +212,7 @@ fn build(config: &ParakeetConfig, hotwords: &[String]) -> Result<TransducerRecog
         cfg.bpe_vocab = bpe_vocab.to_string_lossy().into_owned();
     }
 
-    TransducerRecognizer::new(cfg).map_err(|e| SttError::Load(e.to_string()))
+    Recognizer::new(cfg).map_err(SttError::Load)
 }
 
 impl SttEngine for ParakeetEngine {
@@ -101,10 +221,17 @@ impl SttEngine for ParakeetEngine {
     }
 
     fn transcribe(&mut self, audio: &[f32], hints: &SttHints) -> Result<String, SttError> {
+        Ok(self.transcribe_timed(audio, hints)?.0)
+    }
+
+    fn transcribe_timed(&mut self, audio: &[f32], hints: &SttHints) -> Result<(String, Vec<TimedWord>), SttError> {
         if self.config.hotwords && hints.vocabulary != self.loaded_hotwords {
             self.recognizer = build(&self.config, &hints.vocabulary)?;
             self.loaded_hotwords = hints.vocabulary.clone();
         }
-        Ok(self.recognizer.transcribe(SAMPLE_RATE, audio).trim().to_string())
+        let (text, tokens) = self.recognizer.transcribe(audio);
+        let text = text.trim().to_string();
+        let words = Some(words(&tokens)).filter(|w| words_match(&text, w)).unwrap_or_default();
+        Ok((text, words))
     }
 }

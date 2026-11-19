@@ -357,6 +357,51 @@ impl NotesStore {
         })
     }
 
+    /// Change who a segment is attributed to.
+    pub fn set_segment_speaker(&self, id: i64, speaker: &str) -> Result<()> {
+        self.conn.execute("UPDATE segments SET speaker = ?2 WHERE id = ?1", params![id, speaker])?;
+        Ok(())
+    }
+
+    /// Replace one segment with several that cover the same time, for when
+    /// it turns out more than one person spoke in it. The first part keeps
+    /// the segment's id. Each part is (started_ms, ended_ms, speaker, raw, text).
+    pub fn split_segment(&self, id: i64, parts: &[(i64, i64, String, String, String)]) -> Result<Vec<Segment>> {
+        let Some((first, rest)) = parts.split_first() else { return Ok(Vec::new()) };
+        let meeting_id: i64 = self.conn.query_row("SELECT meeting_id FROM segments WHERE id = ?1", [id], |r| r.get(0))?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE segments SET started_ms = ?2, ended_ms = ?3, speaker = ?4, raw = ?5, text = ?6 WHERE id = ?1",
+            params![id, first.0, first.1, first.2, first.3, first.4],
+        )?;
+        let mut segments = vec![Segment {
+            id,
+            meeting_id,
+            started_ms: first.0,
+            ended_ms: first.1,
+            speaker: first.2.clone(),
+            raw: first.3.clone(),
+            text: first.4.clone(),
+        }];
+        for part in rest {
+            tx.execute(
+                "INSERT INTO segments (meeting_id, started_ms, ended_ms, speaker, raw, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![meeting_id, part.0, part.1, part.2, part.3, part.4],
+            )?;
+            segments.push(Segment {
+                id: tx.last_insert_rowid(),
+                meeting_id,
+                started_ms: part.0,
+                ended_ms: part.1,
+                speaker: part.2.clone(),
+                raw: part.3.clone(),
+                text: part.4.clone(),
+            });
+        }
+        tx.commit()?;
+        Ok(segments)
+    }
+
     /// Stop recording: set the end time, freeze the transcript, and mark the
     /// meeting as waiting for its summary.
     pub fn finish_meeting(&self, id: i64) -> Result<Meeting> {

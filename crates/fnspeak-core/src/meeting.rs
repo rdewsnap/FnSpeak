@@ -13,8 +13,8 @@
 
 use crate::notes::{NotesStore, Segment, SPEAKER_ME, SPEAKER_OTHERS};
 use crate::pipeline::Pipeline;
-use crate::speakers::{SpeakerLabeller, Voice};
-use crate::stt::SAMPLE_RATE;
+use crate::speakers::{speaker_label, split_words, Relabelling, SpeakerLabeller, Voice};
+use crate::stt::{TimedWord, SAMPLE_RATE};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -38,6 +38,19 @@ impl AudioSource {
 /// Turns one utterance into (raw, filtered) text.
 pub trait Transcriber: Send {
     fn transcribe(&mut self, audio: &[f32]) -> Result<(String, String), String>;
+
+    /// The same, plus when each word of the raw text starts, if that's
+    /// known: exactly the raw text's words in order, or none.
+    fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
+        let (raw, text) = self.transcribe(audio)?;
+        Ok((raw, text, Vec::new()))
+    }
+
+    /// The filtered text for part of an utterance's raw text, for when an
+    /// utterance is divided between speakers after the fact.
+    fn refilter(&mut self, raw: &str) -> String {
+        raw.to_string()
+    }
 }
 
 /// Transcribes through the engine's pipeline, sharing its speech model and
@@ -53,6 +66,16 @@ impl Transcriber for PipelineTranscriber {
     fn transcribe(&mut self, audio: &[f32]) -> Result<(String, String), String> {
         let mut pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         pipeline.transcribe_verbatim(audio, &self.context).map_err(|e| e.to_string())
+    }
+
+    fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
+        let mut pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        pipeline.transcribe_verbatim_timed(audio, &self.context).map_err(|e| e.to_string())
+    }
+
+    fn refilter(&mut self, raw: &str) -> String {
+        let pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        pipeline.filter_verbatim(raw).unwrap_or_else(|_| raw.to_string())
     }
 }
 
@@ -280,6 +303,11 @@ pub struct SessionReport {
     /// The far-side voices that were told apart, in the order they first
     /// spoke. Empty without a speaker labeller. In memory only.
     pub voices: Vec<Voice>,
+    /// Segments given to a different speaker once the whole meeting had
+    /// been heard.
+    pub relabelled: usize,
+    /// Segments divided between speakers at that point.
+    pub divided: usize,
 }
 
 /// One meeting being recorded. Feed it audio from any thread; call
@@ -305,7 +333,9 @@ impl MeetingSession {
         let (tx, rx) = mpsc::channel();
         let worker = thread::Builder::new()
             .name(format!("meeting-{meeting_id}"))
-            .spawn(move || Worker { meeting_id, store, transcriber, labeller, listener, report: SessionReport::default() }.run(rx, config))
+            .spawn(move || {
+                Worker { meeting_id, store, transcriber, labeller, listener, labelled: Vec::new(), report: SessionReport::default() }.run(rx, config)
+            })
             .expect("spawn meeting worker");
         MeetingSession { meeting_id, tx, worker: Some(worker) }
     }
@@ -343,6 +373,9 @@ struct Worker {
     /// Tells far-side voices apart; without one they're all "others".
     labeller: Option<Box<dyn SpeakerLabeller>>,
     listener: Option<Arc<dyn SegmentListener>>,
+    /// One entry per utterance the labeller was asked about, in that order:
+    /// the segment it became (unless storing failed) and its word times.
+    labelled: Vec<(Option<Segment>, Vec<TimedWord>)>,
     report: SessionReport,
 }
 
@@ -365,14 +398,19 @@ impl Worker {
             }
         }
         if let Some(labeller) = self.labeller.as_mut() {
+            // Everything has been heard now, so say again who said what.
+            let relabelling = labeller.second_pass();
             labeller.finish();
             self.report.voices = labeller.voices();
+            if let Some(relabelling) = relabelling {
+                self.relabel(relabelling);
+            }
         }
         self.report
     }
 
     fn handle(&mut self, source: AudioSource, utterance: Utterance) {
-        let (raw, text) = match self.transcriber.transcribe(&utterance.audio) {
+        let (raw, text, words) = match self.transcriber.transcribe_timed(&utterance.audio) {
             Ok(t) => t,
             Err(e) => return self.fail(e),
         };
@@ -381,6 +419,7 @@ impl Worker {
         }
         // Only speech that made it to text gets a voice: noise that
         // transcribed to nothing shouldn't count as someone speaking.
+        let labelled = source == AudioSource::System && self.labeller.is_some();
         let voice = match (source, self.labeller.as_mut()) {
             (AudioSource::System, Some(labeller)) => labeller.label(&utterance.audio, utterance.started_ms()),
             _ => None,
@@ -390,6 +429,9 @@ impl Worker {
             let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             store.append_segment(self.meeting_id, utterance.started_ms(), utterance.ended_ms(), speaker, &raw, &text)
         };
+        if labelled {
+            self.labelled.push((stored.as_ref().ok().cloned(), words));
+        }
         match stored {
             Ok(segment) => {
                 self.report.segments += 1;
@@ -399,6 +441,70 @@ impl Worker {
             }
             Err(e) => self.fail(e.to_string()),
         }
+    }
+
+    /// Put the second pass's answer into the stored transcript: a segment
+    /// goes to the voice that really spoke it, and one that two people spoke
+    /// is divided at the word where the voice changes. Without word times a
+    /// segment can't be divided, so it goes whole to whoever spoke most of it.
+    fn relabel(&mut self, relabelling: Relabelling) {
+        self.report.voices = relabelling.voices;
+        let labelled = std::mem::take(&mut self.labelled);
+        for ((segment, words), spans) in labelled.into_iter().zip(relabelling.spans) {
+            let Some(segment) = segment else { continue };
+            let mut parts: Vec<(i64, i64, String, String, String)> = Vec::new();
+            for piece in split_words(&words, &spans) {
+                let (from, to) = (segment.started_ms + piece.from_ms as i64, segment.started_ms + piece.to_ms as i64);
+                let raw = words[piece.words.clone()].iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ");
+                parts.push((from, to, speaker_label(piece.voice), raw, String::new()));
+            }
+            if parts.len() > 1 {
+                for part in parts.iter_mut() {
+                    part.4 = self.transcriber.refilter(&part.3);
+                }
+                // A part that filters down to nothing (all "um") stays with its neighbour.
+                while let Some(at) = parts.iter().position(|p| p.4.trim().is_empty()).filter(|_| parts.len() > 1) {
+                    let empty = parts.remove(at);
+                    let into = at.saturating_sub(1);
+                    let part = &mut parts[into];
+                    if at == 0 {
+                        part.0 = empty.0;
+                        part.3 = format!("{} {}", empty.3, part.3);
+                    } else {
+                        part.1 = empty.1;
+                        part.3 = format!("{} {}", part.3, empty.3);
+                    }
+                }
+            }
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            let done = match parts.as_slice() {
+                [] => Ok(()),
+                [one] if one.2 == segment.speaker => Ok(()),
+                [one] => store.set_segment_speaker(segment.id, &one.2).map(|_| self.report.relabelled += 1),
+                _ => {
+                    // The pieces cover exactly what the segment did.
+                    parts[0].0 = segment.started_ms;
+                    if let Some(last) = parts.last_mut() {
+                        last.1 = segment.ended_ms;
+                    }
+                    store.split_segment(segment.id, &parts).map(|added| {
+                        self.report.divided += 1;
+                        self.report.segments += added.len() - 1;
+                    })
+                }
+            };
+            drop(store);
+            if let Err(e) = done {
+                self.fail(e.to_string());
+            }
+        }
+        log::info!(
+            "meeting {}: speakers tidied after the meeting, {} voices, {} segments relabelled, {} divided",
+            self.meeting_id,
+            self.report.voices.len(),
+            self.report.relabelled,
+            self.report.divided
+        );
     }
 
     fn fail(&mut self, error: String) {
@@ -508,7 +614,7 @@ mod tests {
         }
         session.feed(AudioSource::Mic, tone(500));
         let report = session.finish();
-        assert_eq!(report, SessionReport { segments: 3, failures: 0, last_error: None, voices: vec![] });
+        assert_eq!(report, SessionReport { segments: 3, ..Default::default() });
 
         let segments = store.lock().unwrap().segments(meeting.id).unwrap();
         let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
@@ -578,6 +684,99 @@ mod tests {
         assert_eq!(segments(AudioSource::System, true), 2);
         assert_eq!(segments(AudioSource::System, false), 1);
         assert_eq!(segments(AudioSource::Mic, true), 1);
+    }
+
+    /// Hears "one two three four" in every utterance, a word a quarter of
+    /// a second, and labels everything Speaker 1 while the meeting runs.
+    struct FourWords {
+        timed: bool,
+    }
+    impl Transcriber for FourWords {
+        fn transcribe(&mut self, _audio: &[f32]) -> Result<(String, String), String> {
+            Ok(("um one two three four".into(), "One two three four".into()))
+        }
+        fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
+            let (raw, text) = self.transcribe(audio)?;
+            let words = if self.timed { raw.split(' ').enumerate().map(|(i, w)| TimedWord { word: w.into(), start: i as f32 * 0.25 }).collect() } else { Vec::new() };
+            Ok((raw, text, words))
+        }
+        fn refilter(&mut self, raw: &str) -> String {
+            raw.replace("um ", "").replace("um", "").to_uppercase()
+        }
+    }
+    /// Afterwards: the first utterance was Speaker 2's, and the second was
+    /// Speaker 1 for 0.6 s and then Speaker 2.
+    struct ThinksAgain(usize);
+    impl SpeakerLabeller for ThinksAgain {
+        fn label(&mut self, _audio: &[f32], _started_ms: i64) -> Option<String> {
+            self.0 += 1;
+            Some("Speaker 1".into())
+        }
+        fn second_pass(&mut self) -> Option<Relabelling> {
+            use crate::speakers::Span;
+            assert_eq!(self.0, 3, "asked once per far-side utterance");
+            let voice = |label: &str| Voice { label: label.into(), embedding: Vec::new(), utterances: 1 };
+            Some(Relabelling {
+                spans: vec![
+                    vec![Span { from_ms: 0, to_ms: 1400, voice: 1 }],
+                    vec![Span { from_ms: 0, to_ms: 600, voice: 0 }, Span { from_ms: 600, to_ms: 1400, voice: 1 }],
+                    vec![Span { from_ms: 0, to_ms: 1400, voice: 0 }],
+                ],
+                voices: vec![voice("Speaker 1"), voice("Speaker 2")],
+            })
+        }
+    }
+
+    fn tidied(timed: bool) -> (SessionReport, Vec<Segment>, String) {
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Standup", None, &[]).unwrap();
+        let session =
+            MeetingSession::start(meeting.id, store.clone(), Box::new(FourWords { timed }), Some(Box::new(ThinksAgain(0))), None, VadConfig::default());
+        let turn = concat(&[tone(1000), silence(1000)]);
+        session.feed(AudioSource::System, turn.clone());
+        session.feed(AudioSource::Mic, turn.clone());
+        session.feed(AudioSource::System, turn.clone());
+        session.feed(AudioSource::System, turn);
+        let report = session.finish();
+        let store = store.lock().unwrap();
+        let transcript = store.finish_meeting(meeting.id).unwrap().raw_transcript_md.unwrap_or_default();
+        (report, store.segments(meeting.id).unwrap(), transcript)
+    }
+
+    #[test]
+    fn speakers_are_corrected_when_the_meeting_ends() {
+        let (report, segments, transcript) = tidied(true);
+        let lines: Vec<(&str, &str, &str)> = segments.iter().map(|s| (s.speaker.as_str(), s.raw.as_str(), s.text.as_str())).collect();
+        assert_eq!(
+            lines,
+            [
+                ("Speaker 2", "um one two three four", "One two three four"),
+                ("me", "um one two three four", "One two three four"),
+                // Divided where the voice changed, each part filtered again. The
+                // "um" alone would have been an empty line, so it stays with "one two".
+                ("Speaker 1", "um one two", "ONE TWO"),
+                ("Speaker 2", "three four", "THREE FOUR"),
+                ("Speaker 1", "um one two three four", "One two three four"),
+            ]
+        );
+        // The parts cover the utterance they came from, end to end.
+        assert_eq!(segments[2].ended_ms, segments[3].started_ms);
+        assert_eq!(segments[3].started_ms - segments[2].started_ms, 600);
+        assert_eq!((report.segments, report.relabelled, report.divided, report.failures), (5, 1, 1, 0));
+        assert_eq!(report.voices.len(), 2);
+        // The saved transcript is written from the corrected segments.
+        assert!(transcript.contains("Speaker 2: One two three four"), "{transcript}");
+        assert!(transcript.contains("Speaker 2: THREE FOUR"), "{transcript}");
+    }
+
+    #[test]
+    fn without_word_times_an_utterance_keeps_one_speaker() {
+        let (report, segments, _) = tidied(false);
+        let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
+        // The second far-side utterance was mostly Speaker 2's, so all of it is.
+        assert_eq!(speakers, ["Speaker 2", "me", "Speaker 2", "Speaker 1"]);
+        assert!(segments.iter().all(|s| s.text == "One two three four"));
+        assert_eq!((report.segments, report.relabelled, report.divided), (4, 2, 0));
     }
 
     #[test]

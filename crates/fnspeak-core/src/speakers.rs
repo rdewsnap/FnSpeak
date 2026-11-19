@@ -7,7 +7,7 @@
 //! "Speaker 2". Nothing here knows names, and nothing is kept past the
 //! meeting: the fingerprints live in memory and go with the session.
 
-use crate::stt::SAMPLE_RATE;
+use crate::stt::{TimedWord, SAMPLE_RATE};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +38,34 @@ pub const MIN_FINGERPRINT_MS: u32 = 1500;
 /// The cost: someone who never says more than a few words at a time doesn't
 /// get a label of their own.
 pub const NEW_VOICE_MS: u32 = 4000;
+
+/// The pass after the meeting keeps a fingerprint of every utterance at least
+/// this long. That is shorter than the live labeller trusts on its own, but
+/// by then there are finished voices to compare it with.
+pub const SECOND_PASS_MIN_MS: u32 = 800;
+
+/// Long utterances are also fingerprinted in windows this long, this far
+/// apart, so the pass after the meeting can hear the voice change inside one.
+pub const WINDOW_MS: u32 = 1500;
+pub const WINDOW_HOP_MS: u32 = 750;
+
+fn samples(ms: u32) -> usize {
+    (ms as u64 * SAMPLE_RATE as u64 / 1000) as usize
+}
+
+/// Whether an utterance of `len` samples gets a fingerprint when the live
+/// labeller fingerprints from `min_fingerprint_ms`.
+pub fn fingerprinted(len: usize, min_fingerprint_ms: u32) -> bool {
+    len >= samples(min_fingerprint_ms.min(SECOND_PASS_MIN_MS))
+}
+
+/// Where each window of an utterance of `len` samples starts, in samples.
+/// None for an utterance too short to hold a change of voice.
+pub fn window_starts(len: usize) -> impl Iterator<Item = usize> {
+    let (window, hop) = (samples(WINDOW_MS), samples(WINDOW_HOP_MS));
+    let count = if len >= window + hop { (len - window) / hop + 1 } else { 0 };
+    (0..count).map(move |i| i * hop)
+}
 
 /// Past this many voices, new ones join their nearest match. A call rarely
 /// has more people talking, and a runaway count means the threshold is off.
@@ -98,6 +126,13 @@ pub trait SpeakerLabeller: Send {
     /// The meeting is over: nothing more will be labelled.
     fn finish(&mut self) {}
 
+    /// Now that everything has been heard, who really said each utterance.
+    /// One entry per call to [`label`](Self::label), in the same order.
+    /// `None` when there is nothing better to offer than the live labels.
+    fn second_pass(&mut self) -> Option<Relabelling> {
+        None
+    }
+
     /// The voices heard so far, in the order they first spoke.
     fn voices(&self) -> Vec<Voice> {
         Vec::new()
@@ -117,6 +152,9 @@ pub struct VoiceLabeller {
     clusters: Vec<Cluster>,
     /// The far-side voice that spoke last.
     last: Option<usize>,
+    /// What's kept of each utterance for the pass after the meeting.
+    heard: Vec<Heard>,
+    second: SecondPassConfig,
     diagnostics: Option<Diagnostics>,
 }
 
@@ -130,7 +168,13 @@ impl VoiceLabeller {
     }
 
     pub fn with_config(embedder: Box<dyn VoiceEmbedder>, config: LabellerConfig) -> Self {
-        VoiceLabeller { embedder, config, clusters: Vec::new(), last: None, diagnostics: None }
+        VoiceLabeller { embedder, config, clusters: Vec::new(), last: None, heard: Vec::new(), second: SecondPassConfig::default(), diagnostics: None }
+    }
+
+    /// Use these settings for the pass after the meeting.
+    pub fn with_second_pass(mut self, config: SecondPassConfig) -> Self {
+        self.second = config;
+        self
     }
 
     /// Also write how each utterance scored to `file`, for tuning
@@ -169,7 +213,13 @@ impl VoiceLabeller {
 impl SpeakerLabeller for VoiceLabeller {
     fn label(&mut self, audio: &[f32], started_ms: i64) -> Option<String> {
         let long_enough = audio.len() as u64 * 1000 >= self.config.min_fingerprint_ms as u64 * SAMPLE_RATE as u64;
-        let embedding = if long_enough { self.embedder.embed(audio).and_then(normalized) } else { None };
+        let fingerprint =
+            if fingerprinted(audio.len(), self.config.min_fingerprint_ms) { self.embedder.embed(audio).and_then(normalized) } else { None };
+        let windows = window_starts(audio.len()).map(|at| self.embedder.embed(&audio[at..at + samples(WINDOW_MS)]).and_then(normalized)).collect();
+        let duration_ms = (audio.len() as u64 * 1000 / SAMPLE_RATE as u64) as u32;
+        // The live label only trusts a fingerprint from a long enough utterance.
+        let embedding = fingerprint.clone().filter(|_| long_enough);
+        self.heard.push(Heard { duration_ms, fingerprint, windows });
         // Too short or unreadable: whoever spoke last, if anyone has.
         let mut decision = if long_enough { "unreadable" } else { "short" };
         let mut scores = Vec::new();
@@ -184,6 +234,14 @@ impl SpeakerLabeller for VoiceLabeller {
             diagnostics.turn(started_ms, duration_ms, decision, self.last, &scores, embedding);
         }
         self.last.map(speaker_label)
+    }
+
+    fn second_pass(&mut self) -> Option<Relabelling> {
+        let relabelling = second_pass(&self.heard, &self.second)?;
+        if let Some(diagnostics) = self.diagnostics.as_mut() {
+            diagnostics.second_pass(&relabelling);
+        }
+        Some(relabelling)
     }
 
     fn finish(&mut self) {
@@ -262,6 +320,15 @@ impl Diagnostics {
         self.turns += 1;
     }
 
+    fn second_pass(&mut self, relabelling: &Relabelling) {
+        let mut out = String::from("\n# after the meeting: turn, then each stretch of it as from_ms-to_ms and who it went to\n");
+        for (turn, spans) in relabelling.spans.iter().enumerate() {
+            let stretches: Vec<String> = spans.iter().map(|s| format!("{}-{} {}", s.from_ms, s.to_ms, speaker_label(s.voice))).collect();
+            out.push_str(&format!("{turn}\t{}\n", stretches.join(", ")));
+        }
+        self.append(&out);
+    }
+
     fn finish(&mut self, voices: &[Voice]) {
         let mut out = String::from("\n# voices: label, utterances fingerprinted into it, then its similarity to each voice\n");
         for voice in voices {
@@ -276,6 +343,385 @@ impl Diagnostics {
         self.append(&out);
         self.fingerprints.clear();
     }
+}
+
+/// What's kept of one far-side utterance once it has been labelled live:
+/// how long it was and its fingerprints. Never the audio.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Heard {
+    pub duration_ms: u32,
+    /// Of the whole utterance, unit length.
+    pub fingerprint: Option<Vec<f32>>,
+    /// One per [`window_starts`], unit length.
+    pub windows: Vec<Option<Vec<f32>>>,
+}
+
+/// The knobs of [`second_pass`], set from recorded meetings with known
+/// speakers (see `fnspeak-diarize`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SecondPassConfig {
+    /// Groups of utterances are joined while they're at least this alike on
+    /// average. Touchy either side: lower folds people who sound alike into
+    /// one, higher leaves one person as several.
+    pub cut: f32,
+    /// Only utterances this long shape the groups. Shorter ones are told
+    /// where they belong afterwards.
+    pub seed_ms: u32,
+    /// A group with less speech than this isn't a person: mostly it's two
+    /// people caught in the same utterances.
+    pub min_group_ms: u32,
+    /// In a short meeting that would be most of what anyone said, so there
+    /// the bar is this share of the speech that shaped the groups.
+    pub min_group_share: f32,
+    /// But however short the meeting, a voice needs this much: two long
+    /// utterances' worth. Lower and one person on the far side of a call
+    /// turns into two.
+    pub min_group_floor_ms: u32,
+    /// Inside an utterance, nobody speaks for less than this.
+    pub min_run_ms: u32,
+    /// Inside an utterance, another voice has to beat the utterance's own by
+    /// this share to take a stretch of it.
+    pub margin: f32,
+    /// Grouping costs the cube of this, so past it only the longest
+    /// utterances shape the groups.
+    pub max_seeds: usize,
+}
+
+impl Default for SecondPassConfig {
+    fn default() -> Self {
+        SecondPassConfig { cut: 0.5, seed_ms: 3000, min_group_ms: 20_000, min_group_share: 0.03, min_group_floor_ms: 6000, min_run_ms: 1000, margin: 0.1, max_seeds: 1000 }
+    }
+}
+
+/// Part of an utterance that one voice spoke. Times count from the start of
+/// the utterance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub from_ms: u32,
+    pub to_ms: u32,
+    /// Index into [`Relabelling::voices`]; [`speaker_label`] names it.
+    pub voice: usize,
+}
+
+/// The outcome of [`second_pass`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Relabelling {
+    /// For each utterance, who spoke which part of it, in order. Most have
+    /// one span covering all of it.
+    pub spans: Vec<Vec<Span>>,
+    /// The voices, numbered in the order they first speak.
+    pub voices: Vec<Voice>,
+}
+
+/// Label a whole meeting's utterances again, now that all of it has been
+/// heard. The live labeller has to decide as each utterance arrives, so who
+/// speaks first shapes every voice after it. Here the long utterances are
+/// grouped all at once, each utterance goes to the group it's nearest, and
+/// the windows inside a long utterance show where the voice changes.
+///
+/// `None` when no utterance has a fingerprint.
+pub fn second_pass(heard: &[Heard], config: &SecondPassConfig) -> Option<Relabelling> {
+    let dims = heard.iter().find_map(|h| h.fingerprint.as_ref())?.len();
+    let print = |i: usize| heard[i].fingerprint.as_deref().filter(|f| f.len() == dims);
+    let seconds = |i: usize| heard[i].duration_ms as f32 / 1000.0;
+    let prints: Vec<usize> = (0..heard.len()).filter(|&i| print(i).is_some()).collect();
+    let mut seeds: Vec<usize> = prints.iter().copied().filter(|&i| heard[i].duration_ms >= config.seed_ms).collect();
+    if seeds.len() > config.max_seeds {
+        seeds.sort_by_key(|&i| std::cmp::Reverse(heard[i].duration_ms));
+        seeds.truncate(config.max_seeds);
+        seeds.sort_unstable();
+    }
+
+    // Too little to tell anyone apart: one voice.
+    if seeds.len() < 2 {
+        let mut sum = vec![0.0; dims];
+        for &i in &prints {
+            add(&mut sum, print(i)?, seconds(i));
+        }
+        let spans = heard.iter().map(|h| vec![Span { from_ms: 0, to_ms: h.duration_ms, voice: 0 }]).collect();
+        let voice = Voice { label: speaker_label(0), embedding: normalized(sum).unwrap_or_default(), utterances: prints.len() };
+        return Some(Relabelling { spans, voices: vec![voice] });
+    }
+
+    let vectors: Vec<&[f32]> = seeds.iter().filter_map(|&i| print(i)).collect();
+    let mut groups: Vec<Vec<usize>> = cluster(&vectors, config.cut).into_iter().map(|g| g.into_iter().map(|at| seeds[at]).collect()).collect();
+    let spoken = |g: &Vec<usize>| g.iter().map(|&i| heard[i].duration_ms as u64).sum::<u64>();
+    let all: u64 = groups.iter().map(spoken).sum();
+    let least = (config.min_group_ms as u64).min(((config.min_group_share as f64 * all as f64) as u64).max(config.min_group_floor_ms as u64));
+    if groups.iter().any(|g| spoken(g) >= least) {
+        groups.retain(|g| spoken(g) >= least);
+    } else {
+        let biggest = groups.iter().map(spoken).max().unwrap_or(0);
+        let at = groups.iter().position(|g| spoken(g) == biggest).unwrap_or(0);
+        groups = vec![groups.swap_remove(at)];
+    }
+
+    // Each group's voice: its utterances' fingerprints, weighted by length.
+    let mut voices: Vec<Vec<f32>> = groups
+        .iter()
+        .map(|g| {
+            let mut sum = vec![0.0; dims];
+            g.iter().for_each(|&i| add(&mut sum, print(i).unwrap_or(&[]), seconds(i)));
+            sum
+        })
+        .collect();
+    // Every fingerprinted utterance goes to its nearest voice, and the long
+    // ones then say what that voice is. Twice, so strays settle.
+    let mut labels: Vec<Option<usize>> = vec![None; heard.len()];
+    for _ in 0..2 {
+        let unit: Vec<Vec<f32>> = voices.iter().map(|v| normalized(v.clone()).unwrap_or_else(|| vec![0.0; dims])).collect();
+        let mut sums = vec![vec![0.0; dims]; voices.len()];
+        for &i in &prints {
+            let Some(fingerprint) = print(i) else { continue };
+            let voice = nearest(&unit, fingerprint);
+            labels[i] = Some(voice);
+            if heard[i].duration_ms >= config.seed_ms {
+                add(&mut sums[voice], fingerprint, seconds(i));
+            }
+        }
+        voices = sums;
+    }
+    let unit: Vec<Vec<f32>> = voices.iter().map(|v| normalized(v.clone()).unwrap_or_else(|| vec![0.0; dims])).collect();
+
+    // An utterance with no fingerprint goes with the one before it, or
+    // failing that the first one after.
+    let mut last = None;
+    for label in labels.iter_mut() {
+        *label = label.or(last);
+        last = *label;
+    }
+    let mut next = None;
+    for label in labels.iter_mut().rev() {
+        *label = label.or(next);
+        next = *label;
+    }
+
+    let mut spans: Vec<Vec<Span>> =
+        heard.iter().zip(&labels).map(|(h, own)| stretches(h, own.unwrap_or(0), &unit, dims, config)).collect();
+
+    // Number the voices in the order they first speak, dropping any that
+    // ended up with nothing.
+    let mut order: Vec<usize> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    for utterance in spans.iter_mut() {
+        for span in utterance.iter_mut() {
+            let at = order.iter().position(|&v| v == span.voice).unwrap_or_else(|| {
+                order.push(span.voice);
+                counts.push(0);
+                order.len() - 1
+            });
+            span.voice = at;
+        }
+        if let Some(most) = utterance.iter().max_by_key(|s| s.to_ms - s.from_ms) {
+            counts[most.voice] += 1;
+        }
+    }
+    let voices = order
+        .iter()
+        .zip(&counts)
+        .enumerate()
+        .map(|(at, (&was, &utterances))| Voice { label: speaker_label(at), embedding: unit[was].clone(), utterances })
+        .collect();
+    Some(Relabelling { spans, voices })
+}
+
+/// The words of one utterance that go to one voice, and when in the
+/// utterance that stretch runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub voice: usize,
+    /// Which of the utterance's words. Empty when there are no word times.
+    pub words: std::ops::Range<usize>,
+    pub from_ms: u32,
+    pub to_ms: u32,
+}
+
+/// Divide an utterance's words between the voices [`second_pass`] heard in
+/// it. A word goes with the span it starts in. A span no word starts in is
+/// dropped, and neighbours left with the same voice are joined, so each piece
+/// has words and the pieces cover the utterance end to end.
+///
+/// Without word times the utterance can't be cut: it comes back as one piece
+/// for the voice that spoke most of it.
+pub fn split_words(words: &[TimedWord], spans: &[Span]) -> Vec<Piece> {
+    let (Some(first), Some(last)) = (spans.first(), spans.last()) else { return Vec::new() };
+    if words.is_empty() || spans.len() == 1 {
+        let mut spoke: Vec<(usize, u32)> = Vec::new();
+        for span in spans {
+            match spoke.iter_mut().find(|s| s.0 == span.voice) {
+                Some(s) => s.1 += span.to_ms - span.from_ms,
+                None => spoke.push((span.voice, span.to_ms - span.from_ms)),
+            }
+        }
+        // The first of the voices that spoke longest.
+        let most = spoke.iter().map(|s| s.1).max().unwrap_or(0);
+        let voice = spoke.iter().find(|s| s.1 == most).map_or(first.voice, |s| s.0);
+        return vec![Piece { voice, words: 0..words.len(), from_ms: first.from_ms, to_ms: last.to_ms }];
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let ms = (word.start.max(0.0) * 1000.0) as u32;
+        let span = spans.iter().find(|s| ms < s.to_ms).unwrap_or(last);
+        match pieces.last_mut() {
+            Some(piece) if piece.voice == span.voice => piece.words.end = at + 1,
+            _ => pieces.push(Piece { voice: span.voice, words: at..at + 1, from_ms: span.from_ms, to_ms: last.to_ms }),
+        }
+    }
+    // End to end: each piece runs until the next begins.
+    if let Some(piece) = pieces.first_mut() {
+        piece.from_ms = first.from_ms;
+    }
+    for at in 1..pieces.len() {
+        pieces[at - 1].to_ms = pieces[at].from_ms;
+    }
+    pieces
+}
+
+/// Join fingerprints into groups: the two groups most alike on average are
+/// merged, over and over, until the closest pair is less than `cut` alike.
+/// Returns indices into `vectors`.
+fn cluster(vectors: &[&[f32]], cut: f32) -> Vec<Vec<usize>> {
+    let n = vectors.len();
+    // Between two groups: the sum of how alike each pair across them is.
+    let mut alike = vec![0f32; n * n];
+    for a in 0..n {
+        for b in a + 1..n {
+            let dot: f32 = vectors[a].iter().zip(vectors[b]).map(|(x, y)| x * y).sum();
+            alike[a * n + b] = dot;
+            alike[b * n + a] = dot;
+        }
+    }
+    let mut members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
+    let mut alive: Vec<usize> = (0..n).collect();
+    while alive.len() > 1 {
+        let mut best = (f32::NEG_INFINITY, 0, 0);
+        for (at, &a) in alive.iter().enumerate() {
+            for &b in &alive[at + 1..] {
+                let average = alike[a * n + b] / (members[a].len() * members[b].len()) as f32;
+                if average > best.0 {
+                    best = (average, a, b);
+                }
+            }
+        }
+        let (average, a, b) = best;
+        if average < cut {
+            break;
+        }
+        let moved = std::mem::take(&mut members[b]);
+        members[a].extend(moved);
+        for &x in alive.iter().filter(|&&x| x != a && x != b) {
+            alike[a * n + x] += alike[b * n + x];
+            alike[x * n + a] = alike[a * n + x];
+        }
+        alive.retain(|&x| x != b);
+    }
+    alive.into_iter().map(|a| std::mem::take(&mut members[a])).collect()
+}
+
+/// Who spoke which part of one utterance. Mostly `own`, the voice the whole
+/// utterance is nearest to. Each window says which voice it sounds like,
+/// loudest in its middle; where another voice clearly leads for long enough,
+/// that stretch is theirs.
+fn stretches(heard: &Heard, own: usize, voices: &[Vec<f32>], dims: usize, config: &SecondPassConfig) -> Vec<Span> {
+    let whole = vec![Span { from_ms: 0, to_ms: heard.duration_ms, voice: own }];
+    // Ten milliseconds a step.
+    const STEP_MS: u32 = 10;
+    let steps = (heard.duration_ms / STEP_MS) as usize;
+    if voices.len() < 2 || steps == 0 || heard.windows.iter().all(Option::is_none) {
+        return whole;
+    }
+    let mut votes = vec![vec![0f32; steps]; voices.len()];
+    let mut covered = vec![false; steps];
+    for (at, window) in heard.windows.iter().enumerate() {
+        let Some(window) = window.as_deref().filter(|w| w.len() == dims) else { continue };
+        let from = (at as u32 * WINDOW_HOP_MS / STEP_MS) as usize;
+        let to = (from + (WINDOW_MS / STEP_MS) as usize).min(steps);
+        if from >= to {
+            continue;
+        }
+        let width = to - from;
+        for (voice, votes) in voices.iter().zip(votes.iter_mut()) {
+            let score: f32 = window.iter().zip(voice).map(|(x, y)| x * y).sum();
+            for (step, vote) in votes[from..to].iter_mut().enumerate() {
+                // A raised cosine: the middle of a window counts most.
+                let weight = if width > 2 { 0.5 - 0.5 * (std::f32::consts::TAU * (step + 1) as f32 / (width + 1) as f32).cos() } else { 1.0 };
+                *vote += score * weight;
+            }
+        }
+        covered[from..to].iter_mut().for_each(|c| *c = true);
+    }
+    let mut who: Vec<usize> = (0..steps)
+        .map(|step| {
+            if !covered[step] {
+                return own;
+            }
+            let (mut best, mut leader) = (f32::NEG_INFINITY, own);
+            for (voice, votes) in votes.iter().enumerate() {
+                if votes[step] > best {
+                    (best, leader) = (votes[step], voice);
+                }
+            }
+            if best - votes[own][step] > config.margin * best.max(1e-6) { leader } else { own }
+        })
+        .collect();
+
+    // Nobody speaks for less than min_run_ms: the shortest stretch goes to
+    // the longer of its neighbours, until none is that short.
+    let shortest_allowed = (config.min_run_ms / STEP_MS) as usize;
+    loop {
+        let runs = runs(&who);
+        if runs.len() < 2 {
+            break;
+        }
+        let length = |r: &(usize, usize)| r.1 - r.0;
+        let at = (0..runs.len()).min_by_key(|&i| length(&runs[i])).unwrap_or(0);
+        if length(&runs[at]) >= shortest_allowed {
+            break;
+        }
+        let left = at.checked_sub(1).map(|i| length(&runs[i]));
+        let right = runs.get(at + 1).map(length);
+        let takes = if left >= right { who[runs[at].0 - 1] } else { who[runs[at].1] };
+        who[runs[at].0..runs[at].1].iter_mut().for_each(|w| *w = takes);
+    }
+    let runs = runs(&who);
+    let last = runs.len() - 1;
+    runs.iter()
+        .enumerate()
+        .map(|(i, &(from, to))| Span {
+            from_ms: from as u32 * STEP_MS,
+            to_ms: if i == last { heard.duration_ms } else { to as u32 * STEP_MS },
+            voice: who[from],
+        })
+        .collect()
+}
+
+/// The stretches of equal values in `who`, as (from, to) with `to` exclusive.
+fn runs(who: &[usize]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut from = 0;
+    for at in 1..=who.len() {
+        if at == who.len() || who[at] != who[from] {
+            runs.push((from, at));
+            from = at;
+        }
+    }
+    runs
+}
+
+fn add(sum: &mut [f32], vector: &[f32], weight: f32) {
+    sum.iter_mut().zip(vector).for_each(|(s, v)| *s += v * weight);
+}
+
+/// The first of `voices` (unit length) that `fingerprint` is most like.
+fn nearest(voices: &[Vec<f32>], fingerprint: &[f32]) -> usize {
+    let (mut best, mut at) = (f32::NEG_INFINITY, 0);
+    for (i, voice) in voices.iter().enumerate() {
+        let score: f32 = voice.iter().zip(fingerprint).map(|(x, y)| x * y).sum();
+        if score > best {
+            (best, at) = (score, i);
+        }
+    }
+    at
 }
 
 fn row(scores: &[f32]) -> String {
@@ -395,6 +841,7 @@ pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     /// Reads the fingerprint straight out of the audio's first three samples.
     struct FirstSamples;
@@ -470,6 +917,164 @@ mod tests {
         assert_eq!(l.label(&utterance(BEN, 2000), 0).as_deref(), Some("Speaker 2"));
         assert_eq!(l.label(&utterance(ANA_AGAIN, 2000), 0).as_deref(), Some("Speaker 1"));
         assert_eq!(l.voices().iter().map(|v| v.utterances).collect::<Vec<_>>(), [2, 2]);
+    }
+
+    /// A fingerprint that's mostly `voice`, nudged so no two are identical.
+    fn print(voice: [f32; 3], nudge: f32) -> Option<Vec<f32>> {
+        normalized(vec![voice[0] + nudge, voice[1] - nudge / 2.0, voice[2] + nudge / 3.0])
+    }
+
+    fn said(voice: [f32; 3], ms: u32, nudge: f32) -> Heard {
+        Heard { duration_ms: ms, fingerprint: print(voice, nudge), windows: Vec::new() }
+    }
+
+    fn voices_of(relabelling: &Relabelling) -> Vec<usize> {
+        relabelling.spans.iter().map(|spans| spans[0].voice).collect()
+    }
+
+    #[test]
+    fn second_pass_groups_the_whole_meeting_at_once() {
+        let unheard = Heard { duration_ms: 500, fingerprint: None, windows: Vec::new() };
+        let heard = vec![
+            unheard.clone(),
+            said(ANA, 9000, 0.00),
+            said(BEN, 8000, 0.02),
+            said(ANA, 7000, 0.04),
+            unheard.clone(),
+            said(BEN, 9000, -0.03),
+            // Too short to shape a voice, long enough to be told whose it is.
+            said(BEN, 1000, 0.05),
+            said(ANA, 8000, -0.02),
+            said(BEN, 6000, 0.01),
+        ];
+        let relabelling = second_pass(&heard, &SecondPassConfig::default()).unwrap();
+        // Numbered in the order they first speak. The one nobody could
+        // fingerprint goes with the utterance before it, or the first after.
+        assert_eq!(voices_of(&relabelling), [0, 0, 1, 0, 0, 1, 1, 0, 1]);
+        assert!(relabelling.spans.iter().zip(&heard).all(|(s, h)| s.len() == 1 && s[0].from_ms == 0 && s[0].to_ms == h.duration_ms));
+        assert_eq!(relabelling.voices.iter().map(|v| v.label.as_str()).collect::<Vec<_>>(), ["Speaker 1", "Speaker 2"]);
+        assert_eq!(relabelling.voices.iter().map(|v| v.utterances).collect::<Vec<_>>(), [5, 4]);
+        assert!(cosine(&relabelling.voices[1].embedding, &BEN) > 0.95);
+
+        // Who speaks first doesn't change who is grouped with whom.
+        let backwards: Vec<Heard> = heard.iter().rev().cloned().collect();
+        let other = second_pass(&backwards, &SecondPassConfig::default()).unwrap();
+        assert_eq!(voices_of(&other), [0, 1, 0, 0, 0, 1, 0, 1, 1]);
+    }
+
+    #[test]
+    fn second_pass_folds_a_scrap_of_a_voice_into_its_nearest() {
+        // Twelve seconds of something between Ana and Cat, in a meeting of
+        // eight minutes, isn't a person.
+        let between = [0.45, 0.0, 0.9];
+        let mut heard = vec![said(between, 6000, 0.0)];
+        for i in 0..16 {
+            heard.push(said(ANA, 15_000, 0.002 * i as f32));
+            heard.push(said(BEN, 15_000, 0.002 * i as f32));
+        }
+        heard.push(said(between, 6000, 0.02));
+        let relabelling = second_pass(&heard, &SecondPassConfig::default()).unwrap();
+        assert_eq!(relabelling.voices.len(), 2);
+        assert_eq!((relabelling.spans[0][0].voice, relabelling.spans[1][0].voice, relabelling.spans[33][0].voice), (0, 0, 0));
+        // With enough of it, it is one.
+        let more: Vec<Heard> = heard.iter().cloned().chain((0..4).map(|i| said(between, 6000, 0.01 * i as f32))).collect();
+        assert_eq!(second_pass(&more, &SecondPassConfig::default()).unwrap().voices.len(), 3);
+        // And in a meeting of a minute, twelve seconds is someone.
+        let short: Vec<Heard> = [&heard[..5], &heard[33..]].concat();
+        assert_eq!(second_pass(&short, &SecondPassConfig::default()).unwrap().voices.len(), 3);
+    }
+
+    #[test]
+    fn second_pass_with_little_to_go_on() {
+        assert_eq!(second_pass(&[], &SecondPassConfig::default()), None);
+        let unheard = Heard { duration_ms: 500, fingerprint: None, windows: Vec::new() };
+        assert_eq!(second_pass(&[unheard.clone(), unheard.clone()], &SecondPassConfig::default()), None);
+        // One long utterance can't be told from anything: everyone is one voice.
+        let relabelling = second_pass(&[unheard, said(ANA, 5000, 0.0), said(BEN, 2000, 0.0)], &SecondPassConfig::default()).unwrap();
+        assert_eq!(voices_of(&relabelling), [0, 0, 0]);
+        assert_eq!(relabelling.voices.len(), 1);
+    }
+
+    #[test]
+    fn second_pass_finds_the_voice_changing_inside_an_utterance() {
+        let windows = |voices: &[[f32; 3]]| voices.iter().enumerate().map(|(i, v)| print(*v, 0.01 * i as f32)).collect::<Vec<_>>();
+        let mut heard = vec![said(ANA, 12_000, 0.0), said(BEN, 12_000, 0.0), said(ANA, 12_000, 0.02), said(BEN, 12_000, 0.02)];
+        // Six seconds, seven windows: Ana for the first half, Ben for the rest.
+        heard.push(Heard { duration_ms: 6000, fingerprint: print(ANA, 0.3), windows: windows(&[ANA, ANA, ANA, BEN, BEN, BEN, BEN]) });
+        // Ben is heard in one window in the middle of Ana: under a second of lead, so no change.
+        heard.push(Heard { duration_ms: 6000, fingerprint: print(ANA, 0.1), windows: windows(&[ANA, ANA, ANA, BEN, ANA, ANA, ANA]) });
+        // The whole utterance sounded most like Ben, but its windows are all Ana's.
+        heard.push(Heard { duration_ms: 6000, fingerprint: print(BEN, 0.0), windows: windows(&[ANA; 7]) });
+        let relabelling = second_pass(&heard, &SecondPassConfig::default()).unwrap();
+
+        let changed = &relabelling.spans[4];
+        assert_eq!(changed.iter().map(|s| s.voice).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!((changed[0].from_ms, changed[1].to_ms), (0, 6000));
+        assert_eq!(changed[0].to_ms, changed[1].from_ms);
+        assert!((2200..=3400).contains(&changed[0].to_ms), "changed at {} ms", changed[0].to_ms);
+        assert_eq!(relabelling.spans[5], [Span { from_ms: 0, to_ms: 6000, voice: 0 }]);
+        assert_eq!(relabelling.spans[6], [Span { from_ms: 0, to_ms: 6000, voice: 0 }]);
+    }
+
+    #[test]
+    fn words_go_with_the_voice_that_was_speaking() {
+        let word = |w: &str, start: f32| TimedWord { word: w.into(), start };
+        let words = [word("so", 0.1), word("we", 0.4), word("ship", 0.8), word("friday", 1.3), word("yes", 2.6), word("agreed", 3.1), word("good", 5.2)];
+        let spans = [
+            Span { from_ms: 0, to_ms: 2000, voice: 0 },
+            Span { from_ms: 2000, to_ms: 4000, voice: 1 },
+            // Nobody's words start in here, so it isn't a piece of its own.
+            Span { from_ms: 4000, to_ms: 5000, voice: 2 },
+            Span { from_ms: 5000, to_ms: 6000, voice: 0 },
+        ];
+        let pieces = split_words(&words, &spans);
+        assert_eq!(
+            pieces,
+            [
+                Piece { voice: 0, words: 0..4, from_ms: 0, to_ms: 2000 },
+                Piece { voice: 1, words: 4..6, from_ms: 2000, to_ms: 5000 },
+                Piece { voice: 0, words: 6..7, from_ms: 5000, to_ms: 6000 },
+            ]
+        );
+        // Neighbours with the same voice once the wordless stretch is gone: one piece.
+        let back = [spans[0], Span { voice: 0, ..spans[1] }];
+        assert_eq!(split_words(&words[..6], &back), [Piece { voice: 0, words: 0..6, from_ms: 0, to_ms: 4000 }]);
+        // No word times: the utterance can't be cut, and goes to whoever spoke most of it.
+        let mostly_ben = [Span { from_ms: 0, to_ms: 2000, voice: 0 }, Span { from_ms: 2000, to_ms: 6000, voice: 1 }];
+        assert_eq!(split_words(&[], &mostly_ben), [Piece { voice: 1, words: 0..0, from_ms: 0, to_ms: 6000 }]);
+        assert!(split_words(&words, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_labeller_keeps_fingerprints_and_never_audio() {
+        struct Counting(Arc<Mutex<Vec<usize>>>);
+        impl VoiceEmbedder for Counting {
+            fn embed(&mut self, audio: &[f32]) -> Option<Vec<f32>> {
+                self.0.lock().unwrap().push(audio.len());
+                Some(vec![1.0, 0.0, 0.0])
+            }
+        }
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut l = VoiceLabeller::new(Box::new(Counting(asked.clone())));
+        // Under 0.8 s: nothing. Up to 2.25 s: the whole utterance only.
+        l.label(&utterance(ANA, 700), 0);
+        l.label(&utterance(ANA, 1000), 0);
+        l.label(&utterance(ANA, 2000), 0);
+        assert_eq!(*asked.lock().unwrap(), [16_000, 32_000]);
+        // Six seconds: the whole of it and seven windows of a second and a half.
+        asked.lock().unwrap().clear();
+        l.label(&utterance(ANA, 6000), 0);
+        assert_eq!(*asked.lock().unwrap(), [vec![96_000], vec![24_000; 7]].concat());
+        assert_eq!(l.heard.iter().map(|h| (h.duration_ms, h.fingerprint.is_some(), h.windows.len())).collect::<Vec<_>>(), [
+            (700, false, 0),
+            (1000, true, 0),
+            (2000, true, 0),
+            (6000, true, 7)
+        ]);
+        // One answer per utterance, in order.
+        let relabelling = l.second_pass().unwrap();
+        assert_eq!(relabelling.spans.len(), 4);
+        assert_eq!(relabelling.voices.len(), 1);
     }
 
     #[test]
