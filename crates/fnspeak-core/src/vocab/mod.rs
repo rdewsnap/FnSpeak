@@ -265,6 +265,15 @@ impl VocabIndex {
                 })?;
                 for row in rows {
                     let (term, term_norm) = row?;
+                    // A term that only sounds like everyday words doesn't get to
+                    // replace them, and one everyday word isn't capitalized into a
+                    // name: "been" is not "Ben", "rock" is not "Rock". Words that
+                    // spell out a term still join ("git hub" → "GitHub"), unless
+                    // one is a contraction ("I'm an" is not "Iman").
+                    let joins = norm == term_norm && n > 1 && !heard.contains(['\'', '’']);
+                    if !joins && learn::is_everyday_speech(text, start, end) {
+                        continue;
+                    }
                     if let Some(score) = score_match(heard, &norm, n, &term, &term_norm) {
                         candidates.push(Suggestion {
                             start,
@@ -759,6 +768,33 @@ mod tests {
         let v = index();
         assert!(v.suggest("I'm heading home now").unwrap().is_empty());
         assert!(v.suggest("you can do that").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_does_not_replace_everyday_words_that_sound_like_it() {
+        if !std::path::Path::new("/usr/share/dict/words").exists() {
+            return;
+        }
+        let mut v = VocabIndex::in_memory().unwrap();
+        v.add_terms(Source::Contact, ["Ben", "Trey", "Tom", "Andrew", "Rel", "Marc"]).unwrap();
+        for said in [
+            "that's been the big role of government",
+            "we try to educate everyone",
+            "it seems to me",
+            "and we're continually putting into those",
+            "I'm not real sure",
+            "money be no object",
+        ] {
+            let s = v.suggest(said).unwrap();
+            assert_eq!(apply_suggestions(said, &s, AUTO_APPLY_SCORE), said, "{s:?}");
+        }
+        // Written as a name mid-sentence, it is one, and may still be matched.
+        assert!(v.suggest("I asked Mark about it").unwrap().iter().any(|s| s.term == "Marc"));
+        assert!(v.suggest("there's a mark on it").unwrap().is_empty());
+        v.add_terms(Source::Contact, ["Mom", "Rock", "Iman"]).unwrap();
+        for said in ["I called my mom about the rock", "I'm an engineer"] {
+            assert!(v.suggest(said).unwrap().is_empty(), "{said}");
+        }
     }
 
     #[test]

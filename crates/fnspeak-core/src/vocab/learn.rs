@@ -331,6 +331,39 @@ pub fn is_ordinary_phrase(text: &str) -> bool {
         })
 }
 
+/// True when the words at `start..end` of `text` are everyday speech as the
+/// recogniser wrote them: every word is one a dictionary has, counting plain
+/// endings ("seems", "walked", "countries") and contractions ("we're",
+/// "don't"), and it didn't write them as a name. A term that only sounds
+/// like such words is no reason to rewrite them: "been" is not "Ben", "try"
+/// is not "Trey", "to me" is not "Tom".
+pub fn is_everyday_speech(text: &str, start: usize, end: usize) -> bool {
+    let heard = &text[start..end];
+    let words = word_spans(heard);
+    if words.is_empty() || !words.iter().all(|&(s, e)| is_everyday_word(&heard[s..e].to_lowercase())) {
+        return false;
+    }
+    // Capitalized in the middle of a sentence: the recogniser heard a name.
+    !(looks_like_name(heard) && !at_sentence_start(text, start))
+}
+
+fn is_everyday_word(word: &str) -> bool {
+    let known = |w: &str| common_words().contains(w) || system_words().contains(w);
+    if known(word) || matches!(word, "i" | "a") {
+        return true;
+    }
+    if word.strip_suffix("n't").is_some_and(known) {
+        return true;
+    }
+    let stem = word.split(['\'', '’']).next().unwrap_or(word);
+    if stem.len() < word.len() && (known(stem) || stem == "i") {
+        return true;
+    }
+    [("ies", "y"), ("es", ""), ("s", ""), ("ed", ""), ("d", ""), ("ing", ""), ("ing", "e"), ("ly", "")]
+        .iter()
+        .any(|(suffix, add)| stem.strip_suffix(suffix).is_some_and(|base| base.len() >= 2 && known(&format!("{base}{add}"))))
+}
+
 /// Capitalized or mixed-case words, the way names and products are written:
 /// "Corvane", "Priya Raman", "Marrow", "iOS".
 pub fn looks_like_name(text: &str) -> bool {
