@@ -82,7 +82,25 @@ impl Default for VadConfig {
     }
 }
 
+/// With voices being told apart, far-side audio is cut at shorter pauses
+/// and into shorter stretches. An utterance gets one speaker label, and at
+/// the usual pause people who answer each other quickly land in the same
+/// utterance, which then goes to whoever spoke most of it and muddies that
+/// voice for later matches. Cutting finer about halves the speech given to
+/// the wrong person, for slightly worse transcription of each piece.
+pub const FAR_SIDE_END_SILENCE_MS: u32 = 400;
+pub const FAR_SIDE_MAX_UTTERANCE_MS: u32 = 15_000;
+
 impl VadConfig {
+    /// This config, cut finer for far-side audio whose voices are labelled.
+    pub fn far_side(self) -> Self {
+        VadConfig {
+            end_silence_ms: self.end_silence_ms.min(FAR_SIDE_END_SILENCE_MS),
+            max_utterance_ms: self.max_utterance_ms.min(FAR_SIDE_MAX_UTTERANCE_MS),
+            ..self
+        }
+    }
+
     fn samples(&self, ms: u32) -> usize {
         (ms as u64 * SAMPLE_RATE as u64 / 1000) as usize
     }
@@ -331,7 +349,7 @@ struct Worker {
 impl Worker {
     fn run(mut self, rx: Receiver<Msg>, config: VadConfig) -> SessionReport {
         let mut mic = Segmenter::new(config);
-        let mut system = Segmenter::new(config);
+        let mut system = Segmenter::new(if self.labeller.is_some() { config.far_side() } else { config });
         while let Ok(Msg::Audio(source, samples)) = rx.recv() {
             let segmenter = match source {
                 AudioSource::Mic => &mut mic,
@@ -536,6 +554,30 @@ mod tests {
         let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
         // No label for the last one: it falls back to plain "others".
         assert_eq!(speakers, vec!["Speaker 1", "me", "Speaker 2", "others"]);
+    }
+
+    #[test]
+    fn far_side_is_cut_at_shorter_pauses_when_voices_are_labelled() {
+        struct Everyone;
+        impl SpeakerLabeller for Everyone {
+            fn label(&mut self, _audio: &[f32], _started_ms: i64) -> Option<String> {
+                Some("Speaker 1".into())
+            }
+        }
+        // Two bursts half a second apart: one utterance at the usual pause,
+        // two at the far side's shorter one.
+        let audio = concat(&[tone(1000), silence(500), tone(1000), silence(1000)]);
+        let segments = |source: AudioSource, labelled: bool| {
+            let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+            let meeting = store.lock().unwrap().start_meeting("Standup", None, &[]).unwrap();
+            let labeller: Option<Box<dyn SpeakerLabeller>> = if labelled { Some(Box::new(Everyone)) } else { None };
+            let session = MeetingSession::start(meeting.id, store, Box::new(Counter(0)), labeller, None, VadConfig::default());
+            session.feed(source, audio.clone());
+            session.finish().segments
+        };
+        assert_eq!(segments(AudioSource::System, true), 2);
+        assert_eq!(segments(AudioSource::System, false), 1);
+        assert_eq!(segments(AudioSource::Mic, true), 1);
     }
 
     #[test]

@@ -15,15 +15,14 @@ use std::path::{Path, PathBuf};
 /// heard. Lower merges different people into one speaker; higher splits one
 /// person into several.
 ///
-/// UNTUNED: this can't be set properly without real meeting recordings.
-/// 0.5 is sherpa-onnx's default for speaker verification, checked only
-/// against a few clean clips with the CAM++ model the app downloads: three
-/// real speakers scored 0.65 to 0.88 against themselves and at most 0.46
-/// against each other (0.43 and 0.42 when cut to 2 s pieces), so 0.5 sat in
-/// the gap. Two similar synthetic voices scored 0.7 and were merged. Call
-/// audio (codecs, noise suppression, short turns) will score differently;
-/// revisit with the `real_clips_group_by_speaker` test below.
-pub const SPEAKER_MATCH_THRESHOLD: f32 = 0.5;
+/// Set from recorded meetings with known speakers, scored with
+/// `fnspeak-diarize` (in fnspeak-bench) and the CAM++ model the app
+/// downloads. Someone's longer utterances score well above this against
+/// their own voice, but most meetings have a pair of people who sound alike
+/// and score around 0.5 against each other, so anything lower folds them
+/// together. Higher mostly adds stray voices. Rerun the bench before moving
+/// it, and with any other speaker model.
+pub const SPEAKER_MATCH_THRESHOLD: f32 = 0.55;
 
 /// Utterances shorter than this aren't fingerprinted: a "yeah" or "mm-hm"
 /// doesn't carry enough voice to compare, and would start a phantom speaker.
@@ -31,9 +30,42 @@ pub const SPEAKER_MATCH_THRESHOLD: f32 = 0.5;
 /// padding the segmenter keeps around speech (about 400 ms).
 pub const MIN_FINGERPRINT_MS: u32 = 1500;
 
+/// An utterance shorter than this can't start a new voice, unless it's the
+/// first one heard. A few seconds of speech fingerprints too loosely to be
+/// sure it's nobody already heard, and most "new" voices from short
+/// utterances turn out to be someone who has spoken before. One that matches
+/// nobody goes to its nearest voice, without pulling that voice towards it.
+/// The cost: someone who never says more than a few words at a time doesn't
+/// get a label of their own.
+pub const NEW_VOICE_MS: u32 = 4000;
+
 /// Past this many voices, new ones join their nearest match. A call rarely
 /// has more people talking, and a runaway count means the threshold is off.
 pub const MAX_SPEAKERS: usize = 12;
+
+/// The knobs of a [`VoiceLabeller`]. The defaults are what the app uses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabellerConfig {
+    /// See [`SPEAKER_MATCH_THRESHOLD`].
+    pub threshold: f32,
+    /// See [`MIN_FINGERPRINT_MS`].
+    pub min_fingerprint_ms: u32,
+    /// See [`NEW_VOICE_MS`].
+    pub new_voice_ms: u32,
+    /// See [`MAX_SPEAKERS`].
+    pub max_speakers: usize,
+}
+
+impl Default for LabellerConfig {
+    fn default() -> Self {
+        LabellerConfig {
+            threshold: SPEAKER_MATCH_THRESHOLD,
+            min_fingerprint_ms: MIN_FINGERPRINT_MS,
+            new_voice_ms: NEW_VOICE_MS,
+            max_speakers: MAX_SPEAKERS,
+        }
+    }
+}
 
 /// "Speaker 3" for the third voice heard.
 pub fn speaker_label(index: usize) -> String {
@@ -81,7 +113,7 @@ struct Cluster {
 /// Groups utterances by voice as they arrive.
 pub struct VoiceLabeller {
     embedder: Box<dyn VoiceEmbedder>,
-    threshold: f32,
+    config: LabellerConfig,
     clusters: Vec<Cluster>,
     /// The far-side voice that spoke last.
     last: Option<usize>,
@@ -90,17 +122,21 @@ pub struct VoiceLabeller {
 
 impl VoiceLabeller {
     pub fn new(embedder: Box<dyn VoiceEmbedder>) -> Self {
-        Self::with_threshold(embedder, SPEAKER_MATCH_THRESHOLD)
+        Self::with_config(embedder, LabellerConfig::default())
     }
 
     pub fn with_threshold(embedder: Box<dyn VoiceEmbedder>, threshold: f32) -> Self {
-        VoiceLabeller { embedder, threshold, clusters: Vec::new(), last: None, diagnostics: None }
+        Self::with_config(embedder, LabellerConfig { threshold, ..Default::default() })
+    }
+
+    pub fn with_config(embedder: Box<dyn VoiceEmbedder>, config: LabellerConfig) -> Self {
+        VoiceLabeller { embedder, config, clusters: Vec::new(), last: None, diagnostics: None }
     }
 
     /// Also write how each utterance scored to `file`, for tuning
     /// [`SPEAKER_MATCH_THRESHOLD`]. See [`Diagnostics`].
     pub fn with_diagnostics(mut self, file: impl Into<PathBuf>) -> Self {
-        self.diagnostics = Some(Diagnostics::start(file.into(), self.threshold));
+        self.diagnostics = Some(Diagnostics::start(file.into(), self.config));
         self
     }
 
@@ -109,17 +145,19 @@ impl VoiceLabeller {
         self.clusters.iter().map(|c| if c.sum.len() == embedding.len() { cosine(&c.sum, embedding) } else { -1.0 }).collect()
     }
 
-    fn assign(&mut self, embedding: &[f32], scores: &[f32]) -> (usize, &'static str) {
+    fn assign(&mut self, embedding: &[f32], scores: &[f32], duration_ms: u64) -> (usize, &'static str) {
         let best = scores.iter().copied().enumerate().max_by(|a, b| a.1.total_cmp(&b.1));
         match best {
-            Some((i, score)) if score >= self.threshold => {
+            Some((i, score)) if score >= self.config.threshold => {
                 let cluster = &mut self.clusters[i];
                 cluster.sum.iter_mut().zip(embedding).for_each(|(s, e)| *s += e);
                 cluster.count += 1;
                 (i, "joined")
             }
             // Full: the nearest voice takes it, but isn't pulled towards it.
-            Some((i, _)) if self.clusters.len() >= MAX_SPEAKERS => (i, "full"),
+            Some((i, _)) if self.clusters.len() >= self.config.max_speakers => (i, "full"),
+            // Too short to be sure it's someone new: same again.
+            Some((i, _)) if duration_ms < self.config.new_voice_ms as u64 => (i, "nearest"),
             _ => {
                 self.clusters.push(Cluster { sum: embedding.to_vec(), count: 1 });
                 (self.clusters.len() - 1, "new")
@@ -130,14 +168,14 @@ impl VoiceLabeller {
 
 impl SpeakerLabeller for VoiceLabeller {
     fn label(&mut self, audio: &[f32], started_ms: i64) -> Option<String> {
-        let long_enough = audio.len() as u64 * 1000 >= MIN_FINGERPRINT_MS as u64 * SAMPLE_RATE as u64;
+        let long_enough = audio.len() as u64 * 1000 >= self.config.min_fingerprint_ms as u64 * SAMPLE_RATE as u64;
         let embedding = if long_enough { self.embedder.embed(audio).and_then(normalized) } else { None };
         // Too short or unreadable: whoever spoke last, if anyone has.
         let mut decision = if long_enough { "unreadable" } else { "short" };
         let mut scores = Vec::new();
         if let Some(embedding) = &embedding {
             scores = self.scores(embedding);
-            let (voice, how) = self.assign(embedding, &scores);
+            let (voice, how) = self.assign(embedding, &scores, audio.len() as u64 * 1000 / SAMPLE_RATE as u64);
             self.last = Some(voice);
             decision = how;
         }
@@ -190,15 +228,17 @@ const DIAGNOSTICS_KEPT: usize = 10;
 const DIAGNOSTICS_MAX_COMPARED: usize = 300;
 
 impl Diagnostics {
-    fn start(file: PathBuf, threshold: f32) -> Self {
+    fn start(file: PathBuf, config: LabellerConfig) -> Self {
+        let LabellerConfig { threshold, min_fingerprint_ms, new_voice_ms, max_speakers } = config;
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
             prune_diagnostics(dir, &file);
         }
         let header = format!(
             "# FnSpeak speaker diagnostics. Scores, times and labels only: no audio, no words, no voice fingerprints.\n\
-             # threshold {threshold}  min_fingerprint_ms {MIN_FINGERPRINT_MS}  max_speakers {MAX_SPEAKERS}\n\
+             # threshold {threshold}  min_fingerprint_ms {min_fingerprint_ms}  new_voice_ms {new_voice_ms}  max_speakers {max_speakers}\n\
              # decision: new = started a voice, joined = matched one, full = nearest voice at the cap,\n\
+             #           nearest = matched nobody but too short to start a voice, went to the nearest,\n\
              #           short / unreadable = not fingerprinted, went to whoever spoke last\n\
              # scores = similarity to Speaker 1, Speaker 2, ... as they stood before this turn\n\
              turn\tstart_ms\tduration_ms\tdecision\tlabel\tscores\n"
@@ -384,7 +424,7 @@ mod tests {
     fn groups_similar_voices_and_numbers_them_in_order() {
         let mut l = labeller();
         let said = [ANA, BEN, ANA_AGAIN, CAT, BEN, ANA];
-        let labels: Vec<String> = said.iter().map(|v| l.label(&utterance(*v, 3000), 0).unwrap()).collect();
+        let labels: Vec<String> = said.iter().map(|v| l.label(&utterance(*v, 6000), 0).unwrap()).collect();
         assert_eq!(labels, ["Speaker 1", "Speaker 2", "Speaker 1", "Speaker 3", "Speaker 2", "Speaker 1"]);
 
         let voices = l.voices();
@@ -408,8 +448,28 @@ mod tests {
         assert_eq!(l.label(&utterance(BEN, 600), 0).as_deref(), Some("Speaker 1"));
         assert_eq!(l.voices().len(), 1);
         assert_eq!(l.voices()[0].utterances, 1);
-        assert_eq!(l.label(&utterance(BEN, MIN_FINGERPRINT_MS), 0).as_deref(), Some("Speaker 2"));
+        assert_eq!(l.label(&utterance(BEN, NEW_VOICE_MS), 0).as_deref(), Some("Speaker 2"));
         assert_eq!(l.label(&utterance(ANA, MIN_FINGERPRINT_MS - 1), 0).as_deref(), Some("Speaker 2"));
+        // Long enough to fingerprint, so it's compared and goes back to Ana.
+        assert_eq!(l.label(&utterance(ANA, MIN_FINGERPRINT_MS), 0).as_deref(), Some("Speaker 1"));
+    }
+
+    #[test]
+    fn a_few_seconds_cannot_start_a_voice_but_can_join_one() {
+        let mut l = labeller();
+        // The first voice starts from whatever can be fingerprinted.
+        assert_eq!(l.label(&utterance(ANA, 2000), 0).as_deref(), Some("Speaker 1"));
+        // Ben matches nobody, but three seconds isn't enough to be sure he's
+        // new: he goes to the nearest voice and doesn't shift it.
+        assert_eq!(l.label(&utterance(BEN, 3000), 0).as_deref(), Some("Speaker 1"));
+        assert_eq!(l.voices().len(), 1);
+        assert_eq!(l.voices()[0].utterances, 1);
+        assert!(cosine(&l.voices()[0].embedding, &ANA) > 0.99);
+        // A longer turn gives him his own voice, and short ones then join it.
+        assert_eq!(l.label(&utterance(BEN, NEW_VOICE_MS), 0).as_deref(), Some("Speaker 2"));
+        assert_eq!(l.label(&utterance(BEN, 2000), 0).as_deref(), Some("Speaker 2"));
+        assert_eq!(l.label(&utterance(ANA_AGAIN, 2000), 0).as_deref(), Some("Speaker 1"));
+        assert_eq!(l.voices().iter().map(|v| v.utterances).collect::<Vec<_>>(), [2, 2]);
     }
 
     #[test]
@@ -427,11 +487,11 @@ mod tests {
     fn threshold_decides_between_joining_and_splitting() {
         let near_ana = [1.0, 0.8, 0.0]; // cosine with ANA is about 0.84
         let mut strict = VoiceLabeller::with_threshold(Box::new(FirstSamples), 0.9);
-        strict.label(&utterance(ANA, 3000), 0);
-        assert_eq!(strict.label(&utterance(near_ana, 3000), 0).as_deref(), Some("Speaker 2"));
+        strict.label(&utterance(ANA, 6000), 0);
+        assert_eq!(strict.label(&utterance(near_ana, 6000), 0).as_deref(), Some("Speaker 2"));
         let mut loose = VoiceLabeller::with_threshold(Box::new(FirstSamples), 0.8);
-        loose.label(&utterance(ANA, 3000), 0);
-        assert_eq!(loose.label(&utterance(near_ana, 3000), 0).as_deref(), Some("Speaker 1"));
+        loose.label(&utterance(ANA, 6000), 0);
+        assert_eq!(loose.label(&utterance(near_ana, 6000), 0).as_deref(), Some("Speaker 1"));
     }
 
     #[test]
@@ -446,7 +506,7 @@ mod tests {
         }
         let mut l = VoiceLabeller::new(Box::new(OneHot));
         for i in 0..MAX_SPEAKERS + 5 {
-            l.label(&utterance([i as f32, 0.0, 0.0], 3000), 0);
+            l.label(&utterance([i as f32, 0.0, 0.0], 6000), 0);
         }
         assert_eq!(l.voices().len(), MAX_SPEAKERS);
     }
@@ -466,13 +526,13 @@ mod tests {
         let mut l = labeller().with_diagnostics(&file);
         l.label(&utterance(BEN, 600), 100);
         l.label(&utterance(ANA, 3000), 1_800);
-        l.label(&utterance(BEN, 2000), 6_000);
+        l.label(&utterance(BEN, 5000), 6_000);
         l.label(&utterance(ANA_AGAIN, 2500), 9_500);
         // Written as it goes, so a crash mid-meeting still leaves the turns.
         let so_far = std::fs::read_to_string(&file).unwrap();
         assert!(so_far.contains("0\t100\t600\tshort\tothers\t\n"));
         assert!(so_far.contains("1\t1800\t3000\tnew\tSpeaker 1\t\n"));
-        assert!(so_far.contains("2\t6000\t2000\tnew\tSpeaker 2\t0.10\n"));
+        assert!(so_far.contains("2\t6000\t5000\tnew\tSpeaker 2\t0.10\n"));
         assert!(so_far.contains("3\t9500\t2500\tjoined\tSpeaker 1\t0.97 0.02\n"), "{so_far}");
         assert!(!so_far.contains("# voices"));
 
