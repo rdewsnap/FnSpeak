@@ -6,7 +6,7 @@
 //! towards learning nothing: anything that looks like the user changing what
 //! they meant, rather than how a word is spelled, is ignored.
 
-use super::{normalize, word_spans};
+use super::{alike, normalize, word_spans};
 use rphonetic::DoubleMetaphone;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -25,9 +25,26 @@ pub struct LearnedCorrection {
     pub corrected: String,
 }
 
+/// What kind of fix the user made to a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixKind {
+    /// A word FnSpeak can't have meant: "Kenju" for "Corvane". Becomes a rule.
+    Respelling,
+    /// Both spellings are real and sound the same: "Mike" and "mic". A rule
+    /// would cost the user one of the two words, so the sentence decides.
+    SoundAlike,
+}
+
 /// Find respellings between the text FnSpeak inserted and what the same
 /// region of the field contains after the user edited it.
 pub fn corrections_from_edit(inserted: &str, final_text: &str) -> Vec<LearnedCorrection> {
+    fixes_from_edit(inserted, final_text, &|_| false).into_iter().filter(|(_, kind)| *kind == FixKind::Respelling).map(|(c, _)| c).collect()
+}
+
+/// [`corrections_from_edit`], with the sound-alike swaps as well. `is_word`
+/// says whether a lowercase word is a real word or name, for shells that
+/// have a spelling dictionary; the built-in lists are asked first.
+pub fn fixes_from_edit(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) -> bool) -> Vec<(LearnedCorrection, FixKind)> {
     let a_spans = word_spans(inserted);
     let b_spans = word_spans(final_text);
     if a_spans.is_empty() || a_spans.len() > MAX_TOKENS || b_spans.len() > MAX_TOKENS {
@@ -42,7 +59,7 @@ pub fn corrections_from_edit(inserted: &str, final_text: &str) -> Vec<LearnedCor
         return Vec::new();
     }
 
-    let mut out: Vec<LearnedCorrection> = Vec::new();
+    let mut out: Vec<(LearnedCorrection, FixKind)> = Vec::new();
     for h in hunks {
         let (old, new) = (h.a_end - h.a_start, h.b_end - h.b_start);
         if !(1..=MAX_SPAN).contains(&old) || !(1..=MAX_SPAN).contains(&new) {
@@ -51,15 +68,26 @@ pub fn corrections_from_edit(inserted: &str, final_text: &str) -> Vec<LearnedCor
         let heard = &inserted[a_spans[h.a_start].0..a_spans[h.a_end - 1].1];
         let start = b_spans[h.b_start].0;
         let corrected = &final_text[start..b_spans[h.b_end - 1].1];
-        if !is_respelling(heard, corrected, at_sentence_start(final_text, start)) {
+        let kind = if old == 1 && new == 1 && is_sound_alike(heard, corrected, is_word) {
+            FixKind::SoundAlike
+        } else if is_respelling(heard, corrected, at_sentence_start(final_text, start)) {
+            FixKind::Respelling
+        } else {
             continue;
-        }
+        };
         let c = LearnedCorrection { heard: heard_key(heard), corrected: corrected.to_string() };
-        if !out.contains(&c) {
-            out.push(c);
+        if !out.iter().any(|(o, _)| *o == c) {
+            out.push((c, kind));
         }
     }
     out
+}
+
+/// Two real words that sound the same, one swapped for the other.
+fn is_sound_alike(heard: &str, corrected: &str, is_word: &dyn Fn(&str) -> bool) -> bool {
+    let (h, c) = (heard.to_lowercase(), corrected.to_lowercase());
+    let real = |w: &str| alike::is_listed(w) || common_words().contains(w) || system_words().contains(w) || is_word(w);
+    alike::close(&h, &c) && real(&h) && real(&c)
 }
 
 /// Replace phrases the user has corrected before. Matching is by whole

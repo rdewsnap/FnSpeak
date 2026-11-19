@@ -6,12 +6,13 @@
 //! ("kin ju" → "Corvane"), so Double Metaphone codes do the heavy lifting and a
 //! string-similarity score breaks ties.
 
+pub mod alike;
 pub mod learn;
 pub mod pack_choices;
 pub mod packs;
 pub mod projects;
 
-pub use learn::{apply_corrections, corrections_from_edit, LearnedCorrection, PhraseRules};
+pub use learn::{apply_corrections, corrections_from_edit, FixKind, LearnedCorrection, PhraseRules};
 pub use pack_choices::{PackChoice, PackMatrix};
 pub use packs::{UserVocab, WordPack, WordPacks};
 
@@ -85,6 +86,23 @@ pub struct Term {
     pub hits: i64,
 }
 
+/// One fix the user made, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fix {
+    pub correction: LearnedCorrection,
+    pub outcome: FixOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixOutcome {
+    /// Written the user's way from now on.
+    Learned,
+    /// Remembered. One more fix the same way and it's learned.
+    NeedsAnother,
+    /// Both are real words that sound the same: left to the sentence.
+    SoundAlike,
+}
+
 /// A proposed replacement of part of a transcript with a vocabulary term.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
@@ -136,6 +154,15 @@ impl VocabIndex {
                  count      INTEGER NOT NULL DEFAULT 1,
                  last_seen  INTEGER NOT NULL,
                  PRIMARY KEY (heard, corrected)
+             );
+             -- Fixes between two real words that sound the same. Never
+             -- applied as rules: the cleanup model is told about them.
+             CREATE TABLE IF NOT EXISTS sound_alikes (
+                 heard      TEXT NOT NULL,
+                 meant      TEXT NOT NULL,
+                 count      INTEGER NOT NULL DEFAULT 1,
+                 last_seen  INTEGER NOT NULL,
+                 PRIMARY KEY (heard, meant)
              );",
         )?;
         let mut index = VocabIndex { conn, dm: DoubleMetaphone::new(None) };
@@ -322,22 +349,47 @@ impl VocabIndex {
     /// Compare inserted text with the user's edit of it and remember any
     /// respellings. Returns the corrections that start applying as a result.
     pub fn learn_from_edit(&mut self, inserted: &str, final_text: &str) -> Result<Vec<LearnedCorrection>> {
-        let mut learned = Vec::new();
-        for c in corrections_from_edit(inserted, final_text) {
-            if self.record_correction(&c.heard, &c.corrected)? {
-                learned.push(c);
-            }
+        let fixes = self.learn_from_fix(inserted, final_text, &[])?;
+        Ok(fixes.into_iter().filter(|f| f.outcome == FixOutcome::Learned).map(|f| f.correction).collect())
+    }
+
+    /// [`Self::learn_from_edit`], saying what became of every fix it found.
+    /// `known_words` are lowercase words from the two texts that the
+    /// shell's own spelling dictionary knows.
+    pub fn learn_from_fix(&mut self, inserted: &str, final_text: &str, known_words: &[String]) -> Result<Vec<Fix>> {
+        let is_word = |w: &str| known_words.iter().any(|k| k == w);
+        let mut out = Vec::new();
+        for (correction, kind) in learn::fixes_from_edit(inserted, final_text, &is_word) {
+            let outcome = match kind {
+                FixKind::SoundAlike => {
+                    self.record_sound_alike(&correction.heard, &correction.corrected)?;
+                    FixOutcome::SoundAlike
+                }
+                FixKind::Respelling => match self.record(&correction.heard, &correction.corrected)? {
+                    Some(true) => FixOutcome::Learned,
+                    Some(false) => FixOutcome::NeedsAnother,
+                    // Already applying: nothing new to say.
+                    None => continue,
+                },
+            };
+            out.push(Fix { correction, outcome });
         }
-        Ok(learned)
+        Ok(out)
     }
 
     /// Store a user correction. Once it's trusted (seen twice, or once if it's
     /// spelled like a name and isn't an everyday word) the corrected spelling
     /// joins the vocabulary. Returns true if this sighting made it trusted.
     pub fn record_correction(&mut self, heard: &str, corrected: &str) -> Result<bool> {
+        Ok(self.record(heard, corrected)? == Some(true))
+    }
+
+    /// Some(true): this sighting made it trusted. Some(false): not trusted
+    /// yet. None: nothing to store, or it was trusted already.
+    fn record(&mut self, heard: &str, corrected: &str) -> Result<Option<bool>> {
         let (heard, corrected) = (learn::heard_key(heard), corrected.trim());
         if heard.is_empty() || corrected.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         self.retarget_corrections(&heard, corrected)?;
         self.conn.execute(
@@ -351,7 +403,7 @@ impl VocabIndex {
             |r| r.get(0),
         )?;
         if !is_trusted(count, corrected) {
-            return Ok(false);
+            return Ok(Some(false));
         }
         // A term the user already has from another source doesn't need a
         // learned copy.
@@ -363,7 +415,48 @@ impl VocabIndex {
         if !known {
             self.add_terms(Source::Learned, [corrected])?;
         }
-        Ok(!is_trusted(count - 1, corrected))
+        Ok((!is_trusted(count - 1, corrected)).then_some(true))
+    }
+
+    /// The user swapped `heard` for `meant`, and both are real words that
+    /// sound the same. Kept as something to tell the cleanup model, never
+    /// as a rule.
+    pub fn record_sound_alike(&mut self, heard: &str, meant: &str) -> Result<()> {
+        let (heard, meant) = (learn::heard_key(heard), meant.trim());
+        if heard.is_empty() || meant.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO sound_alikes (heard, meant, last_seen) VALUES (?1, ?2, ?3)
+             ON CONFLICT (heard, meant) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
+            params![heard, meant, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Every sound-alike swap the user has made, newest first, as
+    /// (heard, meant).
+    pub fn sound_alikes(&self) -> Result<Vec<LearnedCorrection>> {
+        let mut stmt = self.conn.prepare_cached("SELECT heard, meant FROM sound_alikes ORDER BY last_seen DESC, rowid DESC")?;
+        let rows = stmt
+            .query_map([], |r| Ok(LearnedCorrection { heard: r.get(0)?, corrected: r.get(1)? }))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// The swaps whose heard word is in `text`, as (heard, meant).
+    pub fn sound_alikes_in(&self, text: &str) -> Result<Vec<(String, String)>> {
+        let all = self.sound_alikes()?;
+        if all.is_empty() {
+            return Ok(Vec::new());
+        }
+        let said: std::collections::HashSet<String> = word_spans(text).iter().map(|&(s, e)| text[s..e].to_lowercase()).collect();
+        Ok(all.into_iter().filter(|c| said.contains(&c.heard)).map(|c| (c.heard, c.corrected)).collect())
+    }
+
+    pub fn forget_sound_alike(&mut self, heard: &str, meant: &str) -> Result<bool> {
+        let n = self.conn.execute("DELETE FROM sound_alikes WHERE heard = ?1 AND meant = ?2", params![learn::heard_key(heard), meant])?;
+        Ok(n > 0)
     }
 
     /// The user is respelling a word FnSpeak only wrote because of an earlier
@@ -676,6 +769,38 @@ mod tests {
         assert_eq!(terms[0], "Priya Raman");
         assert_eq!(terms[1], "Siobhan");
         assert_eq!(terms.len(), 3);
+    }
+
+    #[test]
+    fn a_fix_says_what_came_of_it() {
+        let mut v = VocabIndex::in_memory().unwrap();
+        let outcome = |v: &mut VocabIndex, a: &str, b: &str, known: &[&str]| {
+            let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
+            v.learn_from_fix(a, b, &known).unwrap().into_iter().map(|f| f.outcome).collect::<Vec<_>>()
+        };
+        // A name is learned at once.
+        assert_eq!(outcome(&mut v, "Tell Kenju the build is ready.", "Tell Corvane the build is ready.", &[]), [FixOutcome::Learned]);
+        // An ordinary-looking word takes two fixes, and says so.
+        assert_eq!(outcome(&mut v, "Use pg vector for search.", "Use pgvector for search.", &[]), [FixOutcome::NeedsAnother]);
+        assert_eq!(outcome(&mut v, "Does pg vector need it?", "Does pgvector need it?", &[]), [FixOutcome::Learned]);
+        // Already learned: nothing more to say.
+        assert!(outcome(&mut v, "Is pg vector slow?", "Is pgvector slow?", &[]).is_empty());
+        // Two real words that sound the same are left to the sentence.
+        assert_eq!(outcome(&mut v, "I wood like that.", "I would like that.", &[]), [FixOutcome::SoundAlike]);
+        assert_eq!(outcome(&mut v, "Pass the mike over.", "Pass the mic over.", &[]), [FixOutcome::SoundAlike]);
+        // Off the list, the shell's dictionary says what a real word is.
+        assert!(outcome(&mut v, "It was a grate day out.", "It was a great day out.", &[]) == [FixOutcome::SoundAlike]);
+        assert!(outcome(&mut v, "Call Bryn about the keys.", "Call Brynn about the keys.", &["bryn", "brynn"]) == [FixOutcome::SoundAlike]);
+        // A change of word is still nothing.
+        assert!(outcome(&mut v, "Let's ship it on Friday.", "Let's push it on Monday.", &["ship", "push", "friday", "monday"]).is_empty());
+
+        let pairs: Vec<(String, String)> = v.sound_alikes().unwrap().into_iter().map(|c| (c.heard, c.corrected)).collect();
+        assert!(pairs.contains(&("mike".into(), "mic".into())));
+        assert_eq!(v.sound_alikes_in("Is Mike here, or would he rather not?").unwrap(), [("mike".to_string(), "mic".to_string())]);
+        assert!(v.forget_sound_alike("mike", "mic").unwrap());
+        assert!(v.sound_alikes_in("Is Mike here?").unwrap().is_empty());
+        // Only "Corvane" and "pgvector" became rules.
+        assert_eq!(v.corrections().unwrap().len(), 2);
     }
 
     #[test]

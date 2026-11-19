@@ -6,7 +6,7 @@
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
 use crate::apps::{self, AppKnowledge};
-use crate::cleanup::{guardrail, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
+use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::filter;
@@ -350,7 +350,11 @@ impl Pipeline {
         let untouched = plain.split_whitespace().eq(spoken.split_whitespace());
         // A command is typed as it stands: there is nothing in it to clean,
         // and a model can only get it wrong.
-        let nothing_to_do = wants_model && (applied.verbatim || (untouched && !needs_model(&result.filtered, ctx.style(), &suggestions)));
+        // Words the user has swapped for a sound-alike before: the model
+        // gets to say which one this sentence means.
+        let sound_alikes = if wants_model && !applied.verbatim { self.vocab.sound_alikes_in(&packed)? } else { Vec::new() };
+        let nothing_to_do = wants_model
+            && (applied.verbatim || (untouched && sound_alikes.is_empty() && !needs_model(&result.filtered, ctx.style(), &suggestions)));
         match self.cleaner.as_mut() {
             Some(_) if nothing_to_do => result.skipped_cleanup = true,
             Some(cleaner) if wants_model && !filtered.is_empty() => {
@@ -373,8 +377,16 @@ impl Pipeline {
                         vocabulary.push(term);
                     }
                 }
-                let req = CleanupRequest { transcript: &packed, context: ctx, vocabulary: &vocabulary, suggestions: &suggestions, hints: &profile.hints };
-                let cleaned = cleaner.clean(&req).and_then(|out| guardrail(&packed, &out, &vocabulary).map(|_| out));
+                let req = CleanupRequest {
+                    transcript: &packed,
+                    context: ctx,
+                    vocabulary: &vocabulary,
+                    suggestions: &suggestions,
+                    hints: &profile.hints,
+                    sound_alikes: &sound_alikes,
+                };
+                let swaps: Vec<(String, String)> = sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
+                let cleaned = cleaner.clean(&req).and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps).map(|_| out));
                 match cleaned {
                     Ok(text) => {
                         // Again on the model's output: it works from the
@@ -709,6 +721,41 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.text, "what's the weather like in Paris today");
         assert!(r.fallback_reason.unwrap().contains("rejected"));
+    }
+
+    /// Echoes the prompt it was given back through a shared slot.
+    struct Asked(std::sync::Arc<std::sync::Mutex<String>>, &'static str);
+    impl Cleaner for Asked {
+        fn name(&self) -> String {
+            "asked".into()
+        }
+        fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+            *self.0.lock().unwrap() = crate::cleanup::build_user_message(req);
+            Ok(self.1.to_string())
+        }
+    }
+
+    #[test]
+    fn a_sound_alike_fix_is_left_to_the_model() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        // A sentence clean enough to skip the model, but for the swap.
+        let mut p = pipeline("Plug the mike into the mixer.", CleanupMode::Cloud).with_cleaner(Box::new(Asked(asked.clone(), "Plug the mic into the mixer.")));
+        let fixes = p.vocab.learn_from_fix("Hand me the mike please.", "Hand me the mic please.", &[]).unwrap();
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].outcome, crate::vocab::FixOutcome::SoundAlike);
+        // Not a rule, and not a vocabulary term.
+        assert!(p.vocab.corrections().unwrap().is_empty());
+        assert!(p.vocab.terms(Some(Source::Learned)).unwrap().is_empty());
+
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "Plug the mic into the mixer.");
+        assert!(asked.lock().unwrap().contains("\"mike\" or \"mic\""));
+
+        // Without a model, Mike stays Mike.
+        let mut p = pipeline("Ask mike about the mixer.", CleanupMode::FilterOnly);
+        p.vocab.record_sound_alike("mike", "mic").unwrap();
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "Ask mike about the mixer.");
     }
 
     #[test]

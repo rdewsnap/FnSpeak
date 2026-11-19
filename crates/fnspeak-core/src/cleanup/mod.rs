@@ -19,7 +19,7 @@ pub use route::{needs_repair, RoutedCleaner};
 pub use skip::needs_model;
 
 use crate::context::DictationContext;
-use crate::vocab::Suggestion;
+use crate::vocab::{alike, Suggestion};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -61,6 +61,9 @@ pub struct CleanupRequest<'a> {
     pub suggestions: &'a [Suggestion],
     /// What the app being dictated into expects, from its app family.
     pub hints: &'a [String],
+    /// Words in the transcript the user has swapped for one that sounds
+    /// the same before, as (heard, meant). The sentence decides.
+    pub sound_alikes: &'a [(String, String)],
 }
 
 pub trait Cleaner: Send {
@@ -113,10 +116,12 @@ const NUMBER_WORDS: &[&str] = &[
 
 /// Words the speaker said that are missing from the output, leaving out the
 /// ones any cleanup may drop. A word counts as kept if the output has it,
-/// has a respelling of it ("Rahman" → "Raman") or has it merged into a
-/// longer word ("kin ju" → "Corvane").
-fn dropped_words(input_words: &[String], output_words: &[String]) -> Vec<String> {
+/// has a respelling of it ("Rahman" → "Raman"), has it merged into a
+/// longer word ("kin ju" → "Corvane"), or has a word that sounds the same in
+/// its place ("wood" → "would").
+fn dropped_words(input_words: &[String], output_words: &[String], alike: &dyn Fn(&str, &str) -> bool) -> Vec<String> {
     let output: HashSet<&str> = output_words.iter().map(String::as_str).collect();
+    let said: HashSet<&str> = input_words.iter().map(String::as_str).collect();
     let joined: String = output_words.concat();
     let has_digits = joined.chars().any(|c| c.is_ascii_digit());
     let mut dropped: Vec<String> = Vec::new();
@@ -126,7 +131,11 @@ fn dropped_words(input_words: &[String], output_words: &[String]) -> Vec<String>
             || GLUE_WORDS.contains(&w)
             || DROPPABLE_WORDS.contains(&w)
             || (has_digits && (NUMBER_WORDS.contains(&w) || w.chars().all(|c| c.is_ascii_digit())));
-        let kept = || output.contains(w) || joined.contains(w) || output.iter().any(|o| strsim::jaro_winkler(o, w) >= 0.85);
+        let kept = || {
+            output.contains(w)
+                || joined.contains(w)
+                || output.iter().any(|o| strsim::jaro_winkler(o, w) >= 0.85 || (!said.contains(o) && alike(o, w)))
+        };
         if !free && !kept() && !dropped.contains(word) {
             dropped.push(word.clone());
         }
@@ -229,6 +238,20 @@ fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
 /// It also may not add, drop or spell out a command or symbol; see
 /// [`check_marks`].
 pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(), CleanupError> {
+    guardrail_with(input, output, vocabulary, &[])
+}
+
+/// [`guardrail`], with the user's own sound-alike pairs.
+///
+/// A word may be swapped for one that sounds the same: "wood" for "would",
+/// "mic" for "Mike". The recogniser chose between them by guesswork, and
+/// the sentence says which was meant. Only pairs from the built-in list
+/// and the ones in `sound_alikes` (lowercase, either order) count; anything
+/// looser would let a model change words.
+pub fn guardrail_with(input: &str, output: &str, vocabulary: &[String], sound_alikes: &[(String, String)]) -> Result<(), CleanupError> {
+    let alike = |a: &str, b: &str| {
+        alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    };
     let output = output.trim();
     let input_words = words(input);
     let output_words = words(output);
@@ -257,7 +280,11 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
     let novel: Vec<&String> = output_words
         .iter()
         .filter(|w| {
-            !known.contains(*w) && !w.chars().all(|c| c.is_ascii_digit()) && !joined_input.contains(w.as_str()) && !pieced_together(w, &known)
+            !known.contains(*w)
+                && !w.chars().all(|c| c.is_ascii_digit())
+                && !joined_input.contains(w.as_str())
+                && !pieced_together(w, &known)
+                && !input_words.iter().any(|said| alike(w, said))
         })
         .collect();
     // Nothing in the output came from the speaker: a placeholder such as
@@ -277,7 +304,7 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
     // characters, so their words are expected to go.
     let may_cut = needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
     if !may_cut {
-        let mut dropped = dropped_words(&input_words, &output_words);
+        let mut dropped = dropped_words(&input_words, &output_words, &alike);
         // A word that became its symbol ("number 42" → "#42") was written,
         // not dropped.
         let written: Vec<&str> = marked(output).iter().map(|(mark, _)| *mark).collect();
@@ -388,6 +415,26 @@ mod tests {
         assert!(guardrail("rename the function to parse underscore config", "Rename the function to parse_config.", &[]).is_ok());
         // A correction: taking words out is the point.
         assert!(guardrail("Let's meet at three, no wait, four, in the big room.", "Let's meet at four in the big room.", &[]).is_ok());
+    }
+
+    #[test]
+    fn guardrail_lets_a_sound_alike_be_swapped() {
+        let input = "I wood like to send the report to their office before it gets too late";
+        assert!(guardrail(input, "I would like to send the report to their office before it gets too late.", &[]).is_ok());
+        assert!(guardrail("put it over their on the shelf by the door", "Put it over there on the shelf by the door.", &[]).is_ok());
+        assert!(guardrail("plug the mike into the mixer on the left side", "Plug the mic into the mixer on the left side.", &[]).is_ok());
+        // Not a sound-alike: a different word.
+        assert!(guardrail(input, "I could like to send the report to their office before it gets too late.", &[]).is_err());
+        // The other word was already said, so nothing was swapped for it.
+        assert!(guardrail("the wood would not burn in the stove", "The would not burn in the stove.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_takes_the_users_own_sound_alikes() {
+        let input = "the kernel signed off on the plan this morning";
+        let fixed = "The colonel signed off on the plan this morning.";
+        assert!(guardrail(input, fixed, &[]).is_err());
+        assert!(guardrail_with(input, fixed, &[], &[("kernel".into(), "colonel".into())]).is_ok());
     }
 
     #[test]

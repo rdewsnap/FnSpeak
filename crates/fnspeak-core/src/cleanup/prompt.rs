@@ -7,6 +7,7 @@ pub const SYSTEM_PROMPT: &str = include_str!("../../../../prompts/cleanup_system
 
 const MAX_VOCAB_IN_PROMPT: usize = 40;
 const MAX_HINTS: usize = 4;
+const MAX_SOUND_ALIKES: usize = 4;
 
 pub fn build_user_message(req: &CleanupRequest<'_>) -> String {
     let mut msg = String::new();
@@ -51,6 +52,16 @@ pub fn build_user_message(req: &CleanupRequest<'_>) -> String {
         let _ = writeln!(msg, "<likely_fixes>\n{}\n</likely_fixes>", fixes.join("\n"));
     }
 
+    // Not in the system prompt, which stays as it is:
+    // the block says what it is for.
+    if !req.sound_alikes.is_empty() {
+        msg.push_str("<sound_alikes>\nThese sound the same. Write whichever this sentence means.\n");
+        for (heard, meant) in req.sound_alikes.iter().take(MAX_SOUND_ALIKES) {
+            let _ = writeln!(msg, "\"{heard}\" or \"{meant}\"");
+        }
+        msg.push_str("</sound_alikes>\n");
+    }
+
     let _ = write!(msg, "<transcript>{}</transcript>", req.transcript);
     msg
 }
@@ -72,7 +83,7 @@ mod tests {
         };
         let vocab = vec!["Corvane".to_string()];
         let suggestions = vec![Suggestion { start: 4, end: 10, heard: "kin ju".into(), term: "Corvane".into(), score: 0.97 }];
-        let req = CleanupRequest { transcript: "yep kin ju is live", context: &ctx, vocabulary: &vocab, suggestions: &suggestions, hints: &[] };
+        let req = CleanupRequest { transcript: "yep kin ju is live", context: &ctx, vocabulary: &vocab, suggestions: &suggestions, hints: &[], sound_alikes: &[] };
         let msg = build_user_message(&req);
         assert!(msg.contains("App: Slack"));
         assert!(msg.contains("casual chat"));
@@ -85,7 +96,7 @@ mod tests {
     fn style_override_reaches_the_prompt() {
         use crate::context::Style;
         let ctx = DictationContext { app_id: "com.tinyspeck.slackmacgap".into(), style: Some(Style::Code), ..Default::default() };
-        let req = CleanupRequest { transcript: "run cargo test", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[] };
+        let req = CleanupRequest { transcript: "run cargo test", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
         let msg = build_user_message(&req);
         assert!(msg.contains(Style::Code.instructions()));
         assert!(!msg.contains("casual chat"));
@@ -95,7 +106,7 @@ mod tests {
     fn app_hints_ride_in_the_style_line() {
         let ctx = DictationContext { app_id: "com.tinyspeck.slackmacgap".into(), ..Default::default() };
         let hints = vec!["Addressing someone by name with 'at' is written @name.".to_string()];
-        let req = CleanupRequest { transcript: "ping at priya", context: &ctx, vocabulary: &[], suggestions: &[], hints: &hints };
+        let req = CleanupRequest { transcript: "ping at priya", context: &ctx, vocabulary: &[], suggestions: &[], hints: &hints, sound_alikes: &[] };
         let msg = build_user_message(&req);
         assert!(msg.contains("no trailing period; Addressing someone by name with 'at' is written @name</style>"), "{msg}");
     }
@@ -103,5 +114,15 @@ mod tests {
     #[test]
     fn system_prompt_is_loaded() {
         assert!(SYSTEM_PROMPT.contains("Resolve self-corrections"));
+    }
+
+    #[test]
+    fn sound_alikes_are_listed_with_what_they_are_for() {
+        let ctx = DictationContext::default();
+        let pairs = vec![("mike".to_string(), "mic".to_string())];
+        let req = CleanupRequest { transcript: "plug in the mike", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &pairs };
+        let msg = build_user_message(&req);
+        assert!(msg.contains("<sound_alikes>\nThese sound the same."));
+        assert!(msg.contains("\"mike\" or \"mic\"\n</sound_alikes>\n<transcript>"));
     }
 }

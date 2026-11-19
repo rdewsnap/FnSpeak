@@ -360,6 +360,26 @@ pub struct LearnedCorrection {
     pub corrected: String,
 }
 
+/// What came of a fix the user made to a dictated word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FixOutcome {
+    /// Written the user's way from now on.
+    Learned,
+    /// Remembered. One more fix the same way and it's learned.
+    NeedsAnother,
+    /// Both spellings are real words that sound the same ("Mike" and
+    /// "mic"), so no rule is made: the cleanup model picks by the sentence.
+    SoundAlike,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct Fix {
+    /// What FnSpeak wrote, lowercased.
+    pub heard: String,
+    pub corrected: String,
+    pub outcome: FixOutcome,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct Term {
     pub text: String,
@@ -822,6 +842,47 @@ impl FnSpeakEngine {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let learned = p.vocab.learn_from_edit(&inserted, &final_text).map_err(storage_err)?;
         Ok(learned.into_iter().map(|c| LearnedCorrection { heard: c.heard, corrected: c.corrected }).collect())
+    }
+
+    /// `learn_from_edit`, saying what came of every fix it found, and
+    /// keeping swaps between two real sound-alike words as something for
+    /// the cleanup model to weigh instead of a rule. `known_words` are the
+    /// lowercase words of the two texts that the shell's spelling
+    /// dictionary knows; pass none where there isn't one.
+    pub fn learn_from_fix(&self, inserted: String, final_text: String, known_words: Vec<String>) -> Result<Vec<Fix>, FnSpeakError> {
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let fixes = p.vocab.learn_from_fix(&inserted, &final_text, &known_words).map_err(storage_err)?;
+        Ok(fixes
+            .into_iter()
+            .map(|f| Fix {
+                heard: f.correction.heard,
+                corrected: f.correction.corrected,
+                outcome: match f.outcome {
+                    vocab::FixOutcome::Learned => FixOutcome::Learned,
+                    vocab::FixOutcome::NeedsAnother => FixOutcome::NeedsAnother,
+                    vocab::FixOutcome::SoundAlike => FixOutcome::SoundAlike,
+                },
+            })
+            .collect())
+    }
+
+    /// The sound-alike swaps the user has made, newest first. `corrected`
+    /// is the word they meant.
+    pub fn sound_alikes(&self) -> Result<Vec<LearnedCorrection>, FnSpeakError> {
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let all = p.vocab.sound_alikes().map_err(storage_err)?;
+        Ok(all.into_iter().map(|c| LearnedCorrection { heard: c.heard, corrected: c.corrected }).collect())
+    }
+
+    /// Keep a sound-alike swap without an edit to find it in: the undo of
+    /// `forget_sound_alike`.
+    pub fn record_sound_alike(&self, heard: String, meant: String) -> Result<(), FnSpeakError> {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).vocab.record_sound_alike(&heard, &meant).map_err(storage_err)
+    }
+
+    /// Stop telling the cleanup model about one sound-alike swap.
+    pub fn forget_sound_alike(&self, heard: String, meant: String) -> Result<bool, FnSpeakError> {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).vocab.forget_sound_alike(&heard, &meant).map_err(storage_err)
     }
 
     /// Undo something `learn_from_edit` learned.
