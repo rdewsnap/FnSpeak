@@ -237,10 +237,27 @@ impl Pipeline {
             return Ok((String::new(), String::new(), Vec::new()));
         }
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
-        let hints = self.speech_hints(context)?;
+        let mut hints = self.speech_hints(context)?;
+        // A meeting is other people talking, about anything. A contact the
+        // meeting has nothing to do with only gives the speech model a name
+        // to write that nobody said, so contacts are hinted only when the
+        // meeting's own text (title, people invited, notes) mentions them.
+        let context_lower = context.to_lowercase();
+        let contacts = self.vocab.contact_terms()?;
+        hints.vocabulary.retain(|t| context_lower.contains(&t.to_lowercase()) || !contacts.iter().any(|c| c == t));
         let (heard, words) = self.stt.transcribe_timed(audio, &hints)?;
+        // The names the model may still echo are the ones it has ever been
+        // shown, not only this turn's.
+        let known: Vec<String> = hints.vocabulary.iter().cloned().chain(contacts).collect();
         let raw = sanitize(&heard, seconds);
-        let words = if words_match(&raw, &words) { words } else { Vec::new() };
+        let mut words = if words_match(&raw, &words) { words } else { Vec::new() };
+        let (raw, dropped) = strip_name_tag(&raw, &known);
+        if dropped > 0 && !words.is_empty() {
+            words.drain(..dropped.min(words.len()));
+            if !words_match(&raw, &words) {
+                words.clear();
+            }
+        }
         let filtered = self.filter_verbatim(&raw)?;
         Ok((raw, filtered, words))
     }
@@ -616,6 +633,28 @@ fn relocate(ranges: &[std::ops::Range<usize>], before: &str, after: &str) -> Vec
         }
     }
     moved
+}
+
+/// The speech model is handed the user's names so it can spell them, and in a
+/// meeting it sometimes writes one back as if it were a script: "Sam Rivera:
+/// and then this is the portal." Nobody said the name. This takes a hinted
+/// name followed by a colon off the front, and says how many words went.
+fn strip_name_tag(text: &str, hints: &[String]) -> (String, usize) {
+    let Some((tag, rest)) = text.split_once(':') else { return (text.to_string(), 0) };
+    let tag = tag.trim();
+    let said_as_time = rest.starts_with(|c: char| c.is_ascii_digit());
+    // The name alone, or with a title after a comma ("Sam Rivera, M.D.").
+    let name = tag.split(',').next().unwrap_or(tag).trim();
+    if name.is_empty() || said_as_time || !hints.iter().any(|h| h.eq_ignore_ascii_case(name)) {
+        return (text.to_string(), 0);
+    }
+    let rest = rest.trim_start();
+    let mut chars = rest.chars();
+    let rest = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    (rest, tag.split_whitespace().count())
 }
 
 fn pack_fix(packs: &WordPacks, text: &str, style: Option<Style>, user: &UserVocab) -> String {
@@ -1162,4 +1201,17 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.insert, "Here is https://cal.com/rory.\n");
     }
+    #[test]
+    fn a_hinted_name_written_as_a_script_tag_is_taken_off() {
+        let hints = vec!["Sam Rivera".to_string(), "Priya".to_string()];
+        assert_eq!(strip_name_tag("Sam Rivera: and then this is the portal.", &hints), ("And then this is the portal.".to_string(), 2));
+        assert_eq!(strip_name_tag("priya: Azure.", &hints), ("Azure.".to_string(), 1));
+        assert_eq!(strip_name_tag("Sam Rivera:", &hints), (String::new(), 2));
+        assert_eq!(strip_name_tag("Sam Rivera, M.D.: it writes the wording.", &hints), ("It writes the wording.".to_string(), 3));
+        // Said, not invented: left alone.
+        for text in ["Sam Rivera said the portal is up.", "Note: the portal is up.", "Here is the thing: Priya is out.", "No tag here."] {
+            assert_eq!(strip_name_tag(text, &hints), (text.to_string(), 0));
+        }
+    }
+
 }

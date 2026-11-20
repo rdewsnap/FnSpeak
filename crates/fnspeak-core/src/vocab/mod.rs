@@ -335,6 +335,13 @@ impl VocabIndex {
         Ok(out)
     }
 
+    /// The terms that came from the user's contacts.
+    pub fn contact_terms(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT term FROM terms WHERE source = 'contact'")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<std::result::Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// Record that terms made it into inserted text, so they rank higher next time.
     pub fn record_usage(&mut self, final_text: &str) -> Result<()> {
         let lower = final_text.to_lowercase();
