@@ -125,7 +125,52 @@ pub fn sanitize(text: &str, audio_seconds: f32) -> String {
     if audio_seconds < 3.0 && PHANTOM_PHRASES.contains(&text.to_lowercase().as_str()) {
         return String::new();
     }
-    text.to_string()
+    strip_sound_notes(text)
+}
+
+/// Sounds the recognizer describes when it hears something that isn't
+/// speech, as film subtitles do: "*sad music*", "[BLANK_AUDIO]", "(laughs)".
+/// Nobody dictates these. Starred and square-bracketed notes always go; a
+/// round-bracketed one only when it names a sound, since people do speak in
+/// brackets.
+fn strip_sound_notes(text: &str) -> String {
+    const SOUNDS: &[&str] = &[
+        "music", "laugh", "applause", "sigh", "cough", "silence", "inaudible", "noise", "beep", "click", "typing", "breath",
+        "clears throat", "static", "blank", "crosstalk", "sniff", "gasp", "chuckl",
+    ];
+    if !text.contains(['*', '[', '(']) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['*', '[', '(']) {
+        let open = rest[at..].chars().next().unwrap_or('*');
+        let close = match open {
+            '[' => ']',
+            '(' => ')',
+            _ => '*',
+        };
+        let inner_from = at + open.len_utf8();
+        let note = rest[inner_from..].find(close).map(|n| &rest[inner_from..inner_from + n]);
+        let is_note = note.is_some_and(|n| {
+            let words = n.split_whitespace().count();
+            let plain = n.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '_' || c == '\'');
+            let lower = n.to_lowercase();
+            (1..=6).contains(&words) && plain && (open != '(' || SOUNDS.iter().any(|s| lower.contains(s)))
+        });
+        match note {
+            Some(n) if is_note => {
+                out.push_str(&rest[..at]);
+                rest = &rest[inner_from + n.len() + close.len_utf8()..];
+            }
+            _ => {
+                out.push_str(&rest[..inner_from]);
+                rest = &rest[inner_from..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Fixed output, for tests and for scoring transcripts produced elsewhere.
@@ -183,4 +228,15 @@ mod tests {
         assert_eq!(sanitize("Thank you.", 6.0), "Thank you.");
         assert_eq!(sanitize(" ship it ", 1.0), "ship it");
     }
+    #[test]
+    fn sound_notes_are_dropped_and_speech_is_kept() {
+        assert_eq!(sanitize("*sad music* Eventually it's going to be Ed.", 9.0), "Eventually it's going to be Ed.");
+        assert_eq!(sanitize("and automatically create *makes a lot of money* portal accounts", 9.0), "and automatically create portal accounts");
+        assert_eq!(sanitize("[BLANK_AUDIO]", 9.0), "");
+        assert_eq!(sanitize("Yes. (laughs) I know. [music]", 9.0), "Yes. I know.");
+        for said in ["Send it (the long one) to Sam.", "Rate it 4 * 5 * 6.", "See section [3] and item [a1].", "Two times * three."] {
+            assert_eq!(sanitize(said, 9.0), said);
+        }
+    }
+
 }

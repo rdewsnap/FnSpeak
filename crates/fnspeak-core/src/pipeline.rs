@@ -678,6 +678,14 @@ fn join(text: &mut String, piece: &str) {
         return;
     }
     if !text.is_empty() {
+        // The recognizer ends every piece with a full stop, and starts the
+        // next in lower case when it heard the sentence carry on: "for
+        // customers. that have agreed to sign." The lower case is the truer
+        // signal, so the stop goes.
+        let carries_on = piece.starts_with(|c: char| c.is_lowercase());
+        if carries_on && text.ends_with('.') && !text.ends_with("..") {
+            text.pop();
+        }
         text.push(' ');
     }
     text.push_str(piece);
@@ -1212,6 +1220,15 @@ mod tests {
         for text in ["Sam Rivera said the portal is up.", "Note: the portal is up.", "Here is the thing: Priya is out.", "No tag here."] {
             assert_eq!(strip_name_tag(text, &hints), (text.to_string(), 0));
         }
+    }
+
+    #[test]
+    fn a_piece_that_carries_on_a_sentence_loses_the_stop_before_it() {
+        let mut text = String::new();
+        for piece in ["Drafting proposals for customers.", "that have agreed to sign.", "Once they drop it...", "a document is sent.", "Then payment."] {
+            join(&mut text, piece);
+        }
+        assert_eq!(text, "Drafting proposals for customers that have agreed to sign. Once they drop it... a document is sent. Then payment.");
     }
 
 }
