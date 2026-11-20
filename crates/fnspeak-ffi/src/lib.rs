@@ -9,6 +9,7 @@ use fnspeak_core::apps::AppKnowledge;
 use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, FnSpeakCleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner, RoutedCleaner};
 use fnspeak_core::context::Style;
 use fnspeak_core::history::History;
+use fnspeak_core::hosted::{HostedConfig, HostedSpeech};
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
 use fnspeak_core::notes::{self, NotesStore};
 use fnspeak_core::pipeline::DictationSession;
@@ -107,6 +108,16 @@ pub struct CloudConfig {
     pub model: String,
     /// Cheaper model for everything else; same as `model` when unset.
     pub light_model: Option<String>,
+}
+
+/// FnSpeak Cloud dictation: speech and cleanup both on the speech host.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CloudDictation {
+    /// The FnSpeak server the account is on, e.g. `https://cloud.fnspeak.com`.
+    /// It hands out passes and says where the speech host is.
+    pub server_url: String,
+    /// The account's API token.
+    pub token: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -301,7 +312,12 @@ pub struct Dictation {
     pub expanded_snippets: u32,
     /// The text was already clean, so the cleanup model wasn't asked.
     pub skipped_cleanup: bool,
+    /// Set for FnSpeak Cloud but dictated on this Mac, and why: `signed_out`,
+    /// `sign_in_expired`, `not_on_plan`, `no_host`, `pass_refused`,
+    /// `offline`, `timeout`, `host_error` or `bad_answer`.
+    pub cloud_fallback: Option<String>,
     /// Speech-to-text after the recording ended, what the user waited for.
+    /// For a cloud dictation, the round trip to the speech host.
     pub stt_ms: u64,
     /// Speech-to-text that ran while still recording (sessions only).
     pub stt_live_ms: u64,
@@ -321,6 +337,7 @@ impl From<DictationResult> for Dictation {
             fallback_reason: r.fallback_reason,
             expanded_snippets: r.expanded_snippets,
             skipped_cleanup: r.skipped_cleanup,
+            cloud_fallback: r.cloud_fallback,
             stt_ms: r.timings.stt_ms,
             stt_live_ms: r.timings.stt_live_ms,
             cleanup_ms: r.timings.cleanup_ms,
@@ -762,6 +779,22 @@ impl FnSpeakEngine {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         p.mode = mode.into();
         p.set_cleaner(cleaner);
+        Ok(())
+    }
+
+    /// Send dictations to FnSpeak Cloud (speech and cleanup on the speech
+    /// host) while the mode is `Cloud`, or stop with `None`. Separate from
+    /// `configure_cleanup` so the cleanup provider can stay for meeting
+    /// summaries. Any dictation the cloud can't take is done on this Mac.
+    pub fn set_cloud_dictation(&self, cloud: Option<CloudDictation>) -> Result<(), FnSpeakError> {
+        let hosted = match cloud {
+            Some(c) => Some(
+                HostedSpeech::new(HostedConfig { server_url: c.server_url, token: c.token, client: "mac".into() })
+                    .map_err(|e| FnSpeakError::Setup(format!("FnSpeak Cloud: {e}")))?,
+            ),
+            None => None,
+        };
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).hosted = hosted;
         Ok(())
     }
 
