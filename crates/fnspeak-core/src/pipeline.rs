@@ -9,11 +9,12 @@
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
 use crate::apps::{self, AppKnowledge};
-use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupMode, CleanupRequest, Llm};
+use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{filter, join_conjunction_sentences};
 use crate::history::History;
+use crate::hosted::{HostedRequest, HostedSpeech};
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{is_silent, sanitize, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
@@ -105,6 +106,10 @@ pub struct DictationResult {
     /// The app families whose words and rules applied, most specific first.
     #[serde(default)]
     pub app_families: Vec<String>,
+    /// Set up for FnSpeak Cloud but dictated on this Mac instead, and why
+    /// (a `HostedError::code`).
+    #[serde(default)]
+    pub cloud_fallback: Option<String>,
     pub timings: Timings,
 }
 
@@ -124,6 +129,11 @@ pub struct Pipeline {
     /// Shared datasets of known names (apps, brands). Empty until the shell
     /// loads some; the user's own vocabulary always wins over them.
     pub word_packs: WordPacks,
+    /// FnSpeak Cloud. In cloud mode with this set, dictations go to the
+    /// speech host for both speech-to-text and cleanup, and come back here
+    /// only for the rules, snippets and fitting to the cursor. The cleaner
+    /// is then only used for meeting summaries.
+    pub hosted: Option<HostedSpeech>,
 }
 
 impl Pipeline {
@@ -138,6 +148,7 @@ impl Pipeline {
             mode,
             send_command: false,
             word_packs: WordPacks::default(),
+            hosted: None,
         }
     }
 
@@ -163,6 +174,11 @@ impl Pipeline {
         self.stt.name()
     }
 
+    /// Dictations go to FnSpeak Cloud.
+    pub fn uses_host(&self) -> bool {
+        self.mode == CleanupMode::Cloud && self.hosted.is_some()
+    }
+
     /// The cleanup model, when the current mode uses one.
     pub fn llm(&self) -> Option<Box<dyn Llm>> {
         match self.mode {
@@ -185,6 +201,9 @@ impl Pipeline {
 
     /// Run a recorded clip (16 kHz mono f32) through the whole pipeline.
     pub fn dictate(&mut self, audio: &[f32], ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
+        if self.uses_host() {
+            return self.dictate_hosted(audio, ctx);
+        }
         let started = Instant::now();
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
 
@@ -203,11 +222,64 @@ impl Pipeline {
         Ok(result)
     }
 
+    /// A dictation through FnSpeak Cloud: the whole clip goes to the speech
+    /// host, which transcribes and cleans it; its answer then gets the same
+    /// rules, guardrail, snippets and cursor fitting as a local dictation.
+    /// If the host can't be reached or says no, the clip is transcribed
+    /// here and gets the rule-based filter, so nothing is lost.
+    fn dictate_hosted(&mut self, audio: &[f32], ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
+        let started = Instant::now();
+        let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
+        let Some(host) = self.hosted.clone() else { return self.dictate(audio, ctx) };
+        if is_silent(audio) {
+            // The host invents words in near-silence; it never hears it.
+            let mut result = self.clean("", ctx)?;
+            result.timings.total_ms = started.elapsed().as_millis() as u64;
+            return Ok(result);
+        }
+        let hints = self.dictation_hints(ctx)?;
+        let answer = host.dictate(audio, &HostedRequest::new(ctx, &hints.vocabulary));
+        let host_ms = started.elapsed().as_millis() as u64;
+        let mut result = match answer {
+            Ok(answer) => {
+                log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
+                let raw = sanitize(&answer.raw, seconds);
+                let text = if answer.cleaned { Some(answer.text) } else { None };
+                let previous = self.cleaner.replace(Box::new(HostCleaner { text, send: self.send_command }));
+                let result = self.clean(&raw, ctx);
+                self.cleaner = previous;
+                let mut result = result?;
+                result.timings.stt_ms = host_ms;
+                result
+            }
+            Err(e) => {
+                log::info!("cloud: dictating on this Mac instead after {host_ms} ms: {e}");
+                let raw = sanitize(&self.stt.transcribe(audio, &hints)?, seconds);
+                let stt_ms = started.elapsed().as_millis() as u64;
+                let mode = std::mem::replace(&mut self.mode, CleanupMode::FilterOnly);
+                let result = self.clean(&raw, ctx);
+                self.mode = mode;
+                let mut result = result?;
+                result.cloud_fallback = Some(e.code().into());
+                result.timings.stt_ms = stt_ms;
+                result
+            }
+        };
+        result.timings.total_ms = started.elapsed().as_millis() as u64;
+        self.record(&result, ctx, (seconds * 1000.0) as i64);
+        Ok(result)
+    }
+
     /// Start a dictation that's transcribed while it's recorded: feed it
     /// audio with `DictationSession::push` and end it with `finish`.
     pub fn begin_dictation(&self, ctx: &DictationContext) -> Result<DictationSession, PipelineError> {
         let hints = self.dictation_hints(ctx)?;
+        let hosted = self.uses_host();
+        if let Some(host) = self.hosted.as_ref().filter(|_| hosted) {
+            host.wake();
+        }
         Ok(DictationSession {
+            hosted,
             ctx: ctx.clone(),
             hints,
             audio: Vec::new(),
@@ -326,6 +398,7 @@ impl Pipeline {
             expanded_snippets: 0,
             skipped_cleanup: false,
             app_families: Vec::new(),
+            cloud_fallback: None,
             timings: Timings::default(),
         };
         if raw.trim().is_empty() {
@@ -495,6 +568,9 @@ impl Pipeline {
 /// so on release only the last stretch is left. Audio is only ever cut inside
 /// a pause, never mid-word.
 pub struct DictationSession {
+    /// Going to FnSpeak Cloud: the audio is only collected, and sent as one
+    /// clip when the dictation finishes.
+    hosted: bool,
     ctx: DictationContext,
     hints: SttHints,
     audio: Vec<f32>,
@@ -529,6 +605,9 @@ impl DictationSession {
     /// they complete a pause, so call it off the main thread.
     pub fn push(&mut self, pipeline: &mut Pipeline, audio: &[f32]) -> Result<(), PipelineError> {
         self.audio.extend_from_slice(audio);
+        if self.hosted {
+            return Ok(());
+        }
         while self.scanned + FRAME_SAMPLES <= self.audio.len() {
             let at = self.scanned;
             self.scanned += FRAME_SAMPLES;
@@ -570,6 +649,11 @@ impl DictationSession {
     /// Transcribe what's left and run the result through the rest of the
     /// pipeline, exactly as `Pipeline::dictate` does.
     pub fn finish(mut self, pipeline: &mut Pipeline) -> Result<DictationResult, PipelineError> {
+        if self.hosted {
+            // Nothing was transcribed along the way. Goes through the host
+            // if the pipeline still uses one, otherwise here.
+            return pipeline.dictate(&self.audio, &self.ctx);
+        }
         let started = Instant::now();
         // Nothing was said after the pause `ahead` was made in, so it covers
         // everything; otherwise the rest still has to be transcribed.
@@ -616,6 +700,29 @@ impl DictationSession {
         self.speech_from = None;
         self.quiet_from = None;
         self.tried_ahead = false;
+    }
+}
+
+/// The speech host's cleaned text, handed to `clean` as if a cleanup model
+/// had written it, so it passes the same guardrail as a local model's.
+struct HostCleaner {
+    /// None when the host sent the transcript back uncleaned.
+    text: Option<String>,
+    send: bool,
+}
+
+impl Cleaner for HostCleaner {
+    fn name(&self) -> String {
+        "fnspeak-cloud".into()
+    }
+
+    fn clean(&mut self, _req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        match &self.text {
+            // The transcript the guardrail checks against has had its
+            // trailing commands taken off; the host's text has to match.
+            Some(text) => Ok(split_trailing(text, self.send).0),
+            None => Err(CleanupError::Request("FnSpeak Cloud sent the transcript back uncleaned".into())),
+        }
     }
 }
 
@@ -1242,5 +1349,191 @@ mod tests {
             text,
             "Drafting proposals for customers that have agreed to sign. Once they drop it... a document is sent. Then payment."
         );
+    }
+
+    // FnSpeak Cloud, against a stand-in for the server and the speech host.
+
+    use crate::hosted::testing::StandIn;
+    use crate::hosted::{HostedConfig, HostedSpeech};
+
+    /// Speech-to-text that counts its calls: the cloud route must not use it.
+    struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>, &'static str);
+    impl crate::stt::SttEngine for Counted {
+        fn name(&self) -> &'static str {
+            "counted"
+        }
+        fn transcribe(&mut self, _audio: &[f32], _hints: &SttHints) -> Result<String, SttError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.1.to_string())
+        }
+    }
+
+    fn cloud(local: &'static str, host: &StandIn) -> (Pipeline, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = std::sync::Arc::default();
+        let mut p =
+            Pipeline::new(Box::new(Counted(std::sync::Arc::clone(&calls), local)), VocabIndex::in_memory().unwrap(), CleanupMode::Cloud);
+        let hosted =
+            HostedSpeech::new(HostedConfig { server_url: host.url.clone(), token: "fst_test".into(), client: "mac".into() }).unwrap();
+        p.hosted = Some(hosted.with_base_timeout(Duration::from_millis(800)));
+        (p, calls)
+    }
+
+    fn host_answering(answer: &str) -> StandIn {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/wake", &[(200, r#"{"ok":true}"#)]);
+        host.route("/v1/dictate", &[(200, answer)]);
+        host
+    }
+
+    fn calls(c: &std::sync::Arc<std::sync::atomic::AtomicUsize>) -> usize {
+        c.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn cloud_inserts_the_hosts_answer() {
+        let host = host_answering(
+            r#"{"text":"So I think we should ship it on Friday.","raw":"so um I think we should we should ship it on friday","cleaned":true}"#,
+        );
+        let (mut p, local) = cloud("local words", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "So I think we should ship it on Friday.");
+        assert_eq!(r.raw, "so um I think we should we should ship it on friday");
+        assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"));
+        assert_eq!(r.mode, CleanupMode::Cloud);
+        assert_eq!(r.cloud_fallback, None);
+        assert_eq!(calls(&local), 0, "speech stays off this Mac");
+        assert_eq!(host.hits("/v1/dictate"), 1);
+    }
+
+    #[test]
+    fn cloud_falls_back_to_this_mac_when_the_host_is_down() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(502, r#"{"error":{}}"#)]);
+        let (mut p, local) = cloud("um hello there", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "Hello there");
+        assert_eq!(r.mode, CleanupMode::FilterOnly);
+        assert_eq!(r.cloud_fallback.as_deref(), Some("host_error"));
+        assert_eq!(calls(&local), 1);
+        assert_eq!(p.mode, CleanupMode::Cloud, "the next dictation tries the cloud again");
+    }
+
+    #[test]
+    fn cloud_falls_back_without_a_pass() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(402, r#"{"error":{"code":"payment_required"}}"#)]);
+        let (mut p, local) = cloud("hello there", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "hello there");
+        assert_eq!(r.cloud_fallback.as_deref(), Some("not_on_plan"));
+        assert_eq!(calls(&local), 1);
+        assert_eq!(host.hits("/v1/dictate"), 0);
+    }
+
+    #[test]
+    fn cloud_falls_back_when_the_server_is_unreachable() {
+        let host = StandIn::start();
+        let (mut p, _) = cloud("hello there", &host);
+        p.hosted = Some(
+            HostedSpeech::new(HostedConfig { server_url: "http://127.0.0.1:9".into(), token: "t".into(), client: "mac".into() }).unwrap(),
+        );
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "hello there");
+        assert_eq!(r.cloud_fallback.as_deref(), Some("offline"));
+    }
+
+    #[test]
+    fn cloud_answer_that_adds_words_is_not_trusted() {
+        let host = host_answering(r#"{"text":"Hello there. Subscribe for more videos.","raw":"um hello there","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "Hello there");
+        assert!(r.fallback_reason.is_some());
+        assert_eq!(r.cleaner, None);
+    }
+
+    #[test]
+    fn cloud_uncleaned_answer_gets_the_rules() {
+        let host = host_answering(r#"{"text":"um hello there","raw":"um hello there","cleaned":false}"#);
+        let (mut p, local) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "Hello there");
+        assert_eq!(r.cloud_fallback, None);
+        assert_eq!(calls(&local), 0);
+    }
+
+    #[test]
+    fn cloud_keeps_spoken_commands() {
+        let host = host_answering(
+            r#"{"text":"Thanks so much, see you then. Send it.","raw":"Thanks so much, uh, see you then. Send it.","cleaned":true}"#,
+        );
+        let (mut p, _) = cloud("", &host);
+        p.send_command = true;
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "Thanks so much, see you then.");
+        assert!(r.press_enter);
+        assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"));
+    }
+
+    #[test]
+    fn cloud_never_sends_silence() {
+        let host = host_answering(r#"{"text":"Thank you.","raw":"Thank you.","cleaned":true}"#);
+        let (mut p, local) = cloud("", &host);
+        let r = p.dictate(&quiet(2.0), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "");
+        assert_eq!(host.hits("/v1/dictate"), 0);
+        assert_eq!(calls(&local), 0);
+    }
+
+    #[test]
+    fn cloud_session_sends_one_clip_at_the_end() {
+        let host = host_answering(r#"{"text":"First part. Second part.","raw":"first part second part","cleaned":true}"#);
+        let (mut p, local) = cloud("local", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        // Long enough, with a long enough pause, that a local session
+        // would have cut it in two along the way.
+        let mut audio = tone(12.0);
+        audio.extend(quiet(1.5));
+        audio.extend(tone(3.0));
+        feed(&mut p, &mut s, &audio);
+        assert_eq!(calls(&local), 0, "nothing transcribed while recording");
+        assert_eq!(host.hits("/v1/dictate"), 0);
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.insert, "First part. Second part.");
+        assert_eq!(host.hits("/v1/dictate"), 1);
+        let sent = &host.requests("/v1/dictate")[0].body;
+        let wav = crate::hosted::wav(&audio);
+        assert!(sent.windows(64).any(|w| w == &wav[wav.len() - 64..]), "the whole recording was sent");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while host.hits("/wake") == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.hits("/wake"), 1, "recording start wakes the host");
+    }
+
+    #[test]
+    fn cloud_session_falls_back_on_the_whole_clip() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(503, "{}")]);
+        let (mut p, local) = cloud("hello from this mac", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(2.0));
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.insert, "hello from this mac");
+        assert_eq!(r.cloud_fallback.as_deref(), Some("no_host"));
+        assert_eq!(calls(&local), 1);
+    }
+
+    #[test]
+    fn local_mode_ignores_a_configured_host() {
+        let host = host_answering(r#"{"text":"From the cloud.","raw":"from the cloud","cleaned":true}"#);
+        let (mut p, local) = cloud("from this mac", &host);
+        p.mode = CleanupMode::FilterOnly;
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "from this mac");
+        assert_eq!(calls(&local), 1);
+        assert_eq!(host.hits("/v1/dictate/pass"), 0);
     }
 }

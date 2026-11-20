@@ -9,6 +9,7 @@ pub mod commands;
 pub mod context;
 pub mod filter;
 pub mod history;
+pub mod hosted;
 pub mod meeting;
 pub mod notes;
 pub mod pipeline;

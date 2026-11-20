@@ -1,0 +1,707 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! FnSpeak Cloud dictation: speech-to-text and cleanup both on the speech
+//! host, the same route the iPhone app takes.
+//!
+//! The account's FnSpeak server hands out a short-lived pass (and the
+//! host's address) at `POST /v1/dictate/pass`. The audio then goes straight
+//! to the host with that pass, never through the server. Passes are cached
+//! until shortly before they expire; a pass the host turns away is dropped
+//! and one fresh pass is tried. Recording start calls [`HostedSpeech::wake`]
+//! so the host's GPU is up by the time the audio arrives.
+//!
+//! Nothing here logs or keeps audio or text. Callers fall back to the local
+//! pipeline on any error, so a dictation is never lost to the network.
+
+use crate::context::DictationContext;
+use crate::stt::SAMPLE_RATE;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// A pass with less than this left is treated as expired: a dictation can
+/// take a while to upload and run.
+const PASS_MARGIN_MS: i64 = 30_000;
+/// How long a server's "no" (no plan, no host, signed out) is believed
+/// before asking again, so a dictation doesn't wait on the same answer.
+const REFUSAL_TTL: Duration = Duration::from_secs(10 * 60);
+/// The host stays up for a minute or so after a wake.
+const WAKE_EVERY: Duration = Duration::from_secs(60);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const PASS_TIMEOUT: Duration = Duration::from_secs(8);
+const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A dictation's own timeout is this plus half its length, up to the cap:
+/// enough for a host that is waking from idle (about 11 s) on a short
+/// dictation, and for the upload and transcription of a long one.
+const DICTATE_BASE_TIMEOUT: Duration = Duration::from_secs(15);
+const DICTATE_MAX_TIMEOUT: Duration = Duration::from_secs(120);
+/// The host keeps this much of the field text.
+const TEXT_BEFORE_CHARS: usize = 2000;
+/// The host keeps 40 vocabulary terms.
+const VOCABULARY_TERMS: usize = 40;
+
+#[derive(Clone, Debug)]
+pub struct HostedConfig {
+    /// The FnSpeak server's root, e.g. `https://cloud.fnspeak.com`. A
+    /// trailing `/v1` or slash is fine.
+    pub server_url: String,
+    /// The account's API token.
+    pub token: String,
+    /// `mac`, `iphone` or `other`, so usage can tell the apps apart.
+    pub client: String,
+}
+
+/// What the host made of a dictation.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HostedAnswer {
+    /// Cleaned when `cleaned`, otherwise the same as `raw`.
+    pub text: String,
+    #[serde(default)]
+    pub raw: String,
+    #[serde(default)]
+    pub cleaned: bool,
+}
+
+/// Why a dictation couldn't go through FnSpeak Cloud. The messages go to the
+/// log, so they never carry addresses, audio or text.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HostedError {
+    #[error("not signed in")]
+    SignedOut,
+    #[error("the account's sign-in was refused")]
+    SignInExpired,
+    #[error("the plan doesn't include hosted dictation")]
+    NotOnPlan,
+    #[error("the server has no speech host")]
+    NoHost,
+    #[error("the speech host refused the pass")]
+    PassRefused,
+    #[error("couldn't connect")]
+    Offline,
+    #[error("timed out")]
+    Timeout,
+    #[error("HTTP {0}")]
+    Status(u16),
+    #[error("the answer couldn't be read")]
+    BadAnswer,
+}
+
+impl HostedError {
+    /// A short, stable name for logs and for the app to pick a message by.
+    pub fn code(&self) -> &'static str {
+        match self {
+            HostedError::SignedOut => "signed_out",
+            HostedError::SignInExpired => "sign_in_expired",
+            HostedError::NotOnPlan => "not_on_plan",
+            HostedError::NoHost => "no_host",
+            HostedError::PassRefused => "pass_refused",
+            HostedError::Offline => "offline",
+            HostedError::Timeout => "timeout",
+            HostedError::Status(_) => "host_error",
+            HostedError::BadAnswer => "bad_answer",
+        }
+    }
+
+    /// Answers about the account rather than the moment: worth remembering
+    /// for a while instead of asking again on every dictation.
+    fn lasting(&self) -> bool {
+        matches!(self, HostedError::SignedOut | HostedError::SignInExpired | HostedError::NotOnPlan | HostedError::NoHost)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Pass {
+    url: String,
+    pass: String,
+    /// Milliseconds since 1970.
+    expires_at: i64,
+}
+
+impl Pass {
+    fn usable(&self, now_ms: i64) -> bool {
+        self.expires_at - now_ms > PASS_MARGIN_MS
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    pass: Option<Pass>,
+    refused: Option<(Instant, HostedError)>,
+    woken: Option<Instant>,
+}
+
+struct Inner {
+    config: HostedConfig,
+    http: reqwest::blocking::Client,
+    cache: Mutex<Cache>,
+    /// Held while a pass is fetched, so a wake and a dictation that start
+    /// together share one request.
+    fetching: Mutex<()>,
+    base_timeout: Duration,
+}
+
+/// The client for FnSpeak Cloud dictation. Cheap to clone; clones share
+/// the pass cache.
+#[derive(Clone)]
+pub struct HostedSpeech {
+    inner: Arc<Inner>,
+}
+
+/// What goes with the audio: enough context for the host's cleanup.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostedRequest {
+    pub text_before: String,
+    pub app_name: String,
+    pub style: String,
+    pub vocabulary: Vec<String>,
+}
+
+impl HostedRequest {
+    pub fn new(ctx: &DictationContext, vocabulary: &[String]) -> Self {
+        let chars: Vec<char> = ctx.text_before.chars().collect();
+        let tail: String = chars[chars.len().saturating_sub(TEXT_BEFORE_CHARS)..].iter().collect();
+        HostedRequest {
+            text_before: tail,
+            app_name: ctx.app_name.clone(),
+            style: ctx.style().instructions().to_string(),
+            vocabulary: vocabulary.iter().take(VOCABULARY_TERMS).cloned().collect(),
+        }
+    }
+
+    fn json(&self) -> String {
+        let mut ctx = json!({ "text_before": self.text_before, "app_name": self.app_name, "style": self.style });
+        if !self.vocabulary.is_empty() {
+            ctx["vocabulary"] = json!(self.vocabulary);
+        }
+        ctx.to_string()
+    }
+}
+
+impl HostedSpeech {
+    pub fn new(config: HostedConfig) -> Result<Self, HostedError> {
+        if config.token.trim().is_empty() {
+            return Err(HostedError::SignedOut);
+        }
+        let http = reqwest::blocking::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent(concat!("FnSpeak/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|_| HostedError::Offline)?;
+        Ok(HostedSpeech {
+            inner: Arc::new(Inner {
+                config,
+                http,
+                cache: Mutex::new(Cache::default()),
+                fetching: Mutex::new(()),
+                base_timeout: DICTATE_BASE_TIMEOUT,
+            }),
+        })
+    }
+
+    /// Shorter timeouts, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_base_timeout(self, timeout: Duration) -> Self {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("not yet shared");
+        HostedSpeech { inner: Arc::new(Inner { base_timeout: timeout, ..inner }) }
+    }
+
+    /// Get a pass ready and wake the host, in the background. Called when
+    /// recording starts; returns at once.
+    pub fn wake(&self) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let Ok(pass) = me.pass() else { return };
+            if !me.should_wake() {
+                return;
+            }
+            let url = format!("{}/wake", pass.url.trim_end_matches('/'));
+            match me.inner.http.get(url).timeout(WAKE_TIMEOUT).send() {
+                Ok(_) => log::debug!("cloud: speech host woken"),
+                Err(e) => log::info!("cloud: wake failed: {}", transport(&e)),
+            }
+        });
+    }
+
+    /// Transcribe and clean 16 kHz mono audio on the host.
+    pub fn dictate(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
+        let boundary = format!("fnspeak-{:x}", now_ns());
+        let body = multipart(&boundary, &wav(audio), &request.json());
+        let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
+        let timeout = (self.inner.base_timeout + Duration::from_secs_f32(seconds / 2.0)).min(DICTATE_MAX_TIMEOUT);
+
+        let pass = self.pass()?;
+        match self.send(&pass, &boundary, &body, timeout) {
+            Err(HostedError::PassRefused) => {
+                // A pass the host no longer takes: one go with a fresh one.
+                self.forget_pass();
+                let fresh = self.pass()?;
+                self.send(&fresh, &boundary, &body, timeout).inspect_err(|_| self.forget_pass())
+            }
+            Err(e) => {
+                self.forget_pass();
+                Err(e)
+            }
+            ok => ok,
+        }
+    }
+
+    fn send(&self, pass: &Pass, boundary: &str, body: &[u8], timeout: Duration) -> Result<HostedAnswer, HostedError> {
+        let url = format!("{}/v1/dictate", pass.url.trim_end_matches('/'));
+        let resp = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(&pass.pass)
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .header("accept", "application/json")
+            .timeout(timeout)
+            .body(body.to_vec())
+            .send()
+            .map_err(|e| transport(&e))?;
+        let status = resp.status().as_u16();
+        if status == 401 || status == 403 {
+            return Err(HostedError::PassRefused);
+        }
+        if !(200..300).contains(&status) {
+            return Err(HostedError::Status(status));
+        }
+        resp.json::<HostedAnswer>().map_err(|e| if e.is_timeout() { HostedError::Timeout } else { HostedError::BadAnswer })
+    }
+
+    /// A pass that is still good, from the cache or the server.
+    fn pass(&self) -> Result<Pass, HostedError> {
+        if let Some(known) = self.cached() {
+            return known;
+        }
+        let _fetching = self.inner.fetching.lock().unwrap_or_else(|e| e.into_inner());
+        // Someone else may have fetched one while this waited.
+        if let Some(known) = self.cached() {
+            return known;
+        }
+        let fetched = self.fetch_pass();
+        let mut cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
+        match &fetched {
+            Ok(pass) => {
+                cache.pass = Some(pass.clone());
+                cache.refused = None;
+            }
+            Err(e) if e.lasting() => cache.refused = Some((Instant::now(), e.clone())),
+            Err(_) => {}
+        }
+        fetched
+    }
+
+    fn cached(&self) -> Option<Result<Pass, HostedError>> {
+        let cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pass) = cache.pass.as_ref().filter(|p| p.usable(now_ms())) {
+            return Some(Ok(pass.clone()));
+        }
+        match &cache.refused {
+            Some((when, why)) if when.elapsed() < REFUSAL_TTL => Some(Err(why.clone())),
+            _ => None,
+        }
+    }
+
+    fn fetch_pass(&self) -> Result<Pass, HostedError> {
+        let config = &self.inner.config;
+        let resp = self
+            .inner
+            .http
+            .post(format!("{}/v1/dictate/pass", server_root(&config.server_url)))
+            .bearer_auth(&config.token)
+            .header("x-fnspeak-client", &config.client)
+            .header("accept", "application/json")
+            .timeout(PASS_TIMEOUT)
+            .send()
+            .map_err(|e| transport(&e))?;
+        match resp.status().as_u16() {
+            200..=299 => {}
+            401 | 403 => return Err(HostedError::SignInExpired),
+            402 => return Err(HostedError::NotOnPlan),
+            404 | 501 | 503 => return Err(HostedError::NoHost),
+            other => return Err(HostedError::Status(other)),
+        }
+        let body: Value = resp.json().map_err(|_| HostedError::BadAnswer)?;
+        let pass: Pass = serde_json::from_value(body).map_err(|_| HostedError::BadAnswer)?;
+        if pass.url.is_empty() || pass.pass.is_empty() {
+            return Err(HostedError::BadAnswer);
+        }
+        Ok(pass)
+    }
+
+    fn forget_pass(&self) {
+        self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).pass = None;
+    }
+
+    fn should_wake(&self) -> bool {
+        let mut cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.woken.is_some_and(|w| w.elapsed() < WAKE_EVERY) {
+            return false;
+        }
+        cache.woken = Some(Instant::now());
+        true
+    }
+}
+
+/// The server's root with any `/v1` or trailing slash taken off.
+fn server_root(url: &str) -> &str {
+    let url = url.trim().trim_end_matches('/');
+    url.strip_suffix("/v1").unwrap_or(url)
+}
+
+fn transport(e: &reqwest::Error) -> HostedError {
+    if e.is_timeout() {
+        HostedError::Timeout
+    } else {
+        HostedError::Offline
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn now_ns() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
+/// 16 kHz mono 16-bit PCM WAV.
+pub fn wav(audio: &[f32]) -> Vec<u8> {
+    let data_len = (audio.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in audio {
+        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    out
+}
+
+fn multipart(boundary: &str, wav: &[u8], context: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(wav.len() + context.len() + 400);
+    out.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(wav);
+    out.extend_from_slice(
+        format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"context\"\r\n\r\n{context}\r\n--{boundary}--\r\n").as_bytes(),
+    );
+    out
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A stand-in for the FnSpeak server and the speech host on one port.
+
+    use std::collections::VecDeque;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Clone, Debug)]
+    pub struct Seen {
+        pub method: String,
+        pub path: String,
+        pub headers: String,
+        pub body: Vec<u8>,
+    }
+
+    /// Each path's queue of (status, body) answers.
+    type Routes = Arc<Mutex<Vec<(String, VecDeque<(u16, String)>)>>>;
+
+    /// Answers by path: each path has a queue of (status, body); the last
+    /// one repeats. A body of `"HANG"` waits longer than any test timeout.
+    pub struct StandIn {
+        pub url: String,
+        pub seen: Arc<Mutex<Vec<Seen>>>,
+        routes: Routes,
+    }
+
+    impl StandIn {
+        pub fn start() -> StandIn {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let routes: Routes = Arc::new(Mutex::new(Vec::new()));
+            let (s, r) = (seen.clone(), routes.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let (s, r) = (s.clone(), r.clone());
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut first = String::new();
+                        if reader.read_line(&mut first).is_err() || first.is_empty() {
+                            return;
+                        }
+                        let mut parts = first.split_whitespace();
+                        let method = parts.next().unwrap_or("").to_string();
+                        let path = parts.next().unwrap_or("").to_string();
+                        let mut headers = String::new();
+                        let mut length = 0;
+                        loop {
+                            let mut line = String::new();
+                            reader.read_line(&mut line).unwrap();
+                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                length = v.trim().parse().unwrap();
+                            }
+                            if line == "\r\n" || line.is_empty() {
+                                break;
+                            }
+                            headers.push_str(&line);
+                        }
+                        let mut body = vec![0; length];
+                        reader.read_exact(&mut body).unwrap();
+                        s.lock().unwrap().push(Seen { method, path: path.clone(), headers, body });
+                        let answer = {
+                            let mut routes = r.lock().unwrap();
+                            routes
+                                .iter_mut()
+                                .find(|(p, _)| *p == path)
+                                .map(|(_, q)| if q.len() > 1 { q.pop_front().unwrap() } else { q[0].clone() })
+                        };
+                        let (status, body) = answer.unwrap_or((404, r#"{"error":{"code":"not_found"}}"#.into()));
+                        if body == "HANG" {
+                            std::thread::sleep(Duration::from_secs(5));
+                            return;
+                        }
+                        let reply = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(reply.as_bytes());
+                    });
+                }
+            });
+            StandIn { url, seen, routes }
+        }
+
+        pub fn route(&self, path: &str, answers: &[(u16, &str)]) {
+            let mut routes = self.routes.lock().unwrap();
+            routes.retain(|(p, _)| p != path);
+            routes.push((path.into(), answers.iter().map(|(s, b)| (*s, b.to_string())).collect()));
+        }
+
+        /// A pass pointing back at this stand-in, good for ten minutes.
+        pub fn pass_body(&self, pass: &str) -> String {
+            let expires = super::now_ms() + 600_000;
+            format!(r#"{{"url":"{}","pass":"{pass}","expires_at":{expires},"cleanup":true}}"#, self.url)
+        }
+
+        pub fn hits(&self, path: &str) -> usize {
+            self.seen.lock().unwrap().iter().filter(|s| s.path == path).count()
+        }
+
+        pub fn requests(&self, path: &str) -> Vec<Seen> {
+            self.seen.lock().unwrap().iter().filter(|s| s.path == path).cloned().collect()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::StandIn;
+    use super::*;
+
+    const ANSWER: &str = r#"{"text":"Hello there.","raw":"hello there","cleaned":true}"#;
+
+    fn client(host: &StandIn) -> HostedSpeech {
+        HostedSpeech::new(HostedConfig { server_url: format!("{}/v1/", host.url), token: "fst_test".into(), client: "mac".into() })
+            .unwrap()
+            .with_base_timeout(Duration::from_millis(800))
+    }
+
+    fn request() -> HostedRequest {
+        HostedRequest { text_before: "Dear Sam,".into(), app_name: "Mail".into(), style: "prose".into(), vocabulary: vec!["Corvane".into()] }
+    }
+
+    fn speech() -> Vec<f32> {
+        (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect()
+    }
+
+    #[test]
+    fn dictates_with_a_pass_and_caches_it() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p1"))]);
+        host.route("/v1/dictate", &[(200, ANSWER)]);
+        let c = client(&host);
+
+        let answer = c.dictate(&speech(), &request()).unwrap();
+        assert_eq!(answer, HostedAnswer { text: "Hello there.".into(), raw: "hello there".into(), cleaned: true });
+        c.dictate(&speech(), &request()).unwrap();
+        assert_eq!(host.hits("/v1/dictate/pass"), 1, "the pass is reused");
+
+        let pass_req = &host.requests("/v1/dictate/pass")[0];
+        assert_eq!(pass_req.method, "POST");
+        let headers = pass_req.headers.to_ascii_lowercase();
+        assert!(headers.contains("authorization: bearer fst_test"));
+        assert!(headers.contains("x-fnspeak-client: mac"));
+
+        let sent = &host.requests("/v1/dictate")[0];
+        assert!(sent.headers.to_ascii_lowercase().contains("authorization: bearer p1"));
+        assert!(sent.headers.to_ascii_lowercase().contains("multipart/form-data; boundary=fnspeak-"));
+        let body = String::from_utf8_lossy(&sent.body);
+        assert!(body.contains("name=\"audio\"; filename=\"audio.wav\""));
+        assert!(body.contains("RIFF"));
+        let ctx_start = body.find("name=\"context\"\r\n\r\n").unwrap() + "name=\"context\"\r\n\r\n".len();
+        let ctx_end = ctx_start + body[ctx_start..].find("\r\n").unwrap();
+        let ctx: Value = serde_json::from_str(&body[ctx_start..ctx_end]).unwrap();
+        assert_eq!(ctx["app_name"], "Mail");
+        assert_eq!(ctx["text_before"], "Dear Sam,");
+        assert_eq!(ctx["style"], "prose");
+        assert_eq!(ctx["vocabulary"], json!(["Corvane"]));
+    }
+
+    #[test]
+    fn a_refused_pass_is_replaced_once() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("old")), (200, &host.pass_body("new"))]);
+        host.route("/v1/dictate", &[(401, r#"{"error":{}}"#), (200, ANSWER)]);
+        let c = client(&host);
+        assert_eq!(c.dictate(&speech(), &request()).unwrap().text, "Hello there.");
+        assert_eq!(host.hits("/v1/dictate/pass"), 2);
+        let dictations = host.requests("/v1/dictate");
+        assert!(dictations[1].headers.to_ascii_lowercase().contains("bearer new"));
+    }
+
+    #[test]
+    fn refused_twice_gives_up() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(401, "{}")]);
+        assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::PassRefused));
+        assert_eq!(host.hits("/v1/dictate"), 2);
+    }
+
+    #[test]
+    fn a_plan_without_dictation_is_remembered() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(402, r#"{"error":{"code":"payment_required"}}"#)]);
+        let c = client(&host);
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::NotOnPlan));
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::NotOnPlan));
+        assert_eq!(host.hits("/v1/dictate/pass"), 1, "not asked again straight away");
+        assert_eq!(host.hits("/v1/dictate"), 0);
+    }
+
+    #[test]
+    fn no_speech_host_and_bad_sign_in() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(503, "{}")]);
+        assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::NoHost));
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(401, "{}")]);
+        assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::SignInExpired));
+    }
+
+    #[test]
+    fn a_host_error_drops_the_pass_and_is_not_remembered() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(502, r#"{"error":{}}"#), (200, ANSWER)]);
+        let c = client(&host);
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::Status(502)));
+        assert!(c.dictate(&speech(), &request()).is_ok());
+        assert_eq!(host.hits("/v1/dictate/pass"), 2, "a fresh pass after a failure");
+    }
+
+    #[test]
+    fn a_hanging_host_times_out() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(200, "HANG")]);
+        let started = Instant::now();
+        assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn no_server_is_offline() {
+        let c =
+            HostedSpeech::new(HostedConfig { server_url: "http://127.0.0.1:9".into(), token: "t".into(), client: "mac".into() }).unwrap();
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::Offline));
+    }
+
+    #[test]
+    fn signed_out_has_no_client() {
+        assert!(matches!(
+            HostedSpeech::new(HostedConfig { server_url: "http://x".into(), token: " ".into(), client: "mac".into() }),
+            Err(HostedError::SignedOut)
+        ));
+    }
+
+    #[test]
+    fn a_garbled_answer_is_an_error() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(200, "<html>")]);
+        assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::BadAnswer));
+    }
+
+    #[test]
+    fn wake_fetches_a_pass_and_wakes_once_a_minute() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/wake", &[(200, r#"{"ok":true}"#)]);
+        host.route("/v1/dictate", &[(200, ANSWER)]);
+        let c = client(&host);
+        c.wake();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while host.hits("/wake") == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.hits("/wake"), 1);
+        c.wake();
+        c.dictate(&speech(), &request()).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(host.hits("/wake"), 1, "not again within the minute");
+        assert_eq!(host.hits("/v1/dictate/pass"), 1, "the wake's pass is used for the dictation");
+    }
+
+    #[test]
+    fn request_trims_context_for_the_host() {
+        let ctx = DictationContext {
+            app_id: "com.apple.mail".into(),
+            app_name: "Mail".into(),
+            text_before: "é".repeat(3000),
+            ..Default::default()
+        };
+        let terms: Vec<String> = (0..60).map(|i| format!("term{i}")).collect();
+        let r = HostedRequest::new(&ctx, &terms);
+        assert_eq!(r.text_before.chars().count(), TEXT_BEFORE_CHARS);
+        assert_eq!(r.vocabulary.len(), VOCABULARY_TERMS);
+        assert_eq!(r.style, ctx.style().instructions());
+        assert!(!HostedRequest::default().json().contains("vocabulary"));
+    }
+
+    #[test]
+    fn wav_header_is_16k_mono_pcm16() {
+        let w = wav(&[0.0, 1.0, -1.0]);
+        assert_eq!(&w[0..4], b"RIFF");
+        assert_eq!(w.len(), 44 + 6);
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(i16::from_le_bytes(w[46..48].try_into().unwrap()), i16::MAX);
+    }
+
+    #[test]
+    fn server_root_drops_v1() {
+        assert_eq!(server_root("https://x.test/v1/"), "https://x.test");
+        assert_eq!(server_root("https://x.test"), "https://x.test");
+    }
+}
