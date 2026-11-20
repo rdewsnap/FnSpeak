@@ -10,7 +10,7 @@ struct StyleTab: View {
 
     var body: some View {
         KitForm {
-            if prefs.mode != "local" && prefs.mode != "cloud" {
+            if !prefs.cleansWithModel {
                 KitSection {
                     HStack {
                         Label("Style needs a cleanup model. Yours is set to \(EngineSummary.modeLabel(prefs.mode)).", systemImage: "info.circle")

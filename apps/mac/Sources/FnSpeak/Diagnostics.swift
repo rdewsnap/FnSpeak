@@ -52,6 +52,7 @@ enum Diagnostics {
     private static func settingsSnapshot() -> [String: Any] {
         let prefs = Preferences.shared
         return [
+            "runsOn": prefs.runsOn,
             "mode": prefs.mode,
             "speechEngine": prefs.speechEngine,
             "cloudProvider": prefs.cloudProvider.rawValue,

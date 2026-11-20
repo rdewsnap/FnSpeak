@@ -99,14 +99,14 @@ struct OnboardingView: View {
             Text(String(format: "This Mac has %.0f GB of memory.", hardware.totalMemoryGb)).foregroundStyle(.secondary)
             Picker("", selection: $choice) {
                 Text("Local model — everything stays on this Mac").tag("local")
-                Text("Cloud — better on slower Macs; only text is sent, never audio").tag("cloud")
+                Text("FnSpeak Cloud — fast on any Mac; your audio is sent to FnSpeak Cloud").tag("cloud")
                 Text("Filter only — instant, removes ums and stutters").tag("filterOnly")
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
             .onChange(of: choice) { shownModels = [] }
             if choice == "cloud" {
-                Text("Add an API key in Settings → Cleanup to turn this on. Until then FnSpeak uses Filter only.")
+                Text("Needs a FnSpeak account: sign in under Settings → Account. Until then FnSpeak runs on this Mac with Filter only.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Text("You can change this any time in Settings.").font(.callout).foregroundStyle(.secondary)
@@ -227,7 +227,7 @@ struct OnboardingView: View {
             }
             if step == .hotkey {
                 Button("Start dictating") {
-                    prefs.mode = choice
+                    prefs.applySetupChoice(choice)
                     prefs.onboarded = true
                     onDone()
                 }

@@ -100,7 +100,7 @@ enum ModelLocator {
 
     /// Local mode with a cleanup-only model and nothing to summarize with.
     static var summaryNeedsModel: Bool {
-        guard Preferences.shared.mode == "local", let main = cleanupModel else { return false }
+        guard Preferences.shared.mode == "local", !Preferences.shared.usesCloud, let main = cleanupModel else { return false }
         return isFineTune(main) && summaryModel == nil
     }
 

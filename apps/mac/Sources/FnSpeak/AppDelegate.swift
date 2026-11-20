@@ -301,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .whisper, .parakeet:
             if !engine.isReady { engine.load() }
         case .cleanup, .general:
-            if prefs.mode == "local" {
+            if prefs.mode == "local" && !prefs.usesCloud {
                 if engine.isReady { engine.reconfigureCleanup() } else if engine.status != .loading { engine.load() }
             }
         case .speakers:
@@ -666,8 +666,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The try-it step needs a running engine and hotkey before onboarding is done.
     private func prepareForTryIt(mode: String) {
-        let changed = prefs.mode != mode
-        prefs.mode = mode
+        let changed = prefs.mode != mode || prefs.usesCloud != (mode == "cloud")
+        prefs.applySetupChoice(mode)
         if started {
             if changed { engine.reconfigureCleanup() }
         } else {
@@ -675,9 +675,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func setMode(_ sender: NSMenuItem) {
-        guard let mode = sender.representedObject as? String else { return }
-        prefs.mode = mode
+    @objc private func setRunsOn(_ sender: NSMenuItem) {
+        guard let place = sender.representedObject as? String, place != prefs.runsOn else { return }
+        prefs.runsOn = place
         engine.reconfigureCleanup()
     }
 
@@ -739,12 +739,12 @@ extension AppDelegate: NSMenuDelegate {
         }
         menu.addItem(.separator())
 
-        let modes: [(String, String)] = [("local", "Local cleanup"), ("cloud", "Cloud cleanup"), ("filterOnly", "Filter only"), ("raw", "Raw")]
-        for (value, title) in modes {
-            let item = NSMenuItem(title: title, action: #selector(setMode(_:)), keyEquivalent: "")
+        let places: [(String, String)] = [("mac", "Run on this Mac"), ("cloud", "Run on FnSpeak Cloud")]
+        for (value, title) in places {
+            let item = NSMenuItem(title: title, action: #selector(setRunsOn(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = value
-            item.state = prefs.mode == value ? .on : .off
+            item.state = prefs.runsOn == value ? .on : .off
             menu.addItem(item)
         }
         menu.addItem(.separator())

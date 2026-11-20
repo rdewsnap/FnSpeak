@@ -143,7 +143,8 @@ enum EngineSummary {
     static func modeLabel(_ mode: String) -> String {
         switch mode {
         case "local": return "Local cleanup"
-        case "cloud": return "Cloud cleanup"
+        case "cloud": return "FnSpeak Cloud"
+        case "ownModel": return "Your own model"
         case "raw": return "Raw"
         default: return "Filter only"
         }

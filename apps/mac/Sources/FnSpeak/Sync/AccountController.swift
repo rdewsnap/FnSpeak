@@ -224,23 +224,17 @@ final class AccountController: ObservableObject {
         error = nil
     }
 
-    /// Cleanup was on FnSpeak Cloud when the account was signed out.
-    private static let resumeCloudKey = "resumeFnSpeakCloudOnSignIn"
-
     private func didSignIn(token: String, tokenId: String?, me: ServerClient.Me) {
         Keychain.delete(account: Self.linkVerifierAccount)
         Keychain.write(token, account: Preferences.accountKeychainAccount)
-        if UserDefaults.standard.bool(forKey: Self.resumeCloudKey) {
-            UserDefaults.standard.removeObject(forKey: Self.resumeCloudKey)
-            prefs.cloudProvider = .fnspeak
-            prefs.applyProviderDefaults()
-            engine?.reconfigureCleanup()
-        }
         prefs.accountEmail = me.user.email
         prefs.accountUserId = me.user.id
         prefs.accountTokenId = tokenId
         self.me = me
         phase = .signedIn
+        // FnSpeak Cloud, or a cleanup model on the user's own server, can
+        // start now that there's a token.
+        if prefs.usesCloud || (prefs.mode == "ownModel" && prefs.cloudProvider == .fnspeak) { engine?.reconfigureCleanup() }
         refresh()
         notice = "Signed in as \(me.user.email)."
         Log.info("Signed in to \(prefs.serverURL)")
@@ -262,15 +256,10 @@ final class AccountController: ObservableObject {
         phase = .signedOut
         notice = nil
         error = nil
-        // Without the token the server can't clean up; stop using it.
-        if prefs.cloudProvider == .fnspeak {
-            // Remembered, so signing back in picks it up again. Left on the
-            // stand-in, cleanup would quietly stop: it has no key.
-            UserDefaults.standard.set(true, forKey: Self.resumeCloudKey)
-            prefs.cloudProvider = .groq
-            prefs.applyProviderDefaults()
-            engine?.reconfigureCleanup()
-        }
+        // Without the token neither FnSpeak Cloud nor the user's own server
+        // can be used. The choice stays, so signing back in picks it up;
+        // meanwhile dictation runs on this Mac and Home says why.
+        if prefs.usesCloud || (prefs.mode == "ownModel" && prefs.cloudProvider == .fnspeak) { engine?.reconfigureCleanup() }
         NotificationCenter.default.post(name: .accountChanged, object: self)
         // Revoke this Mac's token on the server; signed out locally either way.
         if let client, let tokenId {

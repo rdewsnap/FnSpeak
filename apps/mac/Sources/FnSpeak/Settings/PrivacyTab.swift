@@ -28,10 +28,18 @@ struct PrivacyTab: View {
                         .foregroundStyle(Theme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                fact("mic.fill", "Your voice", "Never leaves", stays: true,
-                     "Audio is turned into text on this Mac and thrown away. It isn't saved.")
-                switch prefs.mode {
+                if prefs.usesCloud {
+                    fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: false,
+                         "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
+                } else {
+                    fact("mic.fill", "Your voice", "Never leaves", stays: true,
+                         "Audio is turned into text on this Mac and thrown away. It isn't saved.")
+                }
+                switch prefs.usesCloud ? "cloud" : prefs.mode {
                 case "cloud":
+                    fact("text.bubble", "Dictation text", "Sent with the audio", stays: false,
+                         "The text comes back from FnSpeak Cloud with the cleanup done there. Apps you've excluded and password fields are never read.")
+                case "ownModel":
                     fact("text.bubble", "Dictation text", "Sent for cleanup", stays: false,
                          "After transcription, the text goes to \(prefs.cloudProvider.label) to be tidied: the transcript, any of your vocabulary it mentions, and some on-screen context (app name, window title and the text before your cursor). Apps you've excluded and password fields are never read.")
                 case "local":
@@ -103,7 +111,11 @@ struct PrivacyTab: View {
     /// What is leaving this Mac right now, in a few words each.
     private var leaving: [String] {
         var out: [String] = []
-        if prefs.mode == "cloud" { out.append("dictation text, for cleanup") }
+        if prefs.usesCloud {
+            out.append("dictation audio and context, to FnSpeak Cloud")
+        } else if prefs.mode == "ownModel" {
+            out.append("dictation text, for cleanup")
+        }
         if syncing { out.append("notes and meetings, to sync them") }
         return out
     }

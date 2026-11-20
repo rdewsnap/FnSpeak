@@ -31,7 +31,14 @@ final class Preferences: ObservableObject {
     }
 
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
-    /// `local`, `cloud`, `filterOnly` or `raw`.
+    /// Where dictation runs: `mac` (speech and cleanup on this Mac) or
+    /// `cloud` (both on FnSpeak Cloud, the only setting that sends audio).
+    /// There is no setting with only cleanup on FnSpeak Cloud.
+    @Published var runsOn: String { didSet { defaults.set(runsOn, forKey: "runsOn") } }
+    /// Cleanup on this Mac: `local`, `filterOnly`, `raw`, or `ownModel` (the
+    /// user's own API key or endpoint, set up under Advanced). Ignored while
+    /// `runsOn` is `cloud`, except that a dictation the cloud can't take is
+    /// done here with the filter.
     @Published var mode: String { didSet { defaults.set(mode, forKey: "mode") } }
     /// `whisper` or `parakeet`.
     @Published var speechEngine: String { didSet { defaults.set(speechEngine, forKey: "speechEngine") } }
@@ -105,6 +112,8 @@ final class Preferences: ObservableObject {
 
     private init() {
         onboarded = defaults.bool(forKey: "onboarded")
+        Self.migrateToRunsOn(defaults)
+        runsOn = defaults.string(forKey: "runsOn") ?? "mac"
         mode = defaults.string(forKey: "mode") ?? "filterOnly"
         speechEngine = defaults.string(forKey: "speechEngine") ?? "whisper"
         cloudProvider = CloudProviderChoice(rawValue: defaults.string(forKey: "cloudProvider") ?? "") ?? .groq
@@ -174,6 +183,61 @@ final class Preferences: ObservableObject {
     /// The key that starts dictation.
     var hotkey: Hotkey {
         (HotkeyPreset(rawValue: hotkeyPreset) ?? .fn).hotkey ?? customHotkey
+    }
+
+    // MARK: Where FnSpeak runs
+
+    /// Dictation goes to FnSpeak Cloud.
+    var usesCloud: Bool { runsOn == "cloud" }
+
+    /// A model tidies dictations, rather than only the rules or nothing.
+    var cleansWithModel: Bool { usesCloud || mode == "local" || mode == "ownModel" }
+
+    /// Before `runsOn`, one `mode` held both: `cloud` meant speech on this Mac
+    /// and only cleanup in the cloud. Run once:
+    /// - cleanup on FnSpeak Cloud (the `fnspeak` provider on FnSpeak Cloud's
+    ///   own server, or signed out from it and waiting to resume) becomes
+    ///   FnSpeak Cloud, with this Mac's cleanup set to the local model;
+    /// - cleanup with the user's own key or own server keeps working as
+    ///   `ownModel`, on this Mac, with nothing new sent;
+    /// - everything else runs on this Mac as before.
+    static func migrateToRunsOn(_ defaults: UserDefaults) {
+        guard defaults.string(forKey: "runsOn") == nil else { return }
+        var runsOn = "mac"
+        if defaults.string(forKey: "mode") == "cloud" {
+            let provider = defaults.string(forKey: "cloudProvider") ?? "groq"
+            let server = defaults.string(forKey: "serverURL") ?? ServerClient.cloudURL
+            let onFnSpeakCloud = ServerClient.normalize(server) == ServerClient.normalize(ServerClient.cloudURL)
+            let waitingToResume = defaults.bool(forKey: "resumeFnSpeakCloudOnSignIn")
+            if onFnSpeakCloud && (provider == CloudProviderChoice.fnspeak.rawValue || waitingToResume) {
+                runsOn = "cloud"
+                defaults.set("local", forKey: "mode")
+            } else {
+                if waitingToResume { defaults.set(CloudProviderChoice.fnspeak.rawValue, forKey: "cloudProvider") }
+                defaults.set("ownModel", forKey: "mode")
+            }
+            defaults.removeObject(forKey: "resumeFnSpeakCloudOnSignIn")
+        }
+        defaults.set(runsOn, forKey: "runsOn")
+    }
+
+    /// The onboarding choice: `local`, `filterOnly` or `cloud`.
+    func applySetupChoice(_ choice: String) {
+        if choice == "cloud" {
+            runsOn = "cloud"
+            // What a dictation the cloud can't take falls back to.
+            mode = "filterOnly"
+        } else {
+            runsOn = "mac"
+            mode = choice
+        }
+    }
+
+    /// Own-model providers offered under Advanced. FnSpeak Cloud's own
+    /// server isn't one: cleanup alone on FnSpeak Cloud isn't a setting.
+    var ownModelProviders: [CloudProviderChoice] {
+        let onFnSpeakCloud = ServerClient.normalize(serverURL) == ServerClient.normalize(ServerClient.cloudURL)
+        return CloudProviderChoice.allCases.filter { $0 != .fnspeak || !onFnSpeakCloud || cloudProvider == .fnspeak }
     }
 
     /// Sensible model defaults when switching providers.

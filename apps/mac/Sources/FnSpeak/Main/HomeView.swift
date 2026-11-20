@@ -82,9 +82,13 @@ struct HomeView: View {
         case .failed: return missingModels.isEmpty ? "Dictation isn't working yet" : "Waiting for the speech model"
         case .ready:
             let speech = prefs.speechEngine == "parakeet" ? "Parakeet" : "Whisper"
+            if prefs.usesCloud && engine.cleanupWarning == nil {
+                // The one setting where audio leaves, so say it.
+                return "Ready · FnSpeak Cloud · audio is sent"
+            }
             let mode = engine.cleanupWarning == nil ? prefs.mode : "filterOnly"
             // Only worth saying when something does leave: the text, never the audio.
-            let place = mode == "cloud" ? " · speech stays on this Mac" : ""
+            let place = mode == "ownModel" ? " · speech stays on this Mac" : ""
             return "Ready · \(speech) · \(EngineSummary.modeLabel(mode))\(place)"
         }
     }
@@ -100,7 +104,7 @@ struct HomeView: View {
         } else if !ModelDownloader.Item.whisper.isPresent {
             missing.append((.whisper, "Needed to hear you."))
         }
-        if prefs.mode == "local", !ModelDownloader.Item.cleanup.isPresent {
+        if prefs.mode == "local", !prefs.usesCloud, !ModelDownloader.Item.cleanup.isPresent {
             missing.append((.cleanup, "Needed for local cleanup."))
         }
         return missing

@@ -38,11 +38,14 @@ final class EngineController: ObservableObject {
             status = .failed(error.localizedDescription)
             return
         }
+        let cloud = cloudDictation()
+        let place = placeLabel
         queue.async {
             do {
                 let engine = try FnSpeakEngine(config: config)
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
-                Log.info("Engine ready (\(self.prefs.speechEngine), \(self.prefs.mode))")
+                Self.setCloud(cloud, on: engine)
+                Log.info("Engine ready (\(self.prefs.speechEngine), \(place))")
                 let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
                 let rows = Self.wordPackRows(self.wordPackMatrix)
                 DispatchQueue.main.async {
@@ -50,6 +53,7 @@ final class EngineController: ObservableObject {
                     self.wordPacks = packs
                     self.wordPackRows = rows
                     self.status = .ready
+                    self.cleanupWarning = self.signedOutWarning
                 }
             } catch {
                 // Cleanup models are optional: if the configured one won't
@@ -74,6 +78,25 @@ final class EngineController: ObservableObject {
         }
     }
 
+    /// FnSpeak Cloud is chosen but there's no account to use it with.
+    private var signedOutWarning: String? {
+        prefs.usesCloud && cloudDictation() == nil ? "Sign in to use FnSpeak Cloud. Dictating on this Mac until then." : nil
+    }
+
+    /// Where dictation runs, for the log.
+    private var placeLabel: String {
+        if prefs.usesCloud { return cloudDictation() == nil ? "FnSpeak Cloud, signed out" : "FnSpeak Cloud" }
+        return "on this Mac, \(prefs.mode)"
+    }
+
+    private static func setCloud(_ cloud: CloudDictation?, on engine: FnSpeakEngine) {
+        do {
+            try engine.setCloudDictation(cloud: cloud)
+        } catch {
+            Log.error("FnSpeak Cloud isn't set up: \(MeetingController.message(for: error))")
+        }
+    }
+
     /// One line for Home and the menu when cleanup had to fall back.
     private static func cleanupWarning(for error: Error) -> String {
         if ModelLocator.cleanupModel == nil, Preferences.shared.mode == "local" {
@@ -93,13 +116,17 @@ final class EngineController: ObservableObject {
     /// Re-apply cleanup settings without reloading the speech model.
     func reconfigureCleanup() {
         guard let engine else { return load() }
-        let mode = Self.mode(prefs.mode)
+        let mode = engineMode()
         let local = localModel()
         let cloud = cloudConfig()
+        let dictation = cloudDictation()
+        let warning = signedOutWarning
+        Log.info("Dictation runs \(placeLabel)")
         queue.async {
+            Self.setCloud(dictation, on: engine)
             do {
                 try engine.configureCleanup(mode: mode, local: local, cloud: cloud)
-                DispatchQueue.main.async { self.cleanupWarning = nil }
+                DispatchQueue.main.async { self.cleanupWarning = warning }
             } catch {
                 try? engine.configureCleanup(mode: .filterOnly, local: nil, cloud: nil)
                 DispatchQueue.main.async {
@@ -185,10 +212,32 @@ final class EngineController: ObservableObject {
             if case .success(let d) = result {
                 self.lastDictation = d
                 self.historyRevision += 1
+                self.noteCloudOutcome(d)
             }
             completion(result)
         }
     }
+
+    /// After a dictation set up for FnSpeak Cloud: say so when it had to be
+    /// done here for a reason that will last, and clear that once the cloud
+    /// answers again. Passing trouble (offline, a timeout) is only logged:
+    /// the text was inserted either way.
+    private func noteCloudOutcome(_ d: Dictation) {
+        guard prefs.usesCloud, cloudDictation() != nil else { return }
+        guard let reason = d.cloudFallback else {
+            if Self.cloudWarnings.values.contains(cleanupWarning ?? "") { cleanupWarning = nil }
+            return
+        }
+        Log.info("Dictated on this Mac instead of FnSpeak Cloud: \(reason)")
+        if let warning = Self.cloudWarnings[reason] { cleanupWarning = warning }
+    }
+
+    /// What lasting cloud fallbacks look like on Home and in the menu.
+    private static let cloudWarnings: [String: String] = [
+        "not_on_plan": "Your plan doesn't include FnSpeak Cloud dictation. Dictating on this Mac.",
+        "sign_in_expired": "Sign in again under Account to use FnSpeak Cloud. Dictating on this Mac.",
+        "no_host": "FnSpeak Cloud dictation isn't available right now. Dictating on this Mac.",
+    ]
 
     func addTerms(_ terms: [String], source: TermSource, replacing: Bool = true) {
         guard let engine, !terms.isEmpty else { return }
@@ -420,7 +469,7 @@ final class EngineController: ObservableObject {
         return EngineConfig(
             dataDir: ModelLocator.supportDirectory.path,
             speech: speech,
-            mode: Self.mode(prefs.mode),
+            mode: engineMode(),
             local: localModel(),
             cloud: cloudConfig(),
             // Looked for when each meeting starts, so a model downloaded
@@ -436,7 +485,30 @@ final class EngineController: ObservableObject {
                           cleanupOnly: ModelLocator.isFineTune(model))
     }
 
+    /// What the core runs. FnSpeak Cloud is the core's cloud mode with a
+    /// speech host set (see `cloudDictation`); without an account it runs
+    /// here with the filter. `ownModel` is cloud mode with no speech host:
+    /// speech here, cleanup by the user's own model.
+    private func engineMode() -> Mode {
+        if prefs.usesCloud { return cloudDictation() == nil ? .filterOnly : .cloud }
+        return Self.mode(prefs.mode == "ownModel" ? "cloud" : prefs.mode)
+    }
+
+    /// The account FnSpeak Cloud dictations go through, when signed in.
+    private func cloudDictation() -> CloudDictation? {
+        guard prefs.usesCloud,
+              let token = Keychain.read(account: Preferences.accountKeychainAccount), !token.isEmpty,
+              let server = ServerClient.normalize(prefs.serverURL) else { return nil }
+        return CloudDictation(serverUrl: server.absoluteString, token: token)
+    }
+
     private func cloudConfig() -> CloudConfig? {
+        if prefs.usesCloud {
+            // Not for dictation, which goes to the speech host: this is what
+            // writes meeting summaries while FnSpeak Cloud is chosen.
+            guard let token = Keychain.read(account: Preferences.accountKeychainAccount), !token.isEmpty else { return nil }
+            return CloudConfig(provider: .fnSpeak(baseUrl: prefs.serverAPIBase), apiKey: token, model: "fnspeak", lightModel: nil)
+        }
         let provider: CloudProvider
         switch prefs.cloudProvider {
         case .anthropic: provider = .anthropic
@@ -466,6 +538,11 @@ final class EngineController: ObservableObject {
         case .filterOnly: return "filterOnly"
         case .raw: return "raw"
         }
+    }
+
+    /// Where dictation runs, in a few words, for Home, the menu and the sidebar.
+    static func placeLabel(_ prefs: Preferences) -> String {
+        prefs.usesCloud ? "FnSpeak Cloud" : "On this Mac"
     }
 
     private static func withMode(_ config: EngineConfig, _ mode: Mode) -> EngineConfig {
