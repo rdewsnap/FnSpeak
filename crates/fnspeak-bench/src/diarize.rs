@@ -106,6 +106,14 @@ struct Args {
     /// Second pass: the least speech a voice needs however short the meeting, if not the app's.
     #[arg(long)]
     pass_min_group_floor_ms: Option<u32>,
+    /// Second pass: tell it how many people there are, as the app does when
+    /// the meeting has an invite. This many more than the reference has
+    /// (0 for exactly that many, -1 for an invite that's one short).
+    #[arg(long, allow_hyphen_values = true)]
+    pass_people_known: Option<i64>,
+    /// Second pass: the share of the speech that keeps a voice past the head count, if not the app's.
+    #[arg(long)]
+    pass_uninvited_share: Option<f32>,
     /// Only the first this many minutes of each recording, to see how a
     /// short meeting fares.
     #[arg(long)]
@@ -227,7 +235,14 @@ fn main() -> Result<()> {
         second.min_group_ms = args.pass_min_group_ms.unwrap_or(second.min_group_ms);
         second.min_group_share = args.pass_min_group_share.unwrap_or(second.min_group_share);
         second.min_group_floor_ms = args.pass_min_group_floor_ms.unwrap_or(second.min_group_floor_ms);
-        let outcomes: Vec<Outcome> = recordings.iter().map(|r| run(r, base, second, args.details.as_deref())).collect::<Result<_>>()?;
+        second.uninvited_share = args.pass_uninvited_share.unwrap_or(second.uninvited_share);
+        let outcomes: Vec<Outcome> = recordings
+            .iter()
+            .map(|r| {
+                let max_voices = args.pass_people_known.map(|spare| (r.reference.speakers.len() as i64 + spare).max(1) as usize);
+                run(r, base, SecondPassConfig { max_voices, ..second }, args.details.as_deref())
+            })
+            .collect::<Result<_>>()?;
         print_report(&recordings, &outcomes, base);
         return Ok(());
     }

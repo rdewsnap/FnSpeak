@@ -377,6 +377,13 @@ pub struct SecondPassConfig {
     /// utterances' worth. Lower and one person on the far side of a call
     /// turns into two.
     pub min_group_floor_ms: u32,
+    /// How many voices to expect, when that's known (the people invited,
+    /// less the user). Past it the groups with least speech are dropped and
+    /// their utterances go to whoever is nearest.
+    pub max_voices: Option<usize>,
+    /// Unless a group past that count holds at least this share of the
+    /// speech: invites miss people, and someone who talks that much is real.
+    pub uninvited_share: f32,
     /// Inside an utterance, nobody speaks for less than this.
     pub min_run_ms: u32,
     /// Inside an utterance, another voice has to beat the utterance's own by
@@ -389,7 +396,7 @@ pub struct SecondPassConfig {
 
 impl Default for SecondPassConfig {
     fn default() -> Self {
-        SecondPassConfig { cut: 0.5, seed_ms: 3000, min_group_ms: 20_000, min_group_share: 0.03, min_group_floor_ms: 6000, min_run_ms: 1000, margin: 0.1, max_seeds: 1000 }
+        SecondPassConfig { cut: 0.5, seed_ms: 3000, min_group_ms: 20_000, min_group_share: 0.03, min_group_floor_ms: 6000, max_voices: None, uninvited_share: 0.06, min_run_ms: 1000, margin: 0.1, max_seeds: 1000 }
     }
 }
 
@@ -454,6 +461,19 @@ pub fn second_pass(heard: &[Heard], config: &SecondPassConfig) -> Option<Relabel
         let biggest = groups.iter().map(spoken).max().unwrap_or(0);
         let at = groups.iter().position(|g| spoken(g) == biggest).unwrap_or(0);
         groups = vec![groups.swap_remove(at)];
+    }
+
+    // More groups than there are people: the ones with least speech aren't
+    // anyone. (Joining the two most alike instead folds together the two
+    // real people who sound alike, and leaves the scrap standing.)
+    let all: u64 = groups.iter().map(spoken).sum();
+    while groups.len() > config.max_voices.unwrap_or(usize::MAX).max(1) {
+        let least = groups.iter().map(spoken).min().unwrap_or(0);
+        if least as f64 >= config.uninvited_share as f64 * all as f64 {
+            break;
+        }
+        let at = groups.iter().rposition(|g| spoken(g) == least).unwrap_or(0);
+        groups.remove(at);
     }
 
     // Each group's voice: its utterances' fingerprints, weighted by length.
@@ -817,7 +837,10 @@ const MIN_MODEL_BYTES: u64 = 1_000_000;
 /// should be. `None` when this build has no model runtime or the file isn't
 /// there, and then the far side stays "others". With `diagnostics`, the
 /// meeting's scores are written to that file (see [`diagnostics_file`]).
-pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>) -> Option<Box<dyn SpeakerLabeller>> {
+///
+/// `far_side_people` is how many people are expected on the far side, when
+/// the meeting's invite says. The pass after the meeting won't find more.
+pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>, far_side_people: Option<usize>) -> Option<Box<dyn SpeakerLabeller>> {
     #[cfg(feature = "parakeet")]
     {
         let model = model?;
@@ -825,7 +848,8 @@ pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>) -> Opt
         if size < MIN_MODEL_BYTES {
             return None;
         }
-        let labeller = VoiceLabeller::new(Box::new(SherpaEmbedder::new(model)));
+        let second = SecondPassConfig { max_voices: far_side_people.filter(|&n| n > 0), ..Default::default() };
+        let labeller = VoiceLabeller::new(Box::new(SherpaEmbedder::new(model))).with_second_pass(second);
         Some(Box::new(match diagnostics {
             Some(file) => labeller.with_diagnostics(file),
             None => labeller,
@@ -833,7 +857,7 @@ pub fn voice_labeller(model: Option<&Path>, diagnostics: Option<PathBuf>) -> Opt
     }
     #[cfg(not(feature = "parakeet"))]
     {
-        let _ = (model, diagnostics);
+        let _ = (model, diagnostics, far_side_people);
         None
     }
 }
@@ -982,6 +1006,33 @@ mod tests {
         // And in a meeting of a minute, twelve seconds is someone.
         let short: Vec<Heard> = [&heard[..5], &heard[33..]].concat();
         assert_eq!(second_pass(&short, &SecondPassConfig::default()).unwrap().voices.len(), 3);
+    }
+
+    #[test]
+    fn second_pass_expects_the_people_invited() {
+        let meeting = |cat_ms: u32| {
+            let mut heard = Vec::new();
+            for i in 0..6 {
+                heard.push(said(ANA, 12_000, 0.01 * i as f32));
+                heard.push(said(BEN, 12_000, 0.01 * i as f32));
+            }
+            heard.push(said(CAT, cat_ms, 0.0));
+            heard
+        };
+        let voices = |heard: &[Heard], max_voices| second_pass(heard, &SecondPassConfig { max_voices, ..Default::default() }).unwrap().voices.len();
+        // Seven seconds of a third voice: someone, unless only two were invited.
+        let scrap = meeting(7000);
+        assert_eq!(voices(&scrap, None), 3);
+        assert_eq!(voices(&scrap, Some(3)), 3);
+        assert_eq!(voices(&scrap, Some(2)), 2);
+        let relabelling = second_pass(&scrap, &SecondPassConfig { max_voices: Some(2), ..Default::default() }).unwrap();
+        assert_eq!(voices_of(&relabelling)[..2], [0, 1]);
+        // Invites miss people. A third voice with a real share of the meeting stays.
+        let mut joined = meeting(12_000);
+        joined.push(said(CAT, 12_000, 0.02));
+        assert_eq!(voices(&joined, Some(2)), 3);
+        // An invite with nobody on it doesn't make two big voices one.
+        assert_eq!(voices(&scrap, Some(0)), 2);
     }
 
     #[test]
@@ -1154,14 +1205,14 @@ mod tests {
 
     #[test]
     fn no_labeller_without_a_model() {
-        assert!(voice_labeller(None, None).is_none());
-        assert!(voice_labeller(Some(Path::new("/nonexistent/speaker.onnx")), None).is_none());
+        assert!(voice_labeller(None, None, None).is_none());
+        assert!(voice_labeller(Some(Path::new("/nonexistent/speaker.onnx")), None, None).is_none());
         // A stub of a file (an interrupted download) doesn't count as a model.
         let dir = tempfile::tempdir().unwrap();
         let stub = dir.path().join("speaker.onnx");
         std::fs::write(&stub, b"not a model").unwrap();
-        assert!(voice_labeller(Some(&stub), None).is_none());
-        assert!(voice_labeller(Some(dir.path()), None).is_none());
+        assert!(voice_labeller(Some(&stub), None, None).is_none());
+        assert!(voice_labeller(Some(dir.path()), None, None).is_none());
     }
 
     /// Not run by default: needs the model and some clips. Prints how real
@@ -1233,7 +1284,7 @@ mod tests {
         let longest = by_speaker.values().map(Vec::len).max().unwrap();
         let order: Vec<usize> = (0..longest).flat_map(|n| by_speaker.values().filter_map(move |v| v.get(n).copied())).collect();
 
-        let mut labeller = voice_labeller(Some(Path::new(&model)), std::env::var("FNSPEAK_SPEAKER_DIAGNOSTICS").ok().map(PathBuf::from)).expect("the model file should be accepted");
+        let mut labeller = voice_labeller(Some(Path::new(&model)), std::env::var("FNSPEAK_SPEAKER_DIAGNOSTICS").ok().map(PathBuf::from), None).expect("the model file should be accepted");
         let mut seen: std::collections::BTreeMap<&str, std::collections::BTreeMap<String, usize>> = Default::default();
         for i in order {
             let label = labeller.label(&turns[i].2, 0).unwrap_or_else(|| "others".into());

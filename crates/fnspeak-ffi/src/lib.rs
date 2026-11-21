@@ -1382,7 +1382,9 @@ impl FnSpeakEngine {
         // While the match threshold is being tuned, each meeting leaves its
         // similarity scores (no audio, words or fingerprints) in Diagnostics.
         let diagnostics = fnspeak_core::speakers::diagnostics_file(&self.data_dir.join("Diagnostics"), meeting.id);
-        let labeller = fnspeak_core::speakers::voice_labeller(self.speaker_model.as_deref(), Some(diagnostics));
+        // The invite lists everyone but the user: that many voices at most.
+        let invited = Some(participants.len()).filter(|&n| n > 0);
+        let labeller = fnspeak_core::speakers::voice_labeller(self.speaker_model.as_deref(), Some(diagnostics), invited);
         *current = Some(MeetingSession::start(meeting.id, self.notes.clone(), Box::new(transcriber), labeller, Some(listener), VadConfig::default()));
         Ok(Meeting::new(meeting, vec![]))
     }
