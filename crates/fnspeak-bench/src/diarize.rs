@@ -5,7 +5,7 @@
 //! audio: cut into utterances at pauses, each utterance fingerprinted and
 //! labelled as it arrives, then everything labelled again by the pass that
 //! runs when the meeting ends. Both sets of labels are compared with the
-//! reference. Speech-to-text is left out unless `--parakeet` is given, so
+//! reference. Speech-to-text is left out unless `--parakeet` or `--whisper` is given, so
 //! every utterance counts as speech (the app skips the ones that transcribe
 //! to nothing) and the second pass is scored by time, not by word.
 //!
@@ -27,7 +27,7 @@
 //!   voices   how many speakers were found, against how many there were.
 //!   split    people who ended up as two or more voices.
 //!   merged   people with no voice of their own, folded into someone else's.
-//!   words    with `--parakeet`: of the words transcribed while someone in
+//!   words    with a speech model: of the words transcribed while someone in
 //!            the reference was talking, the share that sit under the right
 //!            speaker. This is where splitting an utterance's words at a
 //!            change of voice shows up.
@@ -94,6 +94,10 @@ struct Args {
     /// and words are scored by which speaker they end up under.
     #[arg(long)]
     parakeet: Option<PathBuf>,
+    /// Whisper ggml model, to transcribe with that instead (needs a build
+    /// with the `whisper` feature as well).
+    #[arg(long, conflicts_with = "parakeet")]
+    whisper: Option<PathBuf>,
     /// Second pass: how alike groups must be to join, if not the app's.
     #[arg(long)]
     pass_cut: Option<f32>,
@@ -285,7 +289,7 @@ fn utterances(
     vad: &VadConfig,
     args: &Args,
     embedder: &mut SherpaEmbedder,
-    stt: &mut Option<ParakeetEngine>,
+    stt: &mut Option<Box<dyn SttEngine>>,
 ) -> Result<(Vec<Utt>, u64)> {
     #[derive(Serialize, Deserialize)]
     struct Cached {
@@ -294,7 +298,11 @@ fn utterances(
     }
     let cache = args.cache.as_ref().map(|dir| {
         let model = args.model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let words = if args.parakeet.is_some() { "-words" } else { "" };
+        let words = match (&args.parakeet, &args.whisper) {
+            (Some(_), _) => "-words",
+            (_, Some(_)) => "-whisper",
+            _ => "",
+        };
         dir.join(format!("{id}-{model}-s{}-u{}-l{}-windows{words}.json", vad.end_silence_ms, vad.max_utterance_ms, args.level))
     });
     if let Some(file) = cache.as_ref().filter(|f| f.exists()) {
@@ -314,12 +322,11 @@ fn utterances(
             // The same fingerprints the labeller would ask for, in its order.
             let emb = if fingerprinted(u.audio.len(), SECOND_PASS_MIN_MS) { embedder.embed(&u.audio) } else { None };
             let windows = window_starts(u.audio.len()).map(|at| embedder.embed(&u.audio[at..at + window])).collect();
-            let (text, words) = match &args.parakeet {
-                Some(dir) => {
-                    let (text, words) = transcribe(stt, dir, &u.audio)?;
-                    (Some(text), words.into_iter().map(|w| (w.word, w.start)).collect())
-                }
-                None => (None, Vec::new()),
+            let (text, words) = if args.parakeet.is_some() || args.whisper.is_some() {
+                let (text, words) = transcribe(stt, args, &u.audio)?;
+                (Some(text), words.into_iter().map(|w| (w.word, w.start)).collect())
+            } else {
+                (None, Vec::new())
             };
             Ok(Utt { start: u.start_sample, len: u.audio.len(), emb, windows, text, words })
         })
@@ -335,13 +342,18 @@ fn utterances(
 
 /// One utterance through the speech model, as a meeting would: silence
 /// isn't sent, and what comes back is tidied the same way.
-fn transcribe(stt: &mut Option<ParakeetEngine>, dir: &Path, audio: &[f32]) -> Result<(String, Vec<TimedWord>)> {
+fn transcribe(stt: &mut Option<Box<dyn SttEngine>>, args: &Args, audio: &[f32]) -> Result<(String, Vec<TimedWord>)> {
     if is_silent(audio) {
         return Ok((String::new(), Vec::new()));
     }
     if stt.is_none() {
         // Two threads: this runs beside other work.
-        *stt = Some(ParakeetEngine::load(ParakeetConfig { threads: 2, ..ParakeetConfig::new(dir) })?);
+        *stt = Some(match (&args.parakeet, &args.whisper) {
+            (Some(dir), _) => Box::new(ParakeetEngine::load(ParakeetConfig { threads: 2, ..ParakeetConfig::new(dir) })?),
+            #[cfg(feature = "whisper")]
+            (_, Some(model)) => Box::new(fnspeak_core::stt::WhisperEngine::load(fnspeak_core::stt::WhisperConfig::new(model))?),
+            _ => bail!("--whisper needs a build with `--features whisper`"),
+        });
     }
     let (text, words) = stt.as_mut().unwrap().transcribe_timed(audio, &SttHints::default())?;
     let tidy = sanitize(&text, audio.len() as f32 / SAMPLE_RATE as f32);
