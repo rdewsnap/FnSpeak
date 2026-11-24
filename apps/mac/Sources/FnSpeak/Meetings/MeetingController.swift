@@ -100,7 +100,26 @@ final class MeetingController: NSObject, ObservableObject {
                 self.systemAudioNote = "System audio stopped; only your microphone is being recorded now."
             }
             .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: MeetingAudio.systemAudioSilent)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.isRecording, self.systemAudioNote == nil else { return }
+                self.systemAudioNote = Self.silentSystemAudioNote
+            }
+            .store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: MeetingAudio.systemAudioHeard)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.systemAudioNote == Self.silentSystemAudioNote else { return }
+                self.systemAudioNote = nil
+            }
+            .store(in: &subscriptions)
     }
+
+    /// Shown when the system audio tap has heard only silence for a while,
+    /// which is what a denied System Audio Recording permission looks like.
+    private static let silentSystemAudioNote =
+        "No sound from the Mac yet. If the other side is talking, allow FnSpeak under System Audio Recording in System Settings."
 
     /// Starts the call detector and clears out old transcripts once the engine is up.
     func begin() {

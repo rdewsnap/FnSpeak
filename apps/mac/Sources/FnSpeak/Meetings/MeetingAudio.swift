@@ -14,7 +14,8 @@ protocol MicLender: AnyObject {
 
 /// Captures both sides of a call for a meeting: the microphone (with echo
 /// cancellation, so the far side doesn't land under "Me") and what the Mac
-/// plays (via ScreenCaptureKit, audio only). Both come out as 16 kHz mono
+/// plays (a Core Audio process tap on macOS 14.2 and later, ScreenCaptureKit
+/// audio before that). Both come out as 16 kHz mono
 /// Float32 and are delivered continuously, silence included, because the
 /// core times segments by counting samples per stream.
 final class MeetingAudio: NSObject, MicLender {
@@ -45,6 +46,12 @@ final class MeetingAudio: NSObject, MicLender {
     private var stream: SCStream?
     private let systemQueue = DispatchQueue(label: "com.fnspeak.meeting.system-audio", qos: .userInitiated)
     private var systemResampler: Resampler?
+    /// The running `SystemAudioTap` (typed loosely since it needs macOS 14.2).
+    private var tap: AnyObject?
+    /// When the tap started, and whether it has delivered anything but zeros.
+    private var tapStartedAt: Date?
+    private var tapHeardSound = false
+    private var tapSilentPosted = false
 
     private let lock = NSLock()
     private var loan: ((AVAudioPCMBuffer) -> Void)?
@@ -135,8 +142,45 @@ final class MeetingAudio: NSObject, MicLender {
         var errorDescription: String? { "The audio system refused: \(reason)" }
     }
 
-    /// Starts capturing what the Mac plays. Needs Screen Recording permission.
+    /// Starts capturing what the Mac plays: a process tap where available,
+    /// which needs System Audio Recording permission, else ScreenCaptureKit,
+    /// which needs Screen Recording.
     func startSystemAudio() async throws {
+        if #available(macOS 14.2, *) {
+            try startTap()
+        } else {
+            try await startScreenCaptureAudio()
+        }
+    }
+
+    @available(macOS 14.2, *)
+    private func startTap() throws {
+        let tap = SystemAudioTap(queue: systemQueue)
+        tap.onBuffer = { [weak self] buffer in self?.handleTap(buffer) }
+        tap.onFailure = { [weak self] message in self?.systemAudioDied(message) }
+        lock.withLock {
+            tapHeardSound = false
+            tapSilentPosted = false
+        }
+        do {
+            try tap.start()
+        } catch {
+            throw SystemAudioError.failed(error.localizedDescription)
+        }
+        // The meeting may have ended while capture was starting.
+        guard isRunning else {
+            tap.stop()
+            return
+        }
+        self.tap = tap
+        capturesSystemAudio = true
+        lock.withLock {
+            tapStartedAt = Date()
+            _ = active.insert(.system)
+        }
+    }
+
+    private func startScreenCaptureAudio() async throws {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             throw SystemAudioError.permissionDenied
         }
@@ -194,6 +238,11 @@ final class MeetingAudio: NSObject, MicLender {
             stream.stopCapture { _ in }
             self.stream = nil
         }
+        if #available(macOS 14.2, *), let tap = tap as? SystemAudioTap {
+            tap.stop()
+        }
+        tap = nil
+        lock.withLock { tapStartedAt = nil }
         // Pad each stream up to now so trailing silence is accounted for.
         flushPadding(force: true)
         lock.withLock { active = [] }
@@ -227,6 +276,60 @@ final class MeetingAudio: NSObject, MicLender {
         }
         guard let out = systemResampler?.convert(pcm) else { return }
         deliver(.system, out)
+    }
+
+    private func handleTap(_ buffer: AVAudioPCMBuffer) {
+        noteTapSound(buffer)
+        if systemResampler == nil || systemResampler?.input != buffer.format {
+            systemResampler = Resampler(from: buffer.format)
+        }
+        guard let out = systemResampler?.convert(buffer) else { return }
+        deliver(.system, out)
+    }
+
+    /// Clears the silence hint once the tap hears anything that isn't zero.
+    private func noteTapSound(_ buffer: AVAudioPCMBuffer) {
+        guard !lock.withLock({ tapHeardSound }), Self.hasSound(buffer) else { return }
+        let wasSilent = lock.withLock { () -> Bool in
+            tapHeardSound = true
+            return tapSilentPosted
+        }
+        Log.info("Meeting: system audio tap is hearing sound")
+        if wasSilent {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: MeetingAudio.systemAudioHeard, object: self) }
+        }
+    }
+
+    /// A denied System Audio Recording permission gives all-zero buffers and
+    /// no error, so after about 10 seconds of pure zeros say so once. Nothing
+    /// playing looks the same, so this is a hint and capture keeps going.
+    private func checkTapSilence() {
+        let due = lock.withLock { () -> Bool in
+            guard let start = tapStartedAt, !tapHeardSound, !tapSilentPosted,
+                  Date().timeIntervalSince(start) >= 10 else { return false }
+            tapSilentPosted = true
+            return true
+        }
+        guard due else { return }
+        Log.info("Meeting: system audio tap has heard only silence so far")
+        DispatchQueue.main.async { NotificationCenter.default.post(name: MeetingAudio.systemAudioSilent, object: self) }
+    }
+
+    private static func hasSound(_ buffer: AVAudioPCMBuffer) -> Bool {
+        let list = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let isFloat = buffer.format.commonFormat == .pcmFormatFloat32
+        for audio in list {
+            guard let data = audio.mData else { continue }
+            if isFloat {
+                let samples = UnsafeBufferPointer(
+                    start: data.assumingMemoryBound(to: Float.self), count: Int(audio.mDataByteSize) / MemoryLayout<Float>.size)
+                if samples.contains(where: { $0 != 0 }) { return true }
+            } else {
+                let bytes = UnsafeRawBufferPointer(start: data, count: Int(audio.mDataByteSize))
+                if bytes.contains(where: { $0 != 0 }) { return true }
+            }
+        }
+        return false
     }
 
     private func deliver(_ source: AudioSource, _ buffer: AVAudioPCMBuffer) {
@@ -263,7 +366,10 @@ final class MeetingAudio: NSObject, MicLender {
     private func startPadding() {
         let timer = DispatchSource.makeTimerSource(queue: systemQueue)
         timer.schedule(deadline: .now() + 1, repeating: 0.5)
-        timer.setEventHandler { [weak self] in self?.flushPadding(force: false) }
+        timer.setEventHandler { [weak self] in
+            self?.flushPadding(force: false)
+            self?.checkTapSilence()
+        }
         timer.resume()
         padTimer = timer
     }
@@ -318,7 +424,12 @@ extension MeetingAudio: SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        Log.error("Meeting: system audio stopped (\(error.localizedDescription))")
+        systemAudioDied(error.localizedDescription)
+    }
+
+    fileprivate func systemAudioDied(_ reason: String) {
+        Log.error("Meeting: system audio stopped (\(reason))")
+        lock.withLock { tapStartedAt = nil }
         DispatchQueue.main.async {
             self.capturesSystemAudio = false
             NotificationCenter.default.post(name: MeetingAudio.systemAudioStopped, object: self)
@@ -326,6 +437,11 @@ extension MeetingAudio: SCStreamOutput, SCStreamDelegate {
     }
 
     static let systemAudioStopped = Notification.Name("MeetingAudioSystemAudioStopped")
+    /// The tap has run for about 10 seconds and heard only zeros: either
+    /// nothing is playing or System Audio Recording permission is off.
+    static let systemAudioSilent = Notification.Name("MeetingAudioSystemAudioSilent")
+    /// The tap heard sound after `systemAudioSilent` was posted.
+    static let systemAudioHeard = Notification.Name("MeetingAudioSystemAudioHeard")
 }
 
 /// Samples fed so far against what the wall clock says should have been.

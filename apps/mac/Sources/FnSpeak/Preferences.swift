@@ -328,7 +328,8 @@ extension Preferences {
         set { objectWillChange.send(); defaults.set(newValue, forKey: "meetingAutoDetect") }
     }
 
-    /// Record the other side of the call (needs Screen Recording permission).
+    /// Record the other side of the call. Needs "System Audio Recording Only"
+    /// on macOS 14.2 and later, Screen Recording before that.
     var meetingSystemAudio: Bool {
         get { defaults.object(forKey: "meetingSystemAudio") as? Bool ?? true }
         set { objectWillChange.send(); defaults.set(newValue, forKey: "meetingSystemAudio") }

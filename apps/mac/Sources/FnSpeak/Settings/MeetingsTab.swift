@@ -4,7 +4,7 @@ import SwiftUI
 struct MeetingsTab: View {
     @ObservedObject var prefs = Preferences.shared
     @ObservedObject private var upcoming = UpcomingMeetings.shared
-    @State private var screenAccess = CGPreflightScreenCaptureAccess()
+    @State private var screenAccess = MeetingPermissions.usesAudioTap ? false : CGPreflightScreenCaptureAccess()
 
     private static let retentionChoices = [0, 7, 30, 90, 365]
 
@@ -42,17 +42,16 @@ struct MeetingsTab: View {
             KitSection(title: "Audio") {
                 Toggle("Record the other side of the call (system audio)", isOn: $prefs.meetingSystemAudio)
                 if prefs.meetingSystemAudio {
-                    HStack(alignment: .firstTextBaseline) {
-                        Image(systemName: screenAccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(screenAccess ? .green : .orange)
-                        Text(screenAccess
-                             ? "Screen Recording permission is on."
-                             : "Needs Screen Recording permission. macOS uses it for app audio too; FnSpeak captures sound only, never your screen.")
-                            .font(.callout).fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        if !screenAccess {
-                            Button("Allow Screen Recording") { MeetingPermissions.requestScreenRecording() }
+                    if MeetingPermissions.usesAudioTap {
+                        HStack(alignment: .firstTextBaseline) {
+                            Image(systemName: "info.circle.fill").foregroundStyle(.secondary)
+                            Text("At your first meeting, macOS asks once to let FnSpeak record what your Mac plays. FnSpeak records sound only, never your screen. If you said no, turn it on in System Settings.")
+                                .font(.callout).fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button("Open System Settings") { MeetingPermissions.openSystemAudioSettings() }
                         }
+                    } else {
+                        screenRecordingRow
                     }
                     Text("Without it, meetings still record your microphone.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -86,7 +85,23 @@ struct MeetingsTab: View {
         .onAppear { upcoming.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             upcoming.refresh()
-            screenAccess = CGPreflightScreenCaptureAccess()
+            if !MeetingPermissions.usesAudioTap { screenAccess = CGPreflightScreenCaptureAccess() }
+        }
+    }
+
+    /// Before macOS 14.2 the call's audio needs Screen Recording.
+    private var screenRecordingRow: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Image(systemName: screenAccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(screenAccess ? .green : .orange)
+            Text(screenAccess
+                 ? "Screen Recording permission is on."
+                 : "Needs Screen Recording permission. macOS uses it for app audio too; FnSpeak captures sound only, never your screen.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if !screenAccess {
+                Button("Allow Screen Recording") { MeetingPermissions.requestScreenRecording() }
+            }
         }
     }
 

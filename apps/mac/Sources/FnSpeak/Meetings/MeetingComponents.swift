@@ -280,9 +280,28 @@ struct MeetingBanner: View {
 }
 
 enum MeetingPermissions {
-    /// Asks for Screen Recording. The app only shows up in the System Settings
-    /// list once it has asked, so this comes first; if the system prompt was
-    /// already dismissed once, open the pane so the switch can be flipped.
+    /// On macOS 14.2 and later the call's audio comes from an audio tap, which
+    /// needs "System Audio Recording Only" instead of Screen Recording. macOS
+    /// asks for it the first time a tap starts, and there's no way to check it.
+    static var usesAudioTap: Bool {
+        if #available(macOS 14.2, *) { return true }
+        return false
+    }
+
+    /// Opens Screen & System Audio Recording at the "system audio" section
+    /// (Privacy_AudioCapture, found in macOS 15's Settings bundle). Older
+    /// versions get the pane's known anchor.
+    static func openSystemAudioSettings() {
+        guard #available(macOS 15, *) else { return openScreenRecordingSettings() }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Asks for Screen Recording (the fallback before macOS 14.2). The app
+    /// only shows up in the System Settings list once it has asked, so this
+    /// comes first; if the system prompt was already dismissed once, open the
+    /// pane so the switch can be flipped.
     static func requestScreenRecording() {
         if CGPreflightScreenCaptureAccess() { return }
         if !CGRequestScreenCaptureAccess() { openScreenRecordingSettings() }
