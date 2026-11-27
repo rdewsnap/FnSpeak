@@ -9,7 +9,8 @@
 //! to the host with that pass, never through the server. Passes are cached
 //! until shortly before they expire; a pass the host turns away is dropped
 //! and one fresh pass is tried. Recording start calls [`HostedSpeech::wake`]
-//! so the host's GPU is up by the time the audio arrives.
+//! so the host's GPU is up by the time the audio arrives, and so a
+//! connection to it is already open when the audio is sent at release.
 //!
 //! Nothing here logs or keeps audio or text. Callers fall back to the local
 //! pipeline on any error, so a dictation is never lost to the network.
@@ -18,7 +19,11 @@ use crate::context::DictationContext;
 use crate::stt::SAMPLE_RATE;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A pass with less than this left is treated as expired: a dictation can
@@ -29,6 +34,14 @@ const PASS_MARGIN_MS: i64 = 30_000;
 const REFUSAL_TTL: Duration = Duration::from_secs(10 * 60);
 /// The host stays up for a minute or so after a wake.
 const WAKE_EVERY: Duration = Duration::from_secs(60);
+/// How long after the host last answered its connection is taken to still
+/// be open. The host's side decides when an idle one is closed, and the
+/// pool can't be asked, so recording start opens one again after this.
+const CONNECTION_WARM_FOR: Duration = Duration::from_secs(30);
+/// How long the pool keeps an idle connection on this side: past the
+/// longest usual dictation, so the one opened at key press is still there
+/// at release. reqwest's default is 90 s.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PASS_TIMEOUT: Duration = Duration::from_secs(8);
 const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -130,11 +143,75 @@ struct Cache {
     pass: Option<Pass>,
     refused: Option<(Instant, HostedError)>,
     woken: Option<Instant>,
+    /// When the speech host last answered, or a request to it was started.
+    host_seen: Option<Instant>,
+}
+
+/// What recording start sends to the speech host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmUp {
+    /// The once-a-minute wake.
+    Wake,
+    /// The same request, only to open a connection again.
+    Reconnect,
+    Nothing,
+}
+
+/// Connections the client has opened, counted by a layer around its
+/// connector, so a request can tell whether it got a pooled one.
+#[derive(Default)]
+struct Connects {
+    opened: AtomicU64,
+    /// TCP and TLS for the latest one, in microseconds.
+    last_us: AtomicU64,
+}
+
+#[derive(Clone)]
+struct CountConnects(Arc<Connects>);
+
+impl<S> tower_layer::Layer<S> for CountConnects {
+    type Service = Counted<S>;
+    fn layer(&self, inner: S) -> Counted<S> {
+        Counted { inner, connects: self.0.clone() }
+    }
+}
+
+#[derive(Clone)]
+struct Counted<S> {
+    inner: S,
+    connects: Arc<Connects>,
+}
+
+impl<S, R> tower_service::Service<R> for Counted<S>
+where
+    S: tower_service::Service<R>,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: R) -> Self::Future {
+        let connects = self.connects.clone();
+        connects.opened.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let connecting = self.inner.call(req);
+        Box::pin(async move {
+            let out = connecting.await;
+            connects.last_us.store(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            out
+        })
+    }
 }
 
 struct Inner {
     config: HostedConfig,
     http: reqwest::blocking::Client,
+    connects: Arc<Connects>,
     cache: Mutex<Cache>,
     /// Held while a pass is fetched, so a wake and a dictation that start
     /// together share one request.
@@ -184,8 +261,13 @@ impl HostedSpeech {
         if config.token.trim().is_empty() {
             return Err(HostedError::SignedOut);
         }
+        let connects = Arc::new(Connects::default());
+        // One client for the pass, the wake and the upload, so the upload
+        // goes on the connection the wake opened.
         let http = reqwest::blocking::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            .connector_layer(CountConnects(connects.clone()))
             .user_agent(concat!("FnSpeak/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| HostedError::Offline)?;
@@ -193,6 +275,7 @@ impl HostedSpeech {
             inner: Arc::new(Inner {
                 config,
                 http,
+                connects,
                 cache: Mutex::new(Cache::default()),
                 fetching: Mutex::new(()),
                 base_timeout: DICTATE_BASE_TIMEOUT,
@@ -207,18 +290,28 @@ impl HostedSpeech {
         HostedSpeech { inner: Arc::new(Inner { base_timeout: timeout, ..inner }) }
     }
 
-    /// Get a pass ready and wake the host, in the background. Called when
-    /// recording starts; returns at once.
+    /// Get a pass ready, wake the host and leave a connection to it open,
+    /// in the background. Called when recording starts; returns at once.
+    /// Sends one request at most, and none while a connection is likely
+    /// still open from the last one.
     pub fn wake(&self) {
         let me = self.clone();
         std::thread::spawn(move || {
             let Ok(pass) = me.pass() else { return };
-            if !me.should_wake() {
+            let step = me.warm_up(Instant::now());
+            if step == WarmUp::Nothing {
                 return;
             }
+            // /wake costs the host nothing when it is already up, so it
+            // doubles as the cheapest way to open a connection.
             let url = format!("{}/wake", pass.url.trim_end_matches('/'));
+            let opened = me.inner.connects.opened.load(Ordering::Relaxed);
             match me.inner.http.get(url).timeout(WAKE_TIMEOUT).send() {
-                Ok(_) => log::debug!("cloud: speech host woken"),
+                Ok(_) => {
+                    me.saw_host();
+                    let what = if step == WarmUp::Wake { "speech host woken" } else { "connection to the speech host reopened" };
+                    log::debug!("cloud: {what} on {}", me.connection_note(opened));
+                }
                 Err(e) => log::info!("cloud: wake failed: {}", transport(&e)),
             }
         });
@@ -249,6 +342,8 @@ impl HostedSpeech {
 
     fn send(&self, pass: &Pass, boundary: &str, body: &[u8], timeout: Duration) -> Result<HostedAnswer, HostedError> {
         let url = format!("{}/v1/dictate", pass.url.trim_end_matches('/'));
+        let opened = self.inner.connects.opened.load(Ordering::Relaxed);
+        let started = Instant::now();
         let resp = self
             .inner
             .http
@@ -260,6 +355,8 @@ impl HostedSpeech {
             .body(body.to_vec())
             .send()
             .map_err(|e| transport(&e))?;
+        self.saw_host();
+        log::debug!("cloud: upload on {}, answered in {} ms", self.connection_note(opened), started.elapsed().as_millis());
         let status = resp.status().as_u16();
         if status == 401 || status == 403 {
             return Err(HostedError::PassRefused);
@@ -335,13 +432,38 @@ impl HostedSpeech {
         self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).pass = None;
     }
 
-    fn should_wake(&self) -> bool {
+    /// A wake once a minute; otherwise a request only to open a connection
+    /// when none is likely open; otherwise nothing. Claims the host, so key
+    /// presses close together send one request between them.
+    fn warm_up(&self, now: Instant) -> WarmUp {
         let mut cache = self.inner.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.woken.is_some_and(|w| w.elapsed() < WAKE_EVERY) {
-            return false;
+        let within = |then: Option<Instant>, span: Duration| then.is_some_and(|t| now.saturating_duration_since(t) < span);
+        if !within(cache.woken, WAKE_EVERY) {
+            cache.woken = Some(now);
+            cache.host_seen = Some(now);
+            return WarmUp::Wake;
         }
-        cache.woken = Some(Instant::now());
-        true
+        if within(cache.host_seen, CONNECTION_WARM_FOR) {
+            return WarmUp::Nothing;
+        }
+        cache.host_seen = Some(now);
+        WarmUp::Reconnect
+    }
+
+    /// The speech host answered, so a connection to it is open.
+    fn saw_host(&self) {
+        self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).host_seen = Some(Instant::now());
+    }
+
+    /// Whether a request went on a pooled connection, given the count of
+    /// connections opened before it. For the debug log only.
+    fn connection_note(&self, opened_before: u64) -> String {
+        let connects = &self.inner.connects;
+        if connects.opened.load(Ordering::Relaxed) == opened_before {
+            "a reused connection".into()
+        } else {
+            format!("a new connection (connect {} ms)", connects.last_us.load(Ordering::Relaxed) / 1000)
+        }
     }
 }
 
@@ -411,6 +533,7 @@ pub(crate) mod testing {
     use std::collections::VecDeque;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -431,65 +554,91 @@ pub(crate) mod testing {
         pub url: String,
         pub seen: Arc<Mutex<Vec<Seen>>>,
         routes: Routes,
+        accepted: Arc<AtomicUsize>,
     }
 
     impl StandIn {
+        /// One request per connection, closed after each answer.
         pub fn start() -> StandIn {
+            Self::serve(false)
+        }
+
+        /// Connections stay open for more requests, as a real host's do.
+        pub fn start_keep_alive() -> StandIn {
+            Self::serve(true)
+        }
+
+        fn serve(keep_alive: bool) -> StandIn {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let seen = Arc::new(Mutex::new(Vec::new()));
             let routes: Routes = Arc::new(Mutex::new(Vec::new()));
-            let (s, r) = (seen.clone(), routes.clone());
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let (s, r, a) = (seen.clone(), routes.clone(), accepted.clone());
+            let close = if keep_alive { "" } else { "connection: close\r\n" };
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
+                    a.fetch_add(1, Ordering::SeqCst);
                     let (s, r) = (s.clone(), r.clone());
                     std::thread::spawn(move || {
                         let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut first = String::new();
-                        if reader.read_line(&mut first).is_err() || first.is_empty() {
-                            return;
-                        }
-                        let mut parts = first.split_whitespace();
-                        let method = parts.next().unwrap_or("").to_string();
-                        let path = parts.next().unwrap_or("").to_string();
-                        let mut headers = String::new();
-                        let mut length = 0;
                         loop {
-                            let mut line = String::new();
-                            reader.read_line(&mut line).unwrap();
-                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                                length = v.trim().parse().unwrap();
+                            let mut first = String::new();
+                            if reader.read_line(&mut first).is_err() || first.is_empty() {
+                                return;
                             }
-                            if line == "\r\n" || line.is_empty() {
-                                break;
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_string();
+                            let path = parts.next().unwrap_or("").to_string();
+                            let mut headers = String::new();
+                            let mut length = 0;
+                            loop {
+                                let mut line = String::new();
+                                reader.read_line(&mut line).unwrap();
+                                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                    length = v.trim().parse().unwrap();
+                                }
+                                if line == "\r\n" || line.is_empty() {
+                                    break;
+                                }
+                                headers.push_str(&line);
                             }
-                            headers.push_str(&line);
+                            let mut body = vec![0; length];
+                            reader.read_exact(&mut body).unwrap();
+                            s.lock().unwrap().push(Seen { method, path: path.clone(), headers, body });
+                            let answer = {
+                                let mut routes = r.lock().unwrap();
+                                routes.iter_mut().find(|(p, _)| *p == path).map(|(_, q)| {
+                                    if q.len() > 1 {
+                                        q.pop_front().unwrap()
+                                    } else {
+                                        q[0].clone()
+                                    }
+                                })
+                            };
+                            let (status, body) = answer.unwrap_or((404, r#"{"error":{"code":"not_found"}}"#.into()));
+                            if body == "HANG" {
+                                std::thread::sleep(Duration::from_secs(5));
+                                return;
+                            }
+                            let reply = format!(
+                                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{close}\r\n{body}",
+                                body.len()
+                            );
+                            if stream.write_all(reply.as_bytes()).is_err() || !keep_alive {
+                                return;
+                            }
                         }
-                        let mut body = vec![0; length];
-                        reader.read_exact(&mut body).unwrap();
-                        s.lock().unwrap().push(Seen { method, path: path.clone(), headers, body });
-                        let answer = {
-                            let mut routes = r.lock().unwrap();
-                            routes
-                                .iter_mut()
-                                .find(|(p, _)| *p == path)
-                                .map(|(_, q)| if q.len() > 1 { q.pop_front().unwrap() } else { q[0].clone() })
-                        };
-                        let (status, body) = answer.unwrap_or((404, r#"{"error":{"code":"not_found"}}"#.into()));
-                        if body == "HANG" {
-                            std::thread::sleep(Duration::from_secs(5));
-                            return;
-                        }
-                        let reply = format!(
-                            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = stream.write_all(reply.as_bytes());
                     });
                 }
             });
-            StandIn { url, seen, routes }
+            StandIn { url, seen, routes, accepted }
+        }
+
+        /// TCP connections accepted so far.
+        pub fn connections(&self) -> usize {
+            self.accepted.load(Ordering::SeqCst)
         }
 
         pub fn route(&self, path: &str, answers: &[(u16, &str)]) {
@@ -672,6 +821,71 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(host.hits("/wake"), 1, "not again within the minute");
         assert_eq!(host.hits("/v1/dictate/pass"), 1, "the wake's pass is used for the dictation");
+    }
+
+    #[test]
+    fn the_upload_goes_on_the_connection_the_wake_opened() {
+        let host = StandIn::start_keep_alive();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/wake", &[(200, r#"{"ok":true}"#)]);
+        host.route("/v1/dictate", &[(200, ANSWER)]);
+        let c = client(&host);
+        c.wake();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while host.hits("/wake") == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Time for the wake's answer to be read and its connection pooled;
+        // a real release comes seconds after the key press.
+        std::thread::sleep(Duration::from_millis(100));
+        let opened = c.inner.connects.opened.load(Ordering::Relaxed);
+        c.dictate(&speech(), &request()).unwrap();
+        assert_eq!(c.connection_note(opened), "a reused connection");
+        assert_eq!(c.inner.connects.opened.load(Ordering::Relaxed), 1, "pass, wake and upload share one connection");
+        assert_eq!(host.connections(), 1);
+    }
+
+    #[test]
+    fn recording_start_sends_one_request_and_none_while_a_connection_is_open() {
+        let host = StandIn::start();
+        let c = client(&host);
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        assert_eq!(c.warm_up(t), WarmUp::Wake);
+        assert_eq!(c.warm_up(at(5)), WarmUp::Nothing, "the wake's connection is still open");
+        c.inner.cache.lock().unwrap().host_seen = Some(at(20)); // an upload answered
+        assert_eq!(c.warm_up(at(40)), WarmUp::Nothing);
+        assert_eq!(c.warm_up(at(55)), WarmUp::Reconnect, "idle long enough to have been closed");
+        assert_eq!(c.warm_up(at(58)), WarmUp::Nothing, "one request between presses close together");
+        assert_eq!(c.warm_up(at(61)), WarmUp::Wake);
+    }
+
+    /// Prints how long an upload takes on a new connection and on a pooled
+    /// one, against a stand-in on this machine. Run with
+    /// `cargo test -p fnspeak-core warm_and_cold -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn warm_and_cold_upload_times() {
+        let host = StandIn::start_keep_alive();
+        host.route("/v1/dictate", &[(200, ANSWER)]);
+        let pass: Pass = serde_json::from_str(&host.pass_body("p")).unwrap();
+        let audio = speech().repeat(10);
+        let body = multipart("b", &wav(&audio), &request().json());
+        let (mut cold, mut warm) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let c = client(&host);
+            for times in [&mut cold, &mut warm] {
+                let started = Instant::now();
+                c.send(&pass, "b", &body, Duration::from_secs(5)).unwrap();
+                times.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.total_cmp(b));
+            v[v.len() / 2]
+        };
+        println!("loopback upload of 10 s: cold median {:.2} ms, warm median {:.2} ms", median(&mut cold), median(&mut warm));
+        assert_eq!(host.connections(), 20);
     }
 
     #[test]
