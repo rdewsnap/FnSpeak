@@ -595,8 +595,6 @@ pub struct SpokenSplit {
     pub press_enter: bool,
 }
 
-/// Take "scratch that", "new line" and friends off the end of a transcript,
-/// the way a dictation does. `send` turns "send it" into a command too.
 /// The names a meeting's participants go by in its transcript, for a
 /// picker that names a speaker: first names, or full names where two
 /// people share one. The same names automatic naming uses.
@@ -605,6 +603,8 @@ pub fn speaker_name_choices(participants: Vec<String>) -> Vec<String> {
     fnspeak_core::speaker_names::candidates(&participants).into_iter().map(|c| c.name).collect()
 }
 
+/// Take "scratch that", "new line" and friends off the end of a transcript,
+/// the way a dictation does. `send` turns "send it" into a command too.
 #[uniffi::export]
 pub fn split_spoken_commands(text: String, send: bool) -> SpokenSplit {
     let (text, trailing) = fnspeak_core::commands::split_trailing(&text, send);
