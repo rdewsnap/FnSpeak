@@ -35,6 +35,8 @@ final class Overlay {
         let when: String
         /// It has a call link, which is opened along with recording.
         let hasLink: Bool
+        /// The icon of the app the call opens in, shown in place of the video symbol.
+        var icon: NSImage? = nil
         let run: () -> Void
     }
 
@@ -48,6 +50,8 @@ final class Overlay {
         let action: String
         /// A call app is in use, as opposed to a meeting coming up.
         let detected: Bool
+        /// The icon of the app the call opens in, shown beside the button.
+        var icon: NSImage? = nil
     }
 
     final class Model: ObservableObject {
@@ -712,7 +716,15 @@ private struct PillView: View {
             Image(systemName: prompt.detected ? "record.circle" : "calendar")
                 .foregroundStyle(.white.opacity(0.7))
             Text(prompt.detected ? "On a call? \(title)" : "\(title) · \(prompt.when)").lineLimit(1)
-            Button(prompt.action) { model.promptAction?() }
+            Button { model.promptAction?() } label: {
+                HStack(spacing: 5 * model.scale) {
+                    if let icon = prompt.icon {
+                        Image(nsImage: icon).resizable().interpolation(.high)
+                            .frame(width: 14 * model.scale, height: 14 * model.scale)
+                    }
+                    Text(prompt.action)
+                }
+            }
                 .buttonStyle(.plain)
                 .padding(.horizontal, 9 * model.scale)
                 .padding(.vertical, 3 * model.scale)
@@ -870,7 +882,7 @@ private struct PillAgenda: View {
                 .padding(.vertical, 5 * scale)
             } else {
                 ForEach(model.agenda) { item in
-                    PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, when: item.when, title: item.title, scale: scale) {
+                    PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, icon: item.icon, when: item.when, title: item.title, scale: scale) {
                         close()
                         item.run()
                     }
@@ -888,6 +900,7 @@ private struct PillAgenda: View {
 private struct PillAgendaRow: View {
     /// Trailing, for a meeting with a call link; leading, when there's no time to show.
     let symbol: String?
+    var icon: NSImage? = nil
     let when: String?
     let title: String
     let scale: CGFloat
@@ -907,7 +920,9 @@ private struct PillAgendaRow: View {
                 }
                 Text(title).font(.system(size: 12 * scale, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)
-                if when != nil, let symbol {
+                if when != nil, let icon {
+                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14 * scale, height: 14 * scale)
+                } else if when != nil, let symbol {
                     Image(systemName: symbol).font(.system(size: 9.5 * scale)).foregroundStyle(.white.opacity(0.6))
                 }
             }

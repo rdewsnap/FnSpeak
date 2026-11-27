@@ -123,9 +123,11 @@ enum DevTools {
     /// The idle pill open on each edge, with a hover label up.
     private static func pill(directory: URL, done: @escaping () -> Void) {
         let sample = [
-            Overlay.AgendaItem(id: "a", title: "Weekly product sync", when: "in 12 min", hasLink: true) {},
+            Overlay.AgendaItem(id: "a", title: "Weekly product sync", when: "in 12 min", hasLink: true,
+                               icon: JoinLink.icon(for: URL(string: "https://meet.google.com/abc-defg-hij")!)) {},
             Overlay.AgendaItem(id: "b", title: "Design review with a long title that runs on", when: "2:30 PM", hasLink: false) {},
-            Overlay.AgendaItem(id: "c", title: "1:1 with Sam", when: "4:00 PM", hasLink: true) {},
+            Overlay.AgendaItem(id: "c", title: "1:1 with Sam", when: "4:00 PM", hasLink: true,
+                               icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)) {},
         ]
         let shots: [(Alignment, String, String, [Overlay.AgendaItem]?)] = [
             (.bottom, "bottom", "meeting", []), (.top, "top", "dictate", nil),

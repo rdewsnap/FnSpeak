@@ -18,6 +18,9 @@ struct UpcomingMeeting: Equatable, Identifiable {
     /// "Zoom", "Google Meet"… for the button, or nil without a link.
     var service: String? { joinURL.flatMap(JoinLink.service) }
 
+    /// The icon of the app the call opens in, or nil without a link.
+    var serviceIcon: NSImage? { joinURL.flatMap(JoinLink.icon) }
+
     func isNow(at now: Date = Date()) -> Bool { start <= now.addingTimeInterval(60) && end > now }
 
     /// "now", "in 12 min" or "2:30 PM".
@@ -74,6 +77,33 @@ enum JoinLink {
     static func service(_ url: URL) -> String? {
         let lower = url.absoluteString.lowercased()
         return hosts.first { lower.contains($0.match) }?.name
+    }
+
+    /// Desktop apps that open each service's calls, newest bundle id first.
+    private static let apps: [String: [String]] = [
+        "Zoom": ["us.zoom.xos"],
+        "Teams": ["com.microsoft.teams2", "com.microsoft.teams"],
+        "Webex": ["Cisco-Systems.Spark"],
+        "FaceTime": ["com.apple.FaceTime"],
+        "Chime": ["com.amazon.Amazon-Chime"],
+        "Slack": ["com.tinyspeck.slackmacgap"],
+    ]
+    private static var icons: [String: NSImage] = [:]
+
+    /// The icon of whatever opens this call on this Mac: the service's own
+    /// app when it's installed, otherwise the app the link opens in (the
+    /// browser, for Google Meet). Taken from the apps already on the Mac, so
+    /// FnSpeak ships no one else's logo.
+    static func icon(for url: URL) -> NSImage? {
+        let service = service(url) ?? ""
+        if let hit = icons[service] { return hit }
+        let workspace = NSWorkspace.shared
+        let app = apps[service]?.lazy.compactMap { workspace.urlForApplication(withBundleIdentifier: $0) }.first
+            ?? workspace.urlForApplication(toOpen: url)
+        guard let app else { return nil }
+        let image = workspace.icon(forFile: app.path)
+        icons[service] = image
+        return image
     }
 }
 

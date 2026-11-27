@@ -195,7 +195,14 @@ struct HomeView: View {
                     }
                     Spacer(minLength: 8)
                     if let url = meeting.joinURL {
-                        Button("Join\(meeting.service.map { " on \($0)" } ?? "")") { NSWorkspace.shared.open(url) }
+                        Button { NSWorkspace.shared.open(url) } label: {
+                            HStack(spacing: 5) {
+                                if let icon = meeting.serviceIcon {
+                                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
+                                }
+                                Text("Join\(meeting.service.map { " on \($0)" } ?? "")")
+                            }
+                        }
                         Button("Join and Record") {
                             NSWorkspace.shared.open(url)
                             actions.startMeeting()

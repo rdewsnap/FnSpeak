@@ -558,7 +558,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateAgenda() {
         let now = Date()
         let items = UpcomingMeetings.shared.today.map { meeting in
-            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil) { [weak self] in
+            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil, icon: meeting.serviceIcon) { [weak self] in
                 self?.dismissedPrompts.insert(meeting.id)
                 if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
                 self?.meetings.requestStart(title: meeting.title)
@@ -588,7 +588,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let next = UpcomingMeetings.shared.next, !dismissedPrompts.contains(next.id),
               next.isNow() || next.start.timeIntervalSinceNow <= 10 * 60 else { return overlay.setMeetingPrompt(nil) }
         let prompt = Overlay.MeetingPrompt(id: next.id, title: next.title, when: next.when(),
-                                           action: next.joinURL == nil ? "Record" : "Join and Record", detected: false)
+                                           action: next.joinURL == nil ? "Record" : "Join and Record", detected: false,
+                                           icon: next.serviceIcon)
         overlay.setMeetingPrompt(prompt, action: { [weak self] in
             self?.dismissedPrompts.insert(next.id)
             if let url = next.joinURL { NSWorkspace.shared.open(url) }
@@ -621,13 +622,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(header)
         if meeting.joinURL != nil {
             let service = meeting.service.map { " on \($0)" } ?? ""
+            let icon = meeting.serviceIcon.map { image -> NSImage in
+                let small = image.copy() as! NSImage
+                small.size = NSSize(width: 16, height: 16)
+                return small
+            }
             let both = NSMenuItem(title: "Join\(service) and Record", action: #selector(joinAndRecordMeeting(_:)), keyEquivalent: "")
+            both.image = icon
             both.target = self
             both.representedObject = box
             both.indentationLevel = 1
             both.isEnabled = !meetings.isRecording
             menu.addItem(both)
             let join = NSMenuItem(title: "Join\(service)", action: #selector(joinMeeting(_:)), keyEquivalent: "")
+            join.image = icon
             join.target = self
             join.representedObject = box
             join.indentationLevel = 1
