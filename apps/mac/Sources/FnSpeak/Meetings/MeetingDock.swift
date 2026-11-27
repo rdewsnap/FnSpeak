@@ -450,9 +450,14 @@ private struct MeetingDockContent: View {
                     ForEach(controller.segments, id: \.id) { segment in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: Theme.Space.s) {
-                                Text(MeetingController.speakerName(segment.speaker))
-                                    .font(Theme.Fonts.caption.weight(.semibold))
-                                    .foregroundStyle(MeetingSegmentRow.color(for: segment.speaker))
+                                SpeakerLabel(speaker: segment.speaker, participants: controller.speakerChoicesSource,
+                                             onRename: controller.speakerMeetingId.map { id in
+                                                 { from, to in controller.renameSpeaker(from, to: to, in: id) { _ in } }
+                                             }) {
+                                    Text(MeetingController.speakerName(segment.speaker))
+                                        .font(Theme.Fonts.caption.weight(.semibold))
+                                        .foregroundStyle(MeetingSegmentRow.color(for: segment.speaker))
+                                }
                                 Text(MeetingController.timestamp(ms: segment.startedMs))
                                     .font(Theme.Fonts.caption.monospacedDigit())
                                     .foregroundStyle(Theme.textFaint)

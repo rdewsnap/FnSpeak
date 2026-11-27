@@ -212,7 +212,11 @@ struct MeetingDetailView: View {
                 }
             } else {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(meeting.segments, id: \.id) { MeetingSegmentRow(segment: $0) }
+                    ForEach(meeting.segments, id: \.id) {
+                        MeetingSegmentRow(segment: $0, participants: meeting.participants) { from, to in
+                            controller.renameSpeaker(from, to: to, in: meeting.id) { result in apply(result) }
+                        }
+                    }
                 }
                 .padding(6)
             }

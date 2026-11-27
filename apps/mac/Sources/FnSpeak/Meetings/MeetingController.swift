@@ -290,6 +290,8 @@ final class MeetingController: NSObject, ObservableObject {
                 switch result {
                 case .success(let meeting):
                     self.finished = meeting
+                    // Speakers were sorted out and named at the end: show that.
+                    if !meeting.segments.isEmpty { self.segments = meeting.segments }
                     Log.info("Meeting \(meeting.id) summarized")
                     Integrations.meetingFinished(meeting, core: core)
                 case .failure(let error):
@@ -482,6 +484,33 @@ final class MeetingController: NSObject, ObservableObject {
     func setActionItem(_ index: Int, done: Bool, in id: Int64, completion: @escaping (Result<Meeting, Error>) -> Void) {
         edit(completion) { try $0.setActionItemDone(meetingId: id, index: UInt32(index), done: done) }
     }
+
+    /// Call everyone `from` said `to`, in a finished meeting or the one
+    /// being recorded (then what that voice says next arrives named too).
+    func renameSpeaker(_ from: String, to: String, in id: Int64, completion: @escaping (Result<Meeting, Error>) -> Void) {
+        edit({ result in
+            if case .success(let meeting) = result {
+                if self.current?.id == id {
+                    self.segments = self.segments.map { segment in
+                        guard segment.speaker == from else { return segment }
+                        var renamed = segment
+                        renamed.speaker = to
+                        return renamed
+                    }
+                } else if self.finished?.id == id, !meeting.segments.isEmpty {
+                    self.segments = meeting.segments
+                }
+            }
+            completion(result)
+        }) { try $0.renameMeetingSpeaker(id: id, from: from, to: to) }
+    }
+
+    /// The meeting whose speakers the dock can rename: the one being
+    /// recorded, or the one just finished.
+    var speakerMeetingId: Int64? { current?.id ?? finished?.id }
+
+    /// Participants of that meeting, for the speaker menu.
+    var speakerChoicesSource: [String] { current?.participants ?? finished?.participants ?? draft.participants }
 
     private func edit(_ completion: @escaping (Result<Meeting, Error>) -> Void, _ body: @escaping (FnSpeakEngine) throws -> Meeting) {
         guard let core = engine.core else { return completion(.failure(FnSpeakError.Meeting("FnSpeak is still starting up"))) }

@@ -101,9 +101,68 @@ struct MeetingLevelBar: View {
     }
 }
 
+/// Who said a line. For anyone but the user it's a menu: pick one of the
+/// meeting's participants, or type a name, and every line that voice said
+/// changes with it.
+struct SpeakerLabel<Content: View>: View {
+    let speaker: String
+    let participants: [String]
+    /// (from, to). Nil shows the name without the menu.
+    let onRename: ((String, String) -> Void)?
+    @ViewBuilder let label: () -> Content
+    @State private var typing = false
+    @State private var typed = ""
+
+    var body: some View {
+        if let onRename, speaker.lowercased() != "me" {
+            Menu {
+                let choices = speakerNameChoices(participants: participants)
+                if !choices.isEmpty {
+                    Section("Who is this?") {
+                        ForEach(choices, id: \.self) { name in
+                            Button {
+                                onRename(speaker, name)
+                            } label: {
+                                if name == speaker { Label(name, systemImage: "checkmark") } else { Text(name) }
+                            }
+                            .disabled(name == speaker)
+                        }
+                    }
+                }
+                Button("Other name…") {
+                    typed = ""
+                    typing = true
+                }
+            } label: {
+                label()
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Change who this is. Every line from this voice changes.")
+            .alert("Who is \(MeetingController.speakerName(speaker))?", isPresented: $typing) {
+                TextField("Name", text: $typed)
+                Button("Rename") {
+                    let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !name.isEmpty, name != speaker { onRename(speaker, name) }
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Every line this voice said will show this name.")
+            }
+        } else {
+            label()
+        }
+    }
+}
+
 /// One line of transcript: time, who, and what was said.
 struct MeetingSegmentRow: View {
     let segment: Segment
+    var participants: [String] = []
+    var onRename: ((String, String) -> Void)?
 
     /// Far-side voices in the order they first spoke. The first keeps the
     /// orange "Others" has always had.
@@ -130,11 +189,14 @@ struct MeetingSegmentRow: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.tertiary)
                 .frame(width: 52, alignment: .trailing)
-            Text(MeetingController.speakerName(segment.speaker))
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(Self.color(for: segment.speaker))
-                .lineLimit(1)
-                .frame(width: 74, alignment: .leading)
+            SpeakerLabel(speaker: segment.speaker, participants: participants, onRename: onRename) {
+                Text(MeetingController.speakerName(segment.speaker))
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Self.color(for: segment.speaker))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(width: 74, alignment: .leading)
             Text(segment.text.isEmpty ? segment.raw : segment.text)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

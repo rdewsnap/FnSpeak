@@ -25,6 +25,7 @@ import SwiftUI
 ///                                 ("refused": as if calendars were switched off)
 ///   FNSPEAK_KIT_GALLERY=/some/dir draw the design kit's gallery sheets there
 ///                                 (light and dark) and quit, without loading anything
+///   FNSPEAK_FOCUS_MEETING=12      with FNSPEAK_SNAPSHOTS: open that meeting on the Meetings page
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
 ///                                 (see ModelLocator), to leave real data alone
 enum DevTools {
@@ -45,6 +46,7 @@ enum DevTools {
                 // With a meeting controller, so the Meetings page draws what's stored.
                 var actions = MainWindowActions()
                 actions.meetings = MeetingController(engine: engine, overlay: Overlay())
+                actions.meetings?.focusMeetingId = ProcessInfo.processInfo.environment["FNSPEAK_FOCUS_MEETING"].flatMap { Int64($0) }
                 let controller = MainWindowController(engine: engine, indexer: indexer, actions: actions)
                 controller.window?.setContentSize(NSSize(width: 1000, height: 700))
                 controller.show(tab: .home)
