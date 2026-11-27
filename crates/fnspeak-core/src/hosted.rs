@@ -12,6 +12,11 @@
 //! so the host's GPU is up by the time the audio arrives, and so a
 //! connection to it is already open when the audio is sent at release.
 //!
+//! When the pass says the host takes a stream, a dictation is also sent
+//! while it is recorded (see [`HostedStream`]), so the answer comes back
+//! soon after release however long the dictation was. The whole recording
+//! is still kept, and goes up in one piece if the stream fails.
+//!
 //! Nothing here logs or keeps audio or text. Callers fall back to the local
 //! pipeline on any error, so a dictation is never lost to the network.
 
@@ -25,6 +30,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+mod stream;
+pub use stream::HostedStream;
 
 /// A pass with less than this left is treated as expired: a dictation can
 /// take a while to upload and run.
@@ -130,6 +138,10 @@ struct Pass {
     pass: String,
     /// Milliseconds since 1970.
     expires_at: i64,
+    /// The host takes dictations streamed at `/v1/dictate/stream`. Servers
+    /// from before streaming leave it out.
+    #[serde(default)]
+    stream: bool,
 }
 
 impl Pass {
@@ -505,10 +517,14 @@ pub fn wav(audio: &[f32]) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for s in audio {
-        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
-    }
+    out.extend_from_slice(&pcm16(audio));
     out
+}
+
+/// Samples as signed 16-bit little-endian PCM: a WAV's data, and what a
+/// stream sends.
+pub fn pcm16(audio: &[f32]) -> Vec<u8> {
+    audio.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes()).collect()
 }
 
 fn multipart(boundary: &str, wav: &[u8], context: &str) -> Vec<u8> {
@@ -528,14 +544,48 @@ fn multipart(boundary: &str, wav: &[u8], context: &str) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! A stand-in for the FnSpeak server and the speech host on one port.
+    //! A stand-in for the FnSpeak server and the speech host on one port,
+    //! including the host's websocket at `/v1/dictate/stream`.
 
+    use serde_json::Value;
     use std::collections::VecDeque;
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+    use tungstenite::protocol::Role;
+    use tungstenite::{Message, WebSocket};
+
+    pub const STREAM_PATH: &str = "/v1/dictate/stream";
+
+    /// How the stand-in's stream route behaves, per the stream protocol.
+    #[derive(Clone, Debug)]
+    pub enum Play {
+        /// After the end frame, send these text frames (pings first, the
+        /// answer or error last) and close.
+        Answer(Vec<String>),
+        /// Refuse the upgrade with this HTTP status.
+        Refuse(u16),
+        /// Send this frame as soon as the socket is open, then close.
+        Early(String),
+        /// Drop the connection once this many bytes of audio have come.
+        DropAfter(usize),
+        /// Take everything and never answer.
+        Hang,
+    }
+
+    /// What one stream brought the stand-in.
+    #[derive(Clone, Debug, Default)]
+    pub struct Streamed {
+        pub headers: String,
+        pub audio: Vec<u8>,
+        /// The end frame's `context`.
+        pub end: Option<Value>,
+        pub cancelled: bool,
+    }
+
+    type Streams = Arc<Mutex<Vec<Streamed>>>;
 
     #[derive(Clone, Debug)]
     pub struct Seen {
@@ -555,6 +605,8 @@ pub(crate) mod testing {
         pub seen: Arc<Mutex<Vec<Seen>>>,
         routes: Routes,
         accepted: Arc<AtomicUsize>,
+        play: Arc<Mutex<Option<Play>>>,
+        streams: Streams,
     }
 
     impl StandIn {
@@ -574,13 +626,15 @@ pub(crate) mod testing {
             let seen = Arc::new(Mutex::new(Vec::new()));
             let routes: Routes = Arc::new(Mutex::new(Vec::new()));
             let accepted = Arc::new(AtomicUsize::new(0));
-            let (s, r, a) = (seen.clone(), routes.clone(), accepted.clone());
+            let play: Arc<Mutex<Option<Play>>> = Arc::default();
+            let streams: Streams = Arc::default();
+            let (s, r, a, pl, st) = (seen.clone(), routes.clone(), accepted.clone(), play.clone(), streams.clone());
             let close = if keep_alive { "" } else { "connection: close\r\n" };
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { continue };
                     a.fetch_add(1, Ordering::SeqCst);
-                    let (s, r) = (s.clone(), r.clone());
+                    let (s, r, pl, st) = (s.clone(), r.clone(), pl.clone(), st.clone());
                     std::thread::spawn(move || {
                         let mut reader = BufReader::new(stream.try_clone().unwrap());
                         loop {
@@ -606,7 +660,19 @@ pub(crate) mod testing {
                             }
                             let mut body = vec![0; length];
                             reader.read_exact(&mut body).unwrap();
-                            s.lock().unwrap().push(Seen { method, path: path.clone(), headers, body });
+                            s.lock().unwrap().push(Seen { method, path: path.clone(), headers: headers.clone(), body });
+                            let play = if path == STREAM_PATH { pl.lock().unwrap().clone() } else { None };
+                            match play {
+                                Some(Play::Refuse(status)) => {
+                                    let _ = write!(stream, "HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+                                    return;
+                                }
+                                Some(play) => {
+                                    let leftover = reader.buffer().to_vec();
+                                    return serve_stream(stream, leftover, headers, play, &st);
+                                }
+                                None => {}
+                            }
                             let answer = {
                                 let mut routes = r.lock().unwrap();
                                 routes.iter_mut().find(|(p, _)| *p == path).map(|(_, q)| {
@@ -633,7 +699,34 @@ pub(crate) mod testing {
                     });
                 }
             });
-            StandIn { url, seen, routes, accepted }
+            StandIn { url, seen, routes, accepted, play, streams }
+        }
+
+        /// Serve the stream route this way from now on.
+        pub fn stream_route(&self, play: Play) {
+            *self.play.lock().unwrap() = Some(play);
+        }
+
+        /// Every stream so far, in the order they opened.
+        pub fn streams(&self) -> Vec<Streamed> {
+            self.streams.lock().unwrap().clone()
+        }
+
+        /// Wait up to three seconds for `done` to hold for the streams.
+        pub fn wait_for_streams(&self, done: impl Fn(&[Streamed]) -> bool) -> Vec<Streamed> {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let streams = self.streams();
+                if done(&streams) || Instant::now() > deadline {
+                    return streams;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// [`pass_body`](Self::pass_body) for a host that takes streams.
+        pub fn streaming_pass_body(&self, pass: &str) -> String {
+            self.pass_body(pass).replacen('{', r#"{"stream":true,"#, 1)
         }
 
         /// TCP connections accepted so far.
@@ -659,6 +752,74 @@ pub(crate) mod testing {
 
         pub fn requests(&self, path: &str) -> Vec<Seen> {
             self.seen.lock().unwrap().iter().filter(|s| s.path == path).cloned().collect()
+        }
+    }
+
+    /// The host's side of one stream, after the upgrade request was read.
+    fn serve_stream(mut stream: TcpStream, leftover: Vec<u8>, headers: String, play: Play, streams: &Streams) {
+        let key = headers
+            .lines()
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-key")).map(|(_, v)| v.trim()))
+            .unwrap_or("");
+        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let upgrade = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
+        );
+        if stream.write_all(upgrade.as_bytes()).is_err() {
+            return;
+        }
+        let mut ws = WebSocket::from_partially_read(stream, leftover, Role::Server, None);
+        let index = {
+            let mut streams = streams.lock().unwrap();
+            streams.push(Streamed { headers, ..Default::default() });
+            streams.len() - 1
+        };
+        let update = |f: &dyn Fn(&mut Streamed)| f(&mut streams.lock().unwrap()[index]);
+        // Reads until the client goes, so its close is answered.
+        let close = |ws: &mut WebSocket<TcpStream>| {
+            let _ = ws.close(None);
+            while ws.read().is_ok() {}
+        };
+        if let Play::Early(frame) = &play {
+            let _ = ws.send(Message::text(frame.clone()));
+            return close(&mut ws);
+        }
+        loop {
+            match ws.read() {
+                Ok(Message::Binary(pcm)) => {
+                    update(&|s| s.audio.extend_from_slice(&pcm));
+                    if let Play::DropAfter(bytes) = play {
+                        if streams.lock().unwrap()[index].audio.len() >= bytes {
+                            let _ = ws.get_ref().shutdown(Shutdown::Both);
+                            return;
+                        }
+                    }
+                }
+                Ok(Message::Text(text)) => {
+                    let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                    if frame["cancel"] == true {
+                        update(&|s| s.cancelled = true);
+                        return close(&mut ws);
+                    }
+                    if frame["end"] == true {
+                        update(&|s| s.end = Some(frame["context"].clone()));
+                        match &play {
+                            Play::Answer(frames) => {
+                                for f in frames {
+                                    let _ = ws.send(Message::text(f.clone()));
+                                }
+                                return close(&mut ws);
+                            }
+                            _ => {
+                                std::thread::sleep(Duration::from_secs(5));
+                                return;
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
         }
     }
 }

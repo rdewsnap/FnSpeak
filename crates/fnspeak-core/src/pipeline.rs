@@ -14,7 +14,7 @@ use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{filter, join_conjunction_sentences};
 use crate::history::History;
-use crate::hosted::{HostedRequest, HostedSpeech};
+use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{is_silent, sanitize, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
@@ -202,7 +202,7 @@ impl Pipeline {
     /// Run a recorded clip (16 kHz mono f32) through the whole pipeline.
     pub fn dictate(&mut self, audio: &[f32], ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
         if self.uses_host() {
-            return self.dictate_hosted(audio, ctx);
+            return self.dictate_hosted(audio, ctx, None);
         }
         let started = Instant::now();
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
@@ -225,20 +225,33 @@ impl Pipeline {
     /// A dictation through FnSpeak Cloud: the whole clip goes to the speech
     /// host, which transcribes and cleans it; its answer then gets the same
     /// rules, guardrail, snippets and cursor fitting as a local dictation.
+    /// With `stream`, the host has been sent the clip as it was recorded
+    /// and only the end is sent now; if that fails the clip is uploaded.
     /// If the host can't be reached or says no, the clip is transcribed
     /// here and gets the rule-based filter, so nothing is lost.
-    fn dictate_hosted(&mut self, audio: &[f32], ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
+    fn dictate_hosted(
+        &mut self,
+        audio: &[f32],
+        ctx: &DictationContext,
+        stream: Option<HostedStream>,
+    ) -> Result<DictationResult, PipelineError> {
         let started = Instant::now();
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let Some(host) = self.hosted.clone() else { return self.dictate(audio, ctx) };
         if is_silent(audio) {
             // The host invents words in near-silence; it never hears it.
+            // Dropping the stream cancels it.
+            drop(stream);
             let mut result = self.clean("", ctx)?;
             result.timings.total_ms = started.elapsed().as_millis() as u64;
             return Ok(result);
         }
         let hints = self.dictation_hints(ctx)?;
-        let answer = host.dictate(audio, &HostedRequest::new(ctx, &hints.vocabulary));
+        let request = HostedRequest::new(ctx, &hints.vocabulary);
+        let answer = match stream {
+            Some(stream) => host.dictate_streamed(stream, audio, &request),
+            None => host.dictate(audio, &request),
+        };
         let host_ms = started.elapsed().as_millis() as u64;
         let mut result = match answer {
             Ok(answer) => {
@@ -275,11 +288,14 @@ impl Pipeline {
     pub fn begin_dictation(&self, ctx: &DictationContext) -> Result<DictationSession, PipelineError> {
         let hints = self.dictation_hints(ctx)?;
         let hosted = self.uses_host();
+        let mut stream = None;
         if let Some(host) = self.hosted.as_ref().filter(|_| hosted) {
             host.wake();
+            stream = Some(host.stream());
         }
         Ok(DictationSession {
             hosted,
+            stream,
             ctx: ctx.clone(),
             hints,
             audio: Vec::new(),
@@ -568,9 +584,13 @@ impl Pipeline {
 /// so on release only the last stretch is left. Audio is only ever cut inside
 /// a pause, never mid-word.
 pub struct DictationSession {
-    /// Going to FnSpeak Cloud: the audio is only collected, and sent as one
-    /// clip when the dictation finishes.
+    /// Going to FnSpeak Cloud: the audio is only collected, and streamed
+    /// to the host as it comes if the host takes that; otherwise sent as
+    /// one clip when the dictation finishes.
     hosted: bool,
+    /// The stream to the host. Dropped unfinished, it cancels the
+    /// dictation there.
+    stream: Option<HostedStream>,
     ctx: DictationContext,
     hints: SttHints,
     audio: Vec<f32>,
@@ -606,6 +626,9 @@ impl DictationSession {
     pub fn push(&mut self, pipeline: &mut Pipeline, audio: &[f32]) -> Result<(), PipelineError> {
         self.audio.extend_from_slice(audio);
         if self.hosted {
+            if let Some(stream) = &self.stream {
+                stream.push(audio);
+            }
             return Ok(());
         }
         while self.scanned + FRAME_SAMPLES <= self.audio.len() {
@@ -651,7 +674,12 @@ impl DictationSession {
     pub fn finish(mut self, pipeline: &mut Pipeline) -> Result<DictationResult, PipelineError> {
         if self.hosted {
             // Nothing was transcribed along the way. Goes through the host
-            // if the pipeline still uses one, otherwise here.
+            // if the pipeline still uses one, otherwise here (and the
+            // stream is cancelled).
+            if pipeline.uses_host() {
+                return pipeline.dictate_hosted(&self.audio, &self.ctx, self.stream.take());
+            }
+            self.stream = None;
             return pipeline.dictate(&self.audio, &self.ctx);
         }
         let started = Instant::now();
@@ -1353,7 +1381,7 @@ mod tests {
 
     // FnSpeak Cloud, against a stand-in for the server and the speech host.
 
-    use crate::hosted::testing::StandIn;
+    use crate::hosted::testing::{Play, StandIn};
     use crate::hosted::{HostedConfig, HostedSpeech};
 
     /// Speech-to-text that counts its calls: the cloud route must not use it.
@@ -1524,6 +1552,60 @@ mod tests {
         assert_eq!(r.insert, "hello from this mac");
         assert_eq!(r.cloud_fallback.as_deref(), Some("no_host"));
         assert_eq!(calls(&local), 1);
+    }
+
+    fn host_streaming(answer: &str) -> StandIn {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.streaming_pass_body("p"))]);
+        host.route("/wake", &[(200, r#"{"ok":true}"#)]);
+        host.route("/v1/dictate", &[(200, r#"{"text":"From the upload.","raw":"from the upload","cleaned":true}"#)]);
+        host.stream_route(Play::Answer(vec![answer.into()]));
+        host
+    }
+
+    #[test]
+    fn cloud_session_streams_while_recording() {
+        let host = host_streaming(
+            r#"{"text":"Thanks so much, see you then. Send it.","raw":"Thanks so much, uh, see you then. Send it.","cleaned":true}"#,
+        );
+        let (mut p, local) = cloud("local", &host);
+        p.send_command = true;
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        let audio = tone(3.0);
+        feed(&mut p, &mut s, &audio);
+        let streams = host.wait_for_streams(|st| st.first().is_some_and(|st| st.audio.len() == audio.len() * 2));
+        assert_eq!(streams[0].audio, crate::hosted::pcm16(&audio), "sent while recording, before release");
+        let r = s.finish(&mut p).unwrap();
+        // The host's answer gets the same finishing as an upload's.
+        assert_eq!(r.insert, "Thanks so much, see you then.");
+        assert!(r.press_enter);
+        assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"));
+        assert_eq!(r.cloud_fallback, None);
+        assert_eq!(host.hits("/v1/dictate"), 0);
+        assert_eq!(calls(&local), 0);
+    }
+
+    #[test]
+    fn cloud_session_dropped_unfinished_cancels_the_stream() {
+        let host = host_streaming(r#"{"text":"Never.","raw":"never","cleaned":true}"#);
+        let (mut p, _) = cloud("local", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(1.0));
+        host.wait_for_streams(|st| st.first().is_some_and(|st| !st.audio.is_empty()));
+        drop(s);
+        assert!(host.wait_for_streams(|st| st[0].cancelled)[0].cancelled);
+        assert_eq!(host.hits("/v1/dictate"), 0);
+    }
+
+    #[test]
+    fn cloud_session_of_silence_cancels_the_stream() {
+        let host = host_streaming(r#"{"text":"Thank you.","raw":"thank you","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &quiet(1.0));
+        host.wait_for_streams(|st| st.first().is_some_and(|st| !st.audio.is_empty()));
+        assert_eq!(s.finish(&mut p).unwrap().insert, "");
+        assert!(host.wait_for_streams(|st| st[0].cancelled)[0].cancelled, "the host never transcribes near-silence");
     }
 
     #[test]
