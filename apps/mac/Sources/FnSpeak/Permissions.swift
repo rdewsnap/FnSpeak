@@ -30,6 +30,9 @@ enum Permission: String, CaseIterable, Identifiable {
     var why: String {
         switch self {
         case .microphone:
+            if Preferences.shared.usesCloud {
+                return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text. Our providers don't store it or train on it, unless you opt in to help improve FnSpeak, and then it's shared only with us."
+            }
             return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac and never saved or sent anywhere."
         case .accessibility:
             return "So FnSpeak can notice the hotkey in any app, type the text where your cursor is, and see which field you're in to match its tone. It never reads password fields."
@@ -109,6 +112,8 @@ enum Permission: String, CaseIterable, Identifiable {
 /// A permission with its reason, its state, and the button that fixes it.
 /// Keeps itself up to date, since the answer changes in System Settings.
 struct PermissionRow: View {
+    // The microphone line depends on where FnSpeak runs.
+    @ObservedObject private var prefs = Preferences.shared
     let permission: Permission
     @State private var state: Permission.State
     private let poll = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
