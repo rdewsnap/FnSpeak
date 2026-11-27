@@ -238,6 +238,9 @@ pub struct HostedSpeech {
     inner: Arc<Inner>,
 }
 
+/// The language every hosted dictation says it's in.
+const DICTATION_LANGUAGE: &str = "en";
+
 /// What goes with the audio: enough context for the host's cleanup.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostedRequest {
@@ -259,8 +262,16 @@ impl HostedRequest {
         }
     }
 
+    /// The context as the host takes it, in the upload's `context` part and
+    /// the stream's context frames. `language` is always English: cleanup
+    /// has only been tested on English.
     fn json(&self) -> String {
-        let mut ctx = json!({ "text_before": self.text_before, "app_name": self.app_name, "style": self.style });
+        let mut ctx = json!({
+            "text_before": self.text_before,
+            "app_name": self.app_name,
+            "style": self.style,
+            "language": DICTATION_LANGUAGE,
+        });
         if !self.vocabulary.is_empty() {
             ctx["vocabulary"] = json!(self.vocabulary);
         }
@@ -886,6 +897,7 @@ mod tests {
         assert_eq!(ctx["text_before"], "Dear Sam,");
         assert_eq!(ctx["style"], "prose");
         assert_eq!(ctx["vocabulary"], json!(["Corvane"]));
+        assert_eq!(ctx["language"], "en", "cleanup is only tested on English");
     }
 
     #[test]
@@ -1073,6 +1085,8 @@ mod tests {
         assert_eq!(r.vocabulary.len(), VOCABULARY_TERMS);
         assert_eq!(r.style, ctx.style().instructions());
         assert!(!HostedRequest::default().json().contains("vocabulary"));
+        let bare: Value = serde_json::from_str(&HostedRequest::default().json()).unwrap();
+        assert_eq!(bare["language"], "en", "even with nothing else to say");
     }
 
     #[test]
