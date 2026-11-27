@@ -11,14 +11,21 @@
 //! through speech-to-text and the rule-based filter (never the cleanup
 //! model) and lands in the notes store as a segment.
 //!
+//! When the meeting ends, the far-side voices are put to names where the
+//! transcript makes clear who's who (see [`crate::speaker_names`]), and a
+//! name the user gave a voice while recording sticks to it. Voice
+//! fingerprints stay in memory and go with the session; only names are
+//! stored.
+//!
 //! Audio callbacks only copy samples into a channel. Cutting and
 //! transcription happen on the session's own worker thread.
 
 use crate::notes::{NotesStore, Segment, SPEAKER_ME, SPEAKER_OTHERS};
 use crate::pipeline::Pipeline;
+use crate::speaker_names::{self, Line};
 use crate::speakers::{speaker_label, split_words, Relabelling, SpeakerLabeller, Voice};
 use crate::stt::{TimedWord, SAMPLE_RATE};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -313,6 +320,9 @@ pub struct SessionReport {
     pub relabelled: usize,
     /// Segments divided between speakers at that point.
     pub divided: usize,
+    /// Voices given a participant's name from the transcript when the
+    /// meeting ended, not counting names the user chose.
+    pub named: usize,
 }
 
 /// One meeting being recorded. Feed it audio from any thread; call
@@ -339,8 +349,17 @@ impl MeetingSession {
         let worker = thread::Builder::new()
             .name(format!("meeting-{meeting_id}"))
             .spawn(move || {
-                Worker { meeting_id, store, transcriber, labeller, listener, labelled: Vec::new(), report: SessionReport::default() }
-                    .run(rx, config)
+                Worker {
+                    meeting_id,
+                    store,
+                    transcriber,
+                    labeller,
+                    listener,
+                    labelled: Vec::new(),
+                    live_labels: HashMap::new(),
+                    report: SessionReport::default(),
+                }
+                .run(rx, config)
             })
             .expect("spawn meeting worker");
         MeetingSession { meeting_id, tx, worker: Some(worker) }
@@ -380,8 +399,12 @@ struct Worker {
     labeller: Option<Box<dyn SpeakerLabeller>>,
     listener: Option<Arc<dyn SegmentListener>>,
     /// One entry per utterance the labeller was asked about, in that order:
-    /// the segment it became (unless storing failed) and its word times.
-    labelled: Vec<(Option<Segment>, Vec<TimedWord>)>,
+    /// the segment it became (unless storing failed), its word times, and
+    /// the label the labeller gave it (the segment holds a name instead if
+    /// the user named that voice).
+    labelled: Vec<(Option<Segment>, Vec<TimedWord>, String)>,
+    /// Each labelled segment's label as it was first given, by segment id.
+    live_labels: HashMap<i64, String>,
     report: SessionReport,
 }
 
@@ -408,10 +431,12 @@ impl Worker {
             let relabelling = labeller.second_pass();
             labeller.finish();
             self.report.voices = labeller.voices();
+            self.restore_live_labels();
             if let Some(relabelling) = relabelling {
                 self.relabel(relabelling);
             }
         }
+        self.name_speakers();
         self.report
     }
 
@@ -430,13 +455,22 @@ impl Worker {
             (AudioSource::System, Some(labeller)) => labeller.label(&utterance.audio, utterance.started_ms()),
             _ => None,
         };
-        let speaker = voice.as_deref().unwrap_or(source.speaker());
+        let label = voice.as_deref().unwrap_or(source.speaker());
         let stored = {
             let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            // A voice the user has named in this meeting keeps that name.
+            let named = match source {
+                AudioSource::System => store.speaker_names(self.meeting_id).ok().and_then(|mut names| names.remove(label)),
+                AudioSource::Mic => None,
+            };
+            let speaker = named.as_deref().unwrap_or(label);
             store.append_segment(self.meeting_id, utterance.started_ms(), utterance.ended_ms(), speaker, &raw, &text)
         };
         if labelled {
-            self.labelled.push((stored.as_ref().ok().cloned(), words));
+            if let Ok(segment) = &stored {
+                self.live_labels.insert(segment.id, label.to_string());
+            }
+            self.labelled.push((stored.as_ref().ok().cloned(), words, label.to_string()));
         }
         match stored {
             Ok(segment) => {
@@ -456,7 +490,7 @@ impl Worker {
     fn relabel(&mut self, relabelling: Relabelling) {
         self.report.voices = relabelling.voices;
         let labelled = std::mem::take(&mut self.labelled);
-        for ((segment, words), spans) in labelled.into_iter().zip(relabelling.spans) {
+        for ((segment, words, _), spans) in labelled.into_iter().zip(relabelling.spans) {
             let Some(segment) = segment else { continue };
             let mut parts: Vec<(i64, i64, String, String, String)> = Vec::new();
             for piece in split_words(&words, &spans) {
@@ -513,10 +547,95 @@ impl Worker {
         );
     }
 
+    /// Put the labeller's own labels back on segments the user renamed
+    /// during the meeting, so the second pass works on voices, not names.
+    /// The names come back in [`name_speakers`](Self::name_speakers).
+    fn restore_live_labels(&mut self) {
+        let mut errors = Vec::new();
+        {
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            for (segment, _, label) in self.labelled.iter_mut() {
+                let Some(segment) = segment.as_mut().filter(|s| s.speaker != *label) else { continue };
+                match store.set_segment_speaker(segment.id, label) {
+                    Ok(()) => segment.speaker = label.clone(),
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+        }
+        for e in errors {
+            self.fail(e);
+        }
+    }
+
+    /// Put names to voices now the whole meeting is in. A name the user gave
+    /// a voice goes to whichever voice most of its speech ended up with;
+    /// the rest are named from the transcript where it's clear.
+    fn name_speakers(&mut self) {
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        let result = (|| {
+            let manual = store.speaker_names(self.meeting_id)?;
+            let Some((meeting, segments)) = store.meeting(self.meeting_id)? else { return Ok((0, Vec::new())) };
+            let fixed = carry_names(&segments, &self.live_labels, &manual);
+            let lines: Vec<Line> = segments
+                .iter()
+                .map(|s| Line { speaker: &s.speaker, text: &s.text, started_ms: s.started_ms, ended_ms: s.ended_ms })
+                .collect();
+            let found = speaker_names::name_speakers(&lines, &meeting.participants, &fixed);
+            let mut errors = Vec::new();
+            for (label, name) in fixed.iter().chain(found.iter()) {
+                if let Err(e) = store.rename_speaker(self.meeting_id, label, name) {
+                    errors.push(e.to_string());
+                }
+            }
+            Ok::<_, crate::notes::Error>((found.len(), errors))
+        })();
+        drop(store);
+        match result {
+            Ok((named, errors)) => {
+                self.report.named = named;
+                for e in errors {
+                    self.fail(e);
+                }
+                if named > 0 {
+                    log::info!("meeting {}: {named} voices named from the transcript", self.meeting_id);
+                }
+            }
+            Err(e) => self.fail(e.to_string()),
+        }
+    }
+
     fn fail(&mut self, error: String) {
         self.report.failures += 1;
         self.report.last_error = Some(error);
     }
+}
+
+/// The names the user gave, keyed by the labels the segments carry now.
+/// Without a second pass that's the same labels. With one, a name follows
+/// the voice that most of the named voice's segments went to; segments
+/// that never had a voice of their own ("others") keep theirs as they are.
+fn carry_names(segments: &[Segment], live: &HashMap<i64, String>, manual: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut fixed = BTreeMap::new();
+    // final label -> live label -> segments
+    let mut origins: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for s in segments {
+        match live.get(&s.id) {
+            Some(was) => *origins.entry(&s.speaker).or_default().entry(was).or_default() += 1,
+            None => {
+                if let Some(name) = manual.get(&s.speaker) {
+                    fixed.insert(s.speaker.clone(), name.clone());
+                }
+            }
+        }
+    }
+    for (now, from) in origins {
+        let total: usize = from.values().sum();
+        let Some((was, n)) = from.iter().max_by_key(|(l, n)| (**n, std::cmp::Reverse(**l))) else { continue };
+        if let Some(name) = manual.get(*was).filter(|_| n * 2 > total) {
+            fixed.insert(now.to_string(), name.clone());
+        }
+    }
+    fixed
 }
 
 #[cfg(test)]
@@ -814,5 +933,101 @@ mod tests {
         let session = MeetingSession::start(meeting.id, store, Box::new(Nothing), Some(Box::new(Panics)), None, VadConfig::default());
         session.feed(AudioSource::System, concat(&[tone(1000), silence(1000)]));
         assert_eq!(session.finish(), SessionReport::default());
+    }
+
+    /// Says each utterance's line from a script, in order.
+    struct Says(Vec<&'static str>, usize);
+    impl Transcriber for Says {
+        fn transcribe(&mut self, _audio: &[f32]) -> Result<(String, String), String> {
+            let line = self.0.get(self.1).copied().unwrap_or("Okay.");
+            self.1 += 1;
+            Ok((line.into(), line.into()))
+        }
+    }
+    struct OneVoice;
+    impl SpeakerLabeller for OneVoice {
+        fn label(&mut self, _audio: &[f32], _started_ms: i64) -> Option<String> {
+            Some("Speaker 1".into())
+        }
+    }
+    /// Lets a test wait until a segment has been stored.
+    struct Landed(Mutex<mpsc::Sender<Segment>>);
+    impl SegmentListener for Landed {
+        fn segment(&self, segment: &Segment) {
+            let _ = self.0.lock().unwrap().send(segment.clone());
+        }
+    }
+
+    #[test]
+    fn the_only_other_person_is_named_when_the_meeting_ends() {
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("1:1", None, &["Ana Lopez".into()]).unwrap();
+        let script = Says(vec!["Hello.", "Hi there."], 0);
+        let session =
+            MeetingSession::start(meeting.id, store.clone(), Box::new(script), Some(Box::new(OneVoice)), None, VadConfig::default());
+        let turn = concat(&[tone(1000), silence(1000)]);
+        session.feed(AudioSource::Mic, turn.clone());
+        session.feed(AudioSource::System, concat(&[silence(2000), turn]));
+        let report = session.finish();
+        assert_eq!((report.named, report.failures), (1, 0));
+        let store = store.lock().unwrap();
+        let transcript = store.finish_meeting(meeting.id).unwrap().raw_transcript_md.unwrap();
+        assert!(transcript.contains("Ana: Hi there."), "{transcript}");
+        assert!(store.export_meeting_markdown(meeting.id).unwrap().contains("Ana: Hi there."));
+    }
+
+    #[test]
+    fn a_name_the_user_gives_while_recording_sticks_and_wins() {
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Sync", None, &["Ana".into(), "Sam".into()]).unwrap();
+        // The voice introduces itself as Sam, but the user says it's Ana.
+        let script = Says(vec!["Hi, it's Sam.", "Shall we start?"], 0);
+        let (tx, rx) = mpsc::channel();
+        let listener = Arc::new(Landed(Mutex::new(tx)));
+        let session = MeetingSession::start(
+            meeting.id,
+            store.clone(),
+            Box::new(script),
+            Some(Box::new(OneVoice)),
+            Some(listener),
+            VadConfig::default(),
+        );
+        let turn = concat(&[tone(1000), silence(1000)]);
+        session.feed(AudioSource::System, turn.clone());
+        assert_eq!(rx.recv().unwrap().speaker, "Speaker 1");
+        assert_eq!(store.lock().unwrap().rename_speaker(meeting.id, "Speaker 1", "Ana").unwrap(), 1);
+        session.feed(AudioSource::System, turn);
+        // What the voice says after being named arrives with the name.
+        assert_eq!(rx.recv().unwrap().speaker, "Ana");
+        let report = session.finish();
+        assert_eq!((report.named, report.failures), (0, 0));
+        let store = store.lock().unwrap();
+        let speakers: Vec<String> = store.segments(meeting.id).unwrap().into_iter().map(|s| s.speaker).collect();
+        assert_eq!(speakers, ["Ana", "Ana"]);
+        store.finish_meeting(meeting.id).unwrap();
+        assert!(store.speaker_names(meeting.id).unwrap().is_empty(), "names for the live meeting are let go");
+    }
+
+    #[test]
+    fn user_names_follow_the_voice_through_the_second_pass() {
+        let seg = |id: i64, speaker: &str| Segment {
+            id,
+            meeting_id: 1,
+            started_ms: id * 1000,
+            ended_ms: id * 1000 + 500,
+            speaker: speaker.into(),
+            raw: String::new(),
+            text: "x".into(),
+        };
+        // Live, the user called Speaker 2 "Ana". Afterwards most of that
+        // voice is Speaker 1, and a stray piece of it went to Speaker 3.
+        let segments =
+            [seg(1, "Speaker 1"), seg(2, "Speaker 1"), seg(3, "Speaker 3"), seg(4, "Speaker 3"), seg(5, "Speaker 3"), seg(6, "others")];
+        let live: HashMap<i64, String> = [(1, "Speaker 2"), (2, "Speaker 2"), (3, "Speaker 2"), (4, "Speaker 1"), (5, "Speaker 1")]
+            .map(|(i, l)| (i, l.to_string()))
+            .into();
+        let manual: BTreeMap<String, String> = [("Speaker 2", "Ana"), ("others", "Guests")].map(|(l, n)| (l.into(), n.into())).into();
+        let fixed: Vec<(String, String)> = carry_names(&segments, &live, &manual).into_iter().collect();
+        assert_eq!(fixed, [("Speaker 1".to_string(), "Ana".to_string()), ("others".into(), "Guests".into())]);
     }
 }

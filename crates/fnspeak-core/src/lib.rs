@@ -14,6 +14,7 @@ pub mod meeting;
 pub mod notes;
 pub mod pipeline;
 pub mod snippets;
+pub mod speaker_names;
 pub mod speakers;
 pub mod stt;
 pub mod summary;

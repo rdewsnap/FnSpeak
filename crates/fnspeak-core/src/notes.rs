@@ -7,6 +7,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -227,6 +228,17 @@ impl NotesStore {
              );
              CREATE INDEX IF NOT EXISTS segments_meeting ON segments (meeting_id, started_ms);
 
+             -- Names the user gave far-side voices while a meeting is being
+             -- recorded, so what's still to come gets them too. Names only:
+             -- nothing about how anyone sounds is ever stored. Emptied when
+             -- the meeting finishes, by which time the names are in segments.
+             CREATE TABLE IF NOT EXISTS speaker_names (
+                 meeting_id INTEGER NOT NULL REFERENCES meetings (id) ON DELETE CASCADE,
+                 label      TEXT NOT NULL,
+                 name       TEXT NOT NULL,
+                 PRIMARY KEY (meeting_id, label)
+             );
+
              CREATE TABLE IF NOT EXISTS notes (
                  id         INTEGER PRIMARY KEY,
                  created_at INTEGER NOT NULL,
@@ -408,6 +420,7 @@ impl NotesStore {
     /// Stop recording: set the end time, freeze the transcript, and mark the
     /// meeting as waiting for its summary.
     pub fn finish_meeting(&self, id: i64) -> Result<Meeting> {
+        self.conn.execute("DELETE FROM speaker_names WHERE meeting_id = ?1", [id])?;
         let transcript = transcript_markdown(&self.segments(id)?);
         let changed = self.conn.execute(
             "UPDATE meetings SET ended_at = COALESCE(ended_at, ?2), status = 'processing', raw_transcript_md = ?3 WHERE id = ?1",
@@ -454,6 +467,61 @@ impl NotesStore {
             return Err(rusqlite::Error::QueryReturnedNoRows);
         }
         self.meeting_row(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
+    /// Names the user gave voices in a meeting still being recorded, as
+    /// label ("Speaker 2") → name.
+    pub fn speaker_names(&self, meeting_id: i64) -> Result<BTreeMap<String, String>> {
+        let mut stmt = self.conn.prepare("SELECT label, name FROM speaker_names WHERE meeting_id = ?1")?;
+        let rows = stmt.query_map([meeting_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Call everything `from` said in a meeting `to` instead: every segment,
+    /// and while it's being recorded, everything that voice says from now
+    /// on. In a finished meeting the saved transcript, the summary and
+    /// action-item owners follow. Returns how many segments changed. Fails
+    /// with `QueryReturnedNoRows` if there's no such meeting.
+    pub fn rename_speaker(&self, meeting_id: i64, from: &str, to: &str) -> Result<usize> {
+        let meeting = self.meeting_row(meeting_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        if from == to {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let changed =
+            tx.execute("UPDATE segments SET speaker = ?3 WHERE meeting_id = ?1 AND speaker = ?2", params![meeting_id, from, to])?;
+        if meeting.status == MeetingStatus::Recording {
+            // `from` is a voice's own label, or a name it was given earlier.
+            tx.execute("UPDATE speaker_names SET name = ?3 WHERE meeting_id = ?1 AND name = ?2", params![meeting_id, from, to])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO speaker_names (meeting_id, label, name) VALUES (?1, ?2, ?3)",
+                params![meeting_id, from, to],
+            )?;
+        } else {
+            let (old, new) = (speaker_label(from), speaker_label(to));
+            let summary = meeting.summary_md.as_deref().map(|s| replace_word(s, old, new));
+            let mut items = meeting.action_items.clone();
+            for item in items.iter_mut() {
+                if item.owner.as_deref() == Some(old) {
+                    item.owner = Some(new.to_string());
+                }
+            }
+            let transcript = match meeting.raw_transcript_md {
+                Some(_) => {
+                    let mut stmt =
+                        tx.prepare(&format!("SELECT {SEGMENT_COLUMNS} FROM segments WHERE meeting_id = ?1 ORDER BY started_ms, id"))?;
+                    let segments = stmt.query_map([meeting_id], row_to_segment)?.collect::<Result<Vec<_>>>()?;
+                    Some(transcript_markdown(&segments))
+                }
+                None => None,
+            };
+            tx.execute(
+                "UPDATE meetings SET summary_md = ?2, action_items_json = ?3, raw_transcript_md = ?4 WHERE id = ?1",
+                params![meeting_id, summary, to_json(&items), transcript],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Tick an action item off, or back on. `index` is its position in
@@ -693,6 +761,25 @@ pub fn speaker_label(speaker: &str) -> &str {
         SPEAKER_OTHERS => "Others",
         other => other,
     }
+}
+
+/// `text` with each whole-word `from` swapped for `to`: "Speaker 1" but
+/// not "Speaker 12".
+fn replace_word(text: &str, from: &str, to: &str) -> String {
+    if from.is_empty() {
+        return text.to_string();
+    }
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        out.push_str(&rest[..at]);
+        let after = rest[at + from.len()..].chars().next();
+        out.push_str(if word(out.chars().last()) || word(after) { from } else { to });
+        rest = &rest[at + from.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Offset into a meeting as `HH:MM:SS`.
@@ -982,5 +1069,46 @@ mod tests {
         let store = NotesStore::open(&path).unwrap();
         assert_eq!(store.note(id).unwrap().unwrap().title, "Keep");
         assert_eq!(store.search("keep", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn renaming_a_speaker_in_a_finished_meeting() {
+        let store = NotesStore::in_memory().unwrap();
+        let m = store.start_meeting("Review", None, &[]).unwrap();
+        store.append_segment(m.id, 0, 1000, "Speaker 1", "hi", "Hi.").unwrap();
+        store.append_segment(m.id, 1000, 2000, "Speaker 12", "yo", "Yo.").unwrap();
+        store.append_segment(m.id, 2000, 3000, "Speaker 1", "bye", "Bye.").unwrap();
+        store.finish_meeting(m.id).unwrap();
+        let items = [ActionItem { task: "Ship it".into(), owner: Some("Speaker 1".into()), due: None, done: false }];
+        store.set_summary(m.id, "Speaker 1 and Speaker 12 agreed.", &items).unwrap();
+
+        assert_eq!(store.rename_speaker(m.id, "Speaker 1", "Ana").unwrap(), 2);
+        let (m, segments) = store.meeting(m.id).unwrap().unwrap();
+        let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
+        assert_eq!(speakers, ["Ana", "Speaker 12", "Ana"]);
+        assert_eq!(m.summary_md.as_deref(), Some("Ana and Speaker 12 agreed."));
+        assert_eq!(m.action_items[0].owner.as_deref(), Some("Ana"));
+        assert!(m.raw_transcript_md.unwrap().contains("Ana: Bye."));
+        // Nothing is remembered for a meeting that's over.
+        assert!(store.speaker_names(m.id).unwrap().is_empty());
+        assert!(store.rename_speaker(m.id + 1, "Ana", "Sam").is_err());
+    }
+
+    #[test]
+    fn renaming_a_speaker_while_recording_is_remembered() {
+        let store = NotesStore::in_memory().unwrap();
+        let m = store.start_meeting("Live", None, &[]).unwrap();
+        store.append_segment(m.id, 0, 1000, "Speaker 2", "hi", "Hi.").unwrap();
+        store.rename_speaker(m.id, "Speaker 2", "Ana").unwrap();
+        // Changing their mind: the voice's label now leads to the new name.
+        store.rename_speaker(m.id, "Ana", "Ana Lopez").unwrap();
+        assert_eq!(store.speaker_names(m.id).unwrap().get("Speaker 2").map(String::as_str), Some("Ana Lopez"));
+        assert_eq!(store.segments(m.id).unwrap()[0].speaker, "Ana Lopez");
+    }
+
+    #[test]
+    fn replace_word_keeps_longer_words() {
+        assert_eq!(replace_word("Speaker 1, Speaker 10 and Speaker 1.", "Speaker 1", "Ana"), "Ana, Speaker 10 and Ana.");
+        assert_eq!(replace_word("Anaconda Ana", "Ana", "Sam"), "Anaconda Sam");
     }
 }

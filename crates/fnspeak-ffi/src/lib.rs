@@ -597,6 +597,14 @@ pub struct SpokenSplit {
 
 /// Take "scratch that", "new line" and friends off the end of a transcript,
 /// the way a dictation does. `send` turns "send it" into a command too.
+/// The names a meeting's participants go by in its transcript, for a
+/// picker that names a speaker: first names, or full names where two
+/// people share one. The same names automatic naming uses.
+#[uniffi::export]
+pub fn speaker_name_choices(participants: Vec<String>) -> Vec<String> {
+    fnspeak_core::speaker_names::candidates(&participants).into_iter().map(|c| c.name).collect()
+}
+
 #[uniffi::export]
 pub fn split_spoken_commands(text: String, send: bool) -> SpokenSplit {
     let (text, trailing) = fnspeak_core::commands::split_trailing(&text, send);
@@ -1032,6 +1040,7 @@ impl FnSpeakEngine {
  *            summarize_meeting(id) to retry a summary,
  *            export_meeting_markdown(id). Afterwards: rename_meeting,
  *            update_meeting_participants, set_action_item_done.
+ *            rename_meeting_speaker works during and after a meeting.
  * Live view: set_meeting_listener; segment() is called on a background
  *            thread as each utterance is transcribed. Segments can arrive
  *            slightly out of order across the two sources; sort by
@@ -1039,7 +1048,12 @@ impl FnSpeakEngine {
  *
  * Speakers: the mic stream is "me". The system-audio stream is "others",
  * or "Speaker 1", "Speaker 2"… (numbered in the order they first speak)
- * when EngineConfig.speaker_model points at a model on disk.
+ * when EngineConfig.speaker_model points at a model on disk. When the
+ * meeting ends, voices are named after participants where the transcript
+ * makes it clear (someone answering to their name, introducing
+ * themselves, or the only other person on a 1:1), so speakers can also be
+ * plain names. rename_meeting_speaker lets the user fix one; their choice
+ * wins. Only names are stored, never anything about how someone sounds.
  * Feed both streams continuously from the start, silence included, at
  * 16 kHz mono f32: timestamps are counted in samples per stream.
  *
@@ -1579,6 +1593,23 @@ impl FnSpeakEngine {
     pub fn update_meeting_participants(&self, id: i64, participants: Vec<String>) -> Result<Meeting, FnSpeakError> {
         let participants: Vec<String> = participants.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
         self.store().set_participants(id, &participants).map_err(|e| missing_meeting(e, id))?;
+        self.full_meeting(id)
+    }
+
+    /// Give one speaker of a meeting a name: every segment `from` said is
+    /// `to`'s from now on, including what that voice says later if the
+    /// meeting is still being recorded. `from` is a segment's `speaker` as
+    /// stored; "me" can't be renamed, and `to` can't be "me" or "others".
+    pub fn rename_meeting_speaker(&self, id: i64, from: String, to: String) -> Result<Meeting, FnSpeakError> {
+        let to = to.trim();
+        let reserved = |s: &str| s.eq_ignore_ascii_case(notes::SPEAKER_ME) || s.eq_ignore_ascii_case(notes::SPEAKER_OTHERS);
+        if from == notes::SPEAKER_ME {
+            return Err(FnSpeakError::Meeting("your own lines are always \"Me\"".into()));
+        }
+        if to.is_empty() || reserved(to) {
+            return Err(FnSpeakError::Meeting("pick a name for this speaker".into()));
+        }
+        self.store().rename_speaker(id, &from, to).map_err(|e| missing_meeting(e, id))?;
         self.full_meeting(id)
     }
 

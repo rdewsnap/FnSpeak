@@ -113,8 +113,9 @@ pub trait VoiceEmbedder: Send {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     pub label: String,
-    /// Unit-length average of the voice's fingerprints. What a later step
-    /// would compare with remembered voices to put a name to the label.
+    /// Unit-length average of the voice's fingerprints. Memory only, for
+    /// this meeting: never written down, synced or compared across meetings.
+    /// Names come from what's said (see [`crate::speaker_names`]).
     pub embedding: Vec<f32>,
     /// How many utterances were fingerprinted into it.
     pub utterances: usize,
