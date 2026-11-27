@@ -285,10 +285,51 @@ final class AccountController: ObservableObject {
     func refresh() {
         guard isSignedIn, !Self.previewsPlan else { return }
         run(quiet: true) { client in
-            self.me = try await client.me()
+            var me = try await client.me()
+            // A change still being saved wins over what the server said before it.
+            if let saving = self.savingShareImprovement { me.shareImprovement = saving }
+            self.me = me
             self.plan = try? await client.plan()
             // Every member can see who is on a team and what it shares.
             for team in self.sharedTeams { try await self.loadTeam(team.id, client: client) }
+        }
+    }
+
+    // MARK: - Help improve FnSpeak
+
+    /// The "Help improve FnSpeak" switch is for FnSpeak Cloud accounts,
+    /// signed in, on a server that says where the setting stands. An older
+    /// server leaves the field out and the switch stays hidden.
+    nonisolated static func showsImprovementSwitch(signedIn: Bool, onFnSpeakCloud: Bool, me: ServerClient.Me?) -> Bool {
+        signedIn && onFnSpeakCloud && me?.shareImprovement != nil
+    }
+
+    var showsImprovementSwitch: Bool {
+        Self.showsImprovementSwitch(signedIn: isSignedIn, onFnSpeakCloud: usesCloud, me: me)
+    }
+
+    /// The "Help improve FnSpeak" value being saved, while it is.
+    @Published private(set) var savingShareImprovement: Bool?
+
+    /// Turn "Help improve FnSpeak" on or off. The switch moves at once and
+    /// then shows what the server has, read back from it if saving fails.
+    func setShareImprovement(_ on: Bool) {
+        guard showsImprovementSwitch, savingShareImprovement == nil, me?.shareImprovement != on else { return }
+        let before = me?.shareImprovement
+        savingShareImprovement = on
+        me?.shareImprovement = on
+        run { client in
+            do {
+                let now = try await client.setShareImprovement(on)
+                self.savingShareImprovement = nil
+                self.me?.shareImprovement = now
+                Log.info("Help improve FnSpeak is \(now == true ? "on" : "off")")
+            } catch {
+                let server = try? await client.me()
+                self.savingShareImprovement = nil
+                self.me?.shareImprovement = server?.shareImprovement ?? before
+                throw error
+            }
         }
     }
 

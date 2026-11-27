@@ -20,6 +20,7 @@ struct AccountTab: View {
             if account.isSignedIn {
                 signedInSection
                 planSection
+                improvementSection
                 SyncSettingsSection()
                 TeamsSection()
             } else {
@@ -177,6 +178,27 @@ struct AccountTab: View {
         }
     }
 
+    // MARK: - Help improve FnSpeak
+
+    /// Off unless the user turns it on. Only for FnSpeak Cloud accounts on
+    /// a server that offers it.
+    @ViewBuilder private var improvementSection: some View {
+        if account.showsImprovementSwitch {
+            KitSection {
+                Toggle("Help improve FnSpeak", isOn: Binding(
+                    get: { account.me?.shareImprovement ?? false },
+                    set: { account.setShareImprovement($0) }
+                ))
+                .disabled(account.savingShareImprovement != nil)
+                Text(Self.improvementExplanation)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    static let improvementExplanation = "When this is on, FnSpeak keeps the text of your Cloud dictations (what it heard, the final text, the style and the app's name) to improve FnSpeak, never the audio. Turning it off deletes what was kept, and so does deleting your account."
+
     // MARK: - Privacy
 
     private var privacySection: some View {
@@ -184,11 +206,15 @@ struct AccountTab: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Signed out, nothing is sent and FnSpeak works entirely on this Mac.")
                 Text("Signed in, the server gets your email address and, when you use them:")
-                Text("• **Audio, never.** Speech is always transcribed on this Mac.")
+                Text("• **Dictation audio** goes to FnSpeak Cloud's speech host only when FnSpeak runs on FnSpeak Cloud, and isn't kept. Otherwise speech is transcribed on this Mac.")
                 Text("• **Notes and meetings** (titles, text, summaries, action items and transcript text) only while **Sync** is on. They're private to you unless you share one with a team.")
                 Text("• **Shared items** are readable by every member of that team. Only you can change or delete them.")
                 Text("• **Your teams' glossaries** are downloaded into your vocabulary. Nothing from your own vocabulary is uploaded unless you add it to a team's glossary.")
-                Text("• **Dictation text** is sent for cleanup only when Cleanup uses \(Preferences.CloudProviderChoice.fnspeak.label), and **meeting transcripts** for summaries. The server stores token counts, not the text.")
+                if account.usesCloud {
+                    Text("• **Dictation text** when FnSpeak runs on FnSpeak Cloud, and **meeting transcripts** for summaries. The server stores token counts, not the text, unless you turn on **Help improve FnSpeak**, which keeps the text of your Cloud dictations.")
+                } else {
+                    Text("• **Dictation text** when Cleanup uses \(Preferences.CloudProviderChoice.fnspeak.label), and **meeting transcripts** for summaries. The server stores token counts, not the text.")
+                }
             }
             .font(.callout)
             .foregroundStyle(.secondary)

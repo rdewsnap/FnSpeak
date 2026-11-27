@@ -60,6 +60,26 @@ struct ServerClient {
         try await send("GET", "me")
     }
 
+    /// Turn "Help improve FnSpeak" on or off for this account. Returns the
+    /// setting as the server now has it, read back from `/v1/me` when the
+    /// answer doesn't say.
+    func setShareImprovement(_ on: Bool) async throws -> Bool? {
+        let data = try await execute(shareImprovementRequest(on))
+        if let now = Self.shareImprovement(in: data) { return now }
+        return try await me().shareImprovement
+    }
+
+    /// `PATCH /v1/me` with `{"share_improvement": on}`.
+    func shareImprovementRequest(_ on: Bool) throws -> URLRequest {
+        try prepared("PATCH", "me", query: [:], body: ["share_improvement": on], authorized: true)
+    }
+
+    /// The setting in an answer that has it, at the top level.
+    static func shareImprovement(in data: Data) -> Bool? {
+        struct Answer: Decodable { let shareImprovement: Bool? }
+        return (try? decoder.decode(Answer.self, from: data))?.shareImprovement
+    }
+
     /// The account's plan, as the server describes it. A server without
     /// plans has no such page, and the app shows nothing.
     func plan() async throws -> Plan {
@@ -258,6 +278,11 @@ struct ServerClient {
     /// `rawBody` is JSON that's already written, sent instead of `body`.
     private func perform(_ method: String, _ path: String, query: [String: String],
                          body: (any Encodable)?, rawBody: Data? = nil, authorized: Bool) async throws -> Data {
+        try await execute(prepared(method, path, query: query, body: body, rawBody: rawBody, authorized: authorized))
+    }
+
+    private func prepared(_ method: String, _ path: String, query: [String: String],
+                          body: (any Encodable)?, rawBody: Data? = nil, authorized: Bool) throws -> URLRequest {
         var request = try request(method, path, query: query, authorized: authorized)
         if let rawBody {
             request.httpBody = rawBody
@@ -266,6 +291,10 @@ struct ServerClient {
             request.httpBody = try Self.encoder.encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
+        return request
+    }
+
+    private func execute(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
@@ -433,6 +462,8 @@ extension ServerClient {
         }
         let user: Account
         let teams: [Team]
+        /// "Help improve FnSpeak". Nil from a server that doesn't offer it.
+        var shareImprovement: Bool? = nil
     }
 
     struct GlossaryTerm: Decodable, Identifiable, Equatable {

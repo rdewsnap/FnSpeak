@@ -31,7 +31,7 @@ enum Permission: String, CaseIterable, Identifiable {
         switch self {
         case .microphone:
             if Preferences.shared.usesCloud {
-                return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text. Our providers don't store it or train on it, unless you opt in to help improve FnSpeak, and then it's shared only with us."
+                return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text and is never kept. Our providers don't store it or train on it. Help improve FnSpeak, if you turn it on, keeps only the text."
             }
             return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac and never saved or sent anywhere."
         case .accessibility:

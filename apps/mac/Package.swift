@@ -26,6 +26,16 @@ let package = Package(
                 ]),
             ]
         ),
+        // Run with `swift test --package-path apps/mac` after scripts/build-mac.sh
+        // has put the Rust library in .rust-libs.
+        .testTarget(
+            name: "FnSpeakTests",
+            dependencies: ["FnSpeak"],
+            path: "Tests/FnSpeakTests",
+            linkerSettings: [
+                .unsafeFlags(["-L", rustLibDir, "-lfnspeak_ffi", "-Xlinker", "-rpath", "-Xlinker", rustLibDir]),
+            ]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )

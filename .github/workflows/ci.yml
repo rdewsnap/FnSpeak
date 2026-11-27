@@ -53,6 +53,8 @@ jobs:
       # `mac` feature (the generated UniFFI surface is identical).
       - name: Build Rust core, bindings and Swift app
         run: scripts/build-mac.sh --skip-bundle --features ""
+      - name: Swift tests
+        run: swift test --package-path apps/mac
 
   speech:
     name: Mac app (with speech engines)
