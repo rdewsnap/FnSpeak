@@ -16,12 +16,13 @@ const MIGRATIONS: &[&str] = &[
     // with databases that ran it; new migrations go after it.
     "",
     include_str!("../../migrations/sqlite/0006_team_snippets.sql"),
-    // Slots 7 and 8 are held for the hosted service, which has its own
+    // Slots 7, 8 and 9 are held for the hosted service, which has its own
     // migrations there. They stay as no-ops so `user_version` means the
     // same thing on every server; new migrations go after them.
     "",
     "",
-    include_str!("../../migrations/sqlite/0009_word_pack_choices.sql"),
+    "",
+    include_str!("../../migrations/sqlite/0010_word_pack_choices.sql"),
 ];
 
 /// One connection behind a mutex. SQLite serializes writers anyway, and a
@@ -112,7 +113,17 @@ fn bind(stmt: &mut rusqlite::CachedStatement<'_>, args: &[Value]) -> DbResult<()
 }
 
 fn migrate(conn: &mut Connection) -> DbResult<()> {
-    let current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let mut current: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    // Builds before the word pack migration moved to slot 10 ran it as slot 9.
+    // Count it as slot 10 so the table isn't created a second time.
+    if current == 9 {
+        let has_word_packs: i64 =
+            conn.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'word_pack_choices'", [], |r| r.get(0))?;
+        if has_word_packs > 0 {
+            conn.pragma_update(None, "user_version", 10)?;
+            current = 10;
+        }
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
         let tx = conn.transaction()?;
         tx.execute_batch(sql)?;
@@ -139,7 +150,33 @@ fn numbered_params(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::numbered_params;
+    use super::{migrate, numbered_params, MIGRATIONS};
+    use rusqlite::Connection;
+
+    #[test]
+    fn upgrades_a_database_that_ran_word_packs_at_slot_9() {
+        // Builds before the move ran the word pack migration as slot 9.
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(MIGRATIONS[9]).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
+
+        migrate(&mut conn).unwrap();
+
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn a_fresh_database_runs_every_slot() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        conn.execute_batch("SELECT user_id FROM word_pack_choices").unwrap();
+    }
 
     #[test]
     fn rewrites_placeholders() {

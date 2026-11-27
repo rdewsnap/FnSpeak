@@ -15,8 +15,8 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     (4, "glossary", include_str!("../../migrations/postgres/0004_glossary.sql")),
     // Version 5 is retired; number new migrations from 6.
     (6, "team_snippets", include_str!("../../migrations/postgres/0006_team_snippets.sql")),
-    // Versions 7 and 8 are held for the hosted service; number new migrations from 9.
-    (9, "word_pack_choices", include_str!("../../migrations/postgres/0009_word_pack_choices.sql")),
+    // Versions 7, 8 and 9 are held for the hosted service; number new migrations from 11.
+    (10, "word_pack_choices", include_str!("../../migrations/postgres/0010_word_pack_choices.sql")),
 ];
 
 pub struct Postgres {
@@ -32,6 +32,17 @@ impl Postgres {
                 Migration::new(*version, Cow::Borrowed(*name), MigrationType::Simple, AssertSqlSafe(*sql).into_sql_str(), false)
             })
             .collect();
+        // Builds before the word pack migration moved to version 10 recorded it
+        // as 9. The SQL is the same, so only the version number changes.
+        sqlx::query(
+            "DO $$ BEGIN
+                IF to_regclass('_sqlx_migrations') IS NOT NULL THEN
+                    UPDATE _sqlx_migrations SET version = 10 WHERE version = 9 AND description = 'word_pack_choices';
+                END IF;
+            END $$",
+        )
+        .execute(&pool)
+        .await?;
         // Older databases have the retired version 5 recorded as applied.
         let mut migrator = Migrator::with_migrations(migrations);
         migrator.set_ignore_missing(true);
