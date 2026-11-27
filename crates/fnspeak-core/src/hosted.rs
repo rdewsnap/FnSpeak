@@ -583,6 +583,10 @@ pub(crate) mod testing {
         /// The end frame's `context`.
         pub end: Option<Value>,
         pub cancelled: bool,
+        /// Every text frame from the client, in order.
+        pub texts: Vec<Value>,
+        /// How much audio had come when the early `{"context":…}` frame did.
+        pub audio_before_context: Option<usize>,
     }
 
     type Streams = Arc<Mutex<Vec<Streamed>>>;
@@ -797,6 +801,12 @@ pub(crate) mod testing {
                 }
                 Ok(Message::Text(text)) => {
                     let frame: Value = serde_json::from_str(&text).unwrap_or_default();
+                    update(&|s| s.texts.push(frame.clone()));
+                    if frame.get("context").is_some() && frame.get("end").is_none() {
+                        update(&|s| {
+                            s.audio_before_context.get_or_insert(s.audio.len());
+                        });
+                    }
                     if frame["cancel"] == true {
                         update(&|s| s.cancelled = true);
                         return close(&mut ws);

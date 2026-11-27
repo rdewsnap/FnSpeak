@@ -10,6 +10,11 @@
 //! and the host sends one answer frame back (the upload's answer, or its
 //! error) and closes. `{"cancel":true}` tells it the dictation was dropped.
 //!
+//! The first text frame, as soon as the socket is open, is
+//! `{"context":…}` (protocol v1.1): the same context as the end frame, so
+//! the host has the vocabulary and language for the stretches it
+//! transcribes before release. Hosts on v1 pass over it.
+//!
 //! A thread of its own does the network, so recording never waits on it.
 //! Any failure ends the stream, and the caller uploads the recording it
 //! kept instead.
@@ -118,9 +123,10 @@ impl Drop for HostedStream {
 
 impl HostedSpeech {
     /// Start streaming a dictation. Returns at once; a thread gets the
-    /// pass and, if the host takes streams, connects and sends the audio
-    /// as it is pushed.
-    pub fn stream(&self) -> HostedStream {
+    /// pass and, if the host takes streams, connects, sends `request` as
+    /// the early context and then the audio as it is pushed.
+    pub fn stream(&self, request: &HostedRequest) -> HostedStream {
+        let context = request.json();
         let (tx, rx) = mpsc::channel();
         let (answer_tx, answer) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -128,7 +134,7 @@ impl HostedSpeech {
         // If no thread can be started the answer channel closes, and the
         // dictation is uploaded.
         let _ = std::thread::Builder::new().name("fnspeak-cloud-stream".into()).spawn(move || {
-            let _ = answer_tx.send(me.run_stream(&rx, &flag));
+            let _ = answer_tx.send(me.run_stream(&context, &rx, &flag));
         });
         HostedStream { tx: Some(tx), answer, cancelled, base_timeout: self.inner.base_timeout }
     }
@@ -151,7 +157,7 @@ impl HostedSpeech {
     }
 
     /// The sender: everything on the network for one stream.
-    fn run_stream(&self, rx: &Receiver<Cmd>, cancelled: &AtomicBool) -> Result<HostedAnswer, StreamError> {
+    fn run_stream(&self, context: &str, rx: &Receiver<Cmd>, cancelled: &AtomicBool) -> Result<HostedAnswer, StreamError> {
         let pass = self.pass().map_err(StreamError::Hosted)?;
         if !pass.stream {
             return Err(StreamError::NotOffered);
@@ -161,6 +167,7 @@ impl HostedSpeech {
         }
         let mut ws = connect(&pass)?;
         self.saw_host();
+        send(&mut ws, Message::text(format!(r#"{{"context":{context}}}"#)))?;
         let mut peeked = Instant::now();
         let deadline = loop {
             match rx.recv_timeout(POLL) {
@@ -359,6 +366,7 @@ mod tests {
     use super::super::testing::{Play, StandIn, STREAM_PATH};
     use super::super::HostedConfig;
     use super::*;
+    use serde_json::json;
 
     const STREAMED: &str = r#"{"text":"From the stream.","raw":"from the stream","cleaned":true}"#;
     const UPLOADED: &str = r#"{"text":"From the upload.","raw":"from the upload","cleaned":true}"#;
@@ -392,7 +400,7 @@ mod tests {
     /// Record `audio` into a new stream as a microphone would, in 20 ms
     /// buffers.
     fn record(c: &HostedSpeech, audio: &[f32]) -> HostedStream {
-        let stream = c.stream();
+        let stream = c.stream(&request());
         for buffer in audio.chunks(320) {
             stream.push(buffer);
         }
@@ -417,6 +425,9 @@ mod tests {
         assert_eq!(streams[0].audio, pcm16(&audio), "every sample, in order, as PCM16");
         let sent: Value = serde_json::from_str(&request().json()).unwrap();
         assert_eq!(streams[0].end.as_ref(), Some(&sent), "the upload's context");
+        assert_eq!(streams[0].texts.first(), Some(&json!({ "context": sent })), "the context comes first");
+        assert_eq!(streams[0].audio_before_context, Some(0), "before any audio");
+        assert_eq!(streams[0].texts.len(), 2, "the early context and the end, nothing else");
         assert!(!streams[0].cancelled);
         assert!(streams[0].headers.to_ascii_lowercase().contains("authorization: bearer p1"));
         assert_eq!(host.hits("/v1/dictate/pass"), 1);

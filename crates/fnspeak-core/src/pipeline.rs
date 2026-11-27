@@ -291,7 +291,8 @@ impl Pipeline {
         let mut stream = None;
         if let Some(host) = self.hosted.as_ref().filter(|_| hosted) {
             host.wake();
-            stream = Some(host.stream());
+            // Known in full at key down: the end frame carries the same.
+            stream = Some(host.stream(&HostedRequest::new(ctx, &hints.vocabulary)));
         }
         Ok(DictationSession {
             hosted,
@@ -1582,6 +1583,9 @@ mod tests {
         assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"));
         assert_eq!(r.cloud_fallback, None);
         assert_eq!(host.hits("/v1/dictate"), 0);
+        let streamed = &host.streams()[0];
+        assert_eq!(streamed.audio_before_context, Some(0), "the hints go before the audio");
+        assert_eq!(Some(&streamed.texts[0]["context"]), streamed.end.as_ref(), "the same context as at release");
         assert_eq!(calls(&local), 0);
     }
 
