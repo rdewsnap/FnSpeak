@@ -62,6 +62,8 @@ final class MeetingAudio: NSObject, MicLender {
     /// Streams that have started; only these are topped up with silence.
     private var active: Set<AudioSource> = []
     private var lastLevel: [AudioSource: Date] = [:]
+    /// What each stream has delivered this meeting (not counting padding).
+    private var tallies: [AudioSource: LevelTally] = [:]
     private var padTimer: DispatchSourceTimer?
     /// Written on the main thread under `lock`, so system audio that finishes
     /// starting on another thread can tell whether its meeting is still on.
@@ -81,6 +83,7 @@ final class MeetingAudio: NSObject, MicLender {
             clocks = [.mic: StreamClock(start: start), .system: StreamClock(start: start)]
             active = [.mic]
             lastLevel = [:]
+            tallies = [:]
         }
 
         try startMicEngine()
@@ -366,6 +369,10 @@ final class MeetingAudio: NSObject, MicLender {
         }
         // Pad each stream up to now so trailing silence is accounted for.
         flushPadding(force: true)
+        if wasRunning {
+            let tallies = lock.withLock { self.tallies }
+            Log.info("Meeting audio: mic \(tallies[.mic, default: LevelTally()].summary); system \(tallies[.system, default: LevelTally()].summary)")
+        }
         lock.withLock {
             active = []
             capturesSystemAudio = false
@@ -467,6 +474,7 @@ final class MeetingAudio: NSObject, MicLender {
         }
         if gap > 0 { onSamples?(source, [Float](repeating: 0, count: gap)) }
         onSamples?(source, chunk)
+        lock.withLock { tallies[source, default: LevelTally()].add(chunk) }
         reportLevel(source, chunk)
     }
 
@@ -564,6 +572,30 @@ extension MeetingAudio: SCStreamOutput, SCStreamDelegate {
     static let systemAudioSilent = Notification.Name("MeetingAudioSystemAudioSilent")
     /// The tap heard sound after `systemAudioSilent` was posted.
     static let systemAudioHeard = Notification.Name("MeetingAudioSystemAudioHeard")
+}
+
+/// How much a stream delivered and how loud it was, at 16 kHz. Speech
+/// quieter than the core's speech floor (RMS 0.006) is never transcribed.
+struct LevelTally: Equatable {
+    static let speechFloor: Float = 0.006
+    private(set) var samples = 0
+    private(set) var loudSamples = 0
+    private(set) var loudest: Float = 0
+
+    mutating func add(_ chunk: [Float]) {
+        guard !chunk.isEmpty else { return }
+        let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(chunk.count))
+        samples += chunk.count
+        if rms > Self.speechFloor { loudSamples += chunk.count }
+        loudest = max(loudest, rms)
+    }
+
+    var summary: String {
+        guard samples > 0 else { return "nothing" }
+        let seconds = samples / Int(MeetingAudio.sampleRate)
+        let share = loudSamples * 100 / samples
+        return "\(seconds) s, loudest \(String(format: "%.3f", loudest)), \(share)% above the speech floor"
+    }
 }
 
 /// Samples fed so far against what the wall clock says should have been.
