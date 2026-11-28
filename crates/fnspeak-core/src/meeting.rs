@@ -17,9 +17,17 @@
 //! fingerprints stay in memory and go with the session; only names are
 //! stored.
 //!
+//! Mic speech that is really the far side played out loud and heard again
+//! is left out (see [`crate::echo`]): a mic utterance waits until the far
+//! side's audio for the same moment has arrived, is compared with it, and
+//! is dropped, or cut down to the user's own speech, when the far side
+//! explains it. When the meeting ends, mic lines whose words are mostly
+//! what the far side was saying at the time go too.
+//!
 //! Audio callbacks only copy samples into a channel. Cutting and
 //! transcription happen on the session's own worker thread.
 
+use crate::echo::{self, Decision, EchoCheck};
 use crate::notes::{NotesStore, Segment, SPEAKER_ME, SPEAKER_OTHERS};
 use crate::pipeline::Pipeline;
 use crate::speaker_names::{self, Line};
@@ -323,6 +331,18 @@ pub struct SessionReport {
     /// Voices given a participant's name from the transcript when the
     /// meeting ended, not counting names the user chose.
     pub named: usize,
+    /// Mic utterances not transcribed because they were the far side
+    /// played out loud and heard again, and how long they were.
+    pub echo_dropped: usize,
+    pub echo_dropped_ms: i64,
+    /// Mic utterances cut down to the user's own speech, with the far side
+    /// heard before or after it left out, and how much was cut.
+    pub echo_trimmed: usize,
+    pub echo_trimmed_ms: i64,
+    /// Mic segments dropped because their words were the far side's.
+    pub echo_text_dropped: usize,
+    /// How late the far side reached the mic, once clear echoes showed it.
+    pub echo_lag_ms: Option<i32>,
 }
 
 /// One meeting being recorded. Feed it audio from any thread; call
@@ -357,6 +377,11 @@ impl MeetingSession {
                     listener,
                     labelled: Vec::new(),
                     live_labels: HashMap::new(),
+                    echo: EchoCheck::new(),
+                    waiting_mic: VecDeque::new(),
+                    mic_heard: 0,
+                    far_lines: Vec::new(),
+                    mic_lines: Vec::new(),
                     report: SessionReport::default(),
                 }
                 .run(rx, config)
@@ -405,27 +430,49 @@ struct Worker {
     labelled: Vec<(Option<Segment>, Vec<TimedWord>, String)>,
     /// Each labelled segment's label as it was first given, by segment id.
     live_labels: HashMap<i64, String>,
+    /// Compares mic utterances with the far side's audio.
+    echo: EchoCheck,
+    /// Mic utterances waiting for the far side's audio to catch up.
+    waiting_mic: VecDeque<Utterance>,
+    /// Mic samples received so far.
+    mic_heard: u64,
+    /// What the far side said and when: (started_ms, ended_ms, text).
+    far_lines: Vec<(i64, i64, String)>,
+    /// Stored mic segments: (id, started_ms, ended_ms, text).
+    mic_lines: Vec<(i64, i64, i64, String)>,
     report: SessionReport,
 }
+
+/// A mic utterance waits at most this long (in mic samples past its end)
+/// for the far side's audio, so a missing far side doesn't hold it up.
+const MIC_WAIT_SAMPLES: u64 = SAMPLE_RATE as u64;
 
 impl Worker {
     fn run(mut self, rx: Receiver<Msg>, config: VadConfig) -> SessionReport {
         let mut mic = Segmenter::new(config);
         let mut system = Segmenter::new(if self.labeller.is_some() { config.far_side() } else { config });
         while let Ok(Msg::Audio(source, samples)) = rx.recv() {
-            let segmenter = match source {
-                AudioSource::Mic => &mut mic,
-                AudioSource::System => &mut system,
-            };
-            for utterance in segmenter.push(&samples) {
-                self.handle(source, utterance);
+            match source {
+                AudioSource::Mic => {
+                    self.echo.push_mic(&samples);
+                    self.mic_heard += samples.len() as u64;
+                    self.waiting_mic.extend(mic.push(&samples));
+                }
+                AudioSource::System => {
+                    self.echo.push_system(&samples);
+                    for utterance in system.push(&samples) {
+                        self.handle(AudioSource::System, utterance);
+                    }
+                }
             }
+            self.handle_waiting_mic(false);
         }
-        for (source, segmenter) in [(AudioSource::Mic, &mut mic), (AudioSource::System, &mut system)] {
-            if let Some(utterance) = segmenter.flush() {
-                self.handle(source, utterance);
-            }
+        self.waiting_mic.extend(mic.flush());
+        if let Some(utterance) = system.flush() {
+            self.handle(AudioSource::System, utterance);
         }
+        self.handle_waiting_mic(true);
+        self.drop_echoed_lines();
         if let Some(labeller) = self.labeller.as_mut() {
             // Everything has been heard now, so say again who said what.
             let relabelling = labeller.second_pass();
@@ -440,6 +487,87 @@ impl Worker {
         self.report
     }
 
+    /// Mic utterances whose moment the far side's audio has reached (or
+    /// all of them, at the end) are checked for echo and handled, in order.
+    fn handle_waiting_mic(&mut self, all: bool) {
+        while let Some(next) = self.waiting_mic.front() {
+            let end = next.start_sample + next.audio.len() as u64;
+            if !all && self.echo.system_heard() < end && self.mic_heard < end + MIC_WAIT_SAMPLES {
+                break;
+            }
+            let Some(utterance) = self.waiting_mic.pop_front() else { break };
+            if let Some(utterance) = self.without_echo(utterance) {
+                self.handle(AudioSource::Mic, utterance);
+            }
+        }
+    }
+
+    /// The mic utterance with the far side heard again left out: none of it
+    /// if that's all it was.
+    fn without_echo(&mut self, utterance: Utterance) -> Option<Utterance> {
+        let start = utterance.start_sample;
+        let verdict = self.echo.assess(start..start + utterance.audio.len() as u64);
+        let ms = |samples: usize| (samples as u64 * 1000 / SAMPLE_RATE as u64) as i64;
+        match verdict.decision {
+            Decision::Keep => Some(utterance),
+            Decision::Drop => {
+                self.report.echo_dropped += 1;
+                self.report.echo_dropped_ms += ms(utterance.audio.len());
+                None
+            }
+            Decision::Trim(from, to) => {
+                let (a, b) = ((from - start) as usize, (to - start) as usize);
+                self.report.echo_trimmed += 1;
+                self.report.echo_trimmed_ms += ms(utterance.audio.len() - (b - a));
+                Some(Utterance { start_sample: from, audio: utterance.audio[a..b].to_vec() })
+            }
+        }
+    }
+
+    fn far_lines(&self) -> Vec<(i64, i64, &str)> {
+        self.far_lines.iter().map(|(a, b, t)| (*a, *b, t.as_str())).collect()
+    }
+
+    /// Now the far side's every word is in, drop mic segments that were
+    /// mostly its words said at the same time.
+    fn drop_echoed_lines(&mut self) {
+        let far = self.far_lines();
+        let echoed: Vec<i64> =
+            self.mic_lines.iter().filter(|(_, from, to, text)| echo::repeats_far_side(*from, *to, text, &far)).map(|l| l.0).collect();
+        drop(far);
+        let mut errors = Vec::new();
+        {
+            let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+            for id in echoed {
+                match store.delete_segment(id) {
+                    Ok(true) => {
+                        self.report.echo_text_dropped += 1;
+                        self.report.segments = self.report.segments.saturating_sub(1);
+                    }
+                    Ok(false) => {}
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+        }
+        for e in errors {
+            self.fail(e);
+        }
+        self.report.echo_lag_ms = self.echo.lag_ms();
+        let r = &self.report;
+        if r.echo_dropped + r.echo_trimmed + r.echo_text_dropped > 0 {
+            log::info!(
+                "meeting {}: far side heard by the mic: {} utterances ({:.1} s) dropped, {} trimmed ({:.1} s), {} dropped by words, lag {}",
+                self.meeting_id,
+                r.echo_dropped,
+                r.echo_dropped_ms as f64 / 1000.0,
+                r.echo_trimmed,
+                r.echo_trimmed_ms as f64 / 1000.0,
+                r.echo_text_dropped,
+                r.echo_lag_ms.map_or("unknown".to_string(), |l| format!("{l} ms")),
+            );
+        }
+    }
+
     fn handle(&mut self, source: AudioSource, utterance: Utterance) {
         let (raw, text, words) = match self.transcriber.transcribe_timed(&utterance.audio) {
             Ok(t) => t,
@@ -447,6 +575,16 @@ impl Worker {
         };
         if text.trim().is_empty() {
             return;
+        }
+        let (started_ms, ended_ms) = (utterance.started_ms(), utterance.ended_ms());
+        match source {
+            AudioSource::System => self.far_lines.push((started_ms, ended_ms, text.clone())),
+            // What the far side has said so far may already show it's echo.
+            AudioSource::Mic if echo::repeats_far_side(started_ms, ended_ms, &text, &self.far_lines()) => {
+                self.report.echo_text_dropped += 1;
+                return;
+            }
+            AudioSource::Mic => {}
         }
         // Only speech that made it to text gets a voice: noise that
         // transcribed to nothing shouldn't count as someone speaking.
@@ -475,6 +613,9 @@ impl Worker {
         match stored {
             Ok(segment) => {
                 self.report.segments += 1;
+                if source == AudioSource::Mic {
+                    self.mic_lines.push((segment.id, segment.started_ms, segment.ended_ms, segment.text.clone()));
+                }
                 if let Some(listener) = &self.listener {
                     listener.segment(&segment);
                 }
@@ -869,7 +1010,10 @@ mod tests {
         );
         let turn = concat(&[tone(1000), silence(1000)]);
         session.feed(AudioSource::System, turn.clone());
-        session.feed(AudioSource::Mic, turn.clone());
+        // The mic speaks once the far side is done: every utterance here
+        // says the same words, and the same words at the same moment on both
+        // streams would be the far side heard again.
+        session.feed(AudioSource::Mic, concat(&[silence(7000), turn.clone()]));
         session.feed(AudioSource::System, turn.clone());
         session.feed(AudioSource::System, turn);
         let report = session.finish();
@@ -886,17 +1030,17 @@ mod tests {
             lines,
             [
                 ("Speaker 2", "um one two three four", "One two three four"),
-                ("me", "um one two three four", "One two three four"),
                 // Divided where the voice changed, each part filtered again. The
                 // "um" alone would have been an empty line, so it stays with "one two".
                 ("Speaker 1", "um one two", "ONE TWO"),
                 ("Speaker 2", "three four", "THREE FOUR"),
                 ("Speaker 1", "um one two three four", "One two three four"),
+                ("me", "um one two three four", "One two three four"),
             ]
         );
         // The parts cover the utterance they came from, end to end.
-        assert_eq!(segments[2].ended_ms, segments[3].started_ms);
-        assert_eq!(segments[3].started_ms - segments[2].started_ms, 600);
+        assert_eq!(segments[1].ended_ms, segments[2].started_ms);
+        assert_eq!(segments[2].started_ms - segments[1].started_ms, 600);
         assert_eq!((report.segments, report.relabelled, report.divided, report.failures), (5, 1, 1, 0));
         assert_eq!(report.voices.len(), 2);
         // The saved transcript is written from the corrected segments.
@@ -909,7 +1053,7 @@ mod tests {
         let (report, segments, _) = tidied(false);
         let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
         // The second far-side utterance was mostly Speaker 2's, so all of it is.
-        assert_eq!(speakers, ["Speaker 2", "me", "Speaker 2", "Speaker 1"]);
+        assert_eq!(speakers, ["Speaker 2", "Speaker 2", "Speaker 1", "me"]);
         assert!(segments.iter().all(|s| s.text == "One two three four"));
         assert_eq!((report.segments, report.relabelled, report.divided), (4, 2, 0));
     }
@@ -966,7 +1110,8 @@ mod tests {
         let session =
             MeetingSession::start(meeting.id, store.clone(), Box::new(script), Some(Box::new(OneVoice)), None, VadConfig::default());
         let turn = concat(&[tone(1000), silence(1000)]);
-        session.feed(AudioSource::Mic, turn.clone());
+        // Enough mic after the line that it's transcribed before the far side arrives.
+        session.feed(AudioSource::Mic, concat(&[turn.clone(), silence(1000)]));
         session.feed(AudioSource::System, concat(&[silence(2000), turn]));
         let report = session.finish();
         assert_eq!((report.named, report.failures), (1, 0));
@@ -1029,5 +1174,110 @@ mod tests {
         let manual: BTreeMap<String, String> = [("Speaker 2", "Ana"), ("others", "Guests")].map(|(l, n)| (l.into(), n.into())).into();
         let fixed: Vec<(String, String)> = carry_names(&segments, &live, &manual).into_iter().collect();
         assert_eq!(fixed, [("Speaker 1".to_string(), "Ana".to_string()), ("others".into(), "Guests".into())]);
+    }
+
+    fn interleaved(session: &MeetingSession, mic: &[f32], system: &[f32]) {
+        for (m, s) in mic.chunks(512).zip(system.chunks(512)) {
+            session.feed(AudioSource::Mic, m.to_vec());
+            session.feed(AudioSource::System, s.to_vec());
+        }
+    }
+
+    fn speakers_of(store: &Arc<Mutex<NotesStore>>, meeting: i64) -> Vec<String> {
+        store.lock().unwrap().segments(meeting).unwrap().into_iter().map(|s| s.speaker).collect()
+    }
+
+    #[test]
+    fn far_side_heard_by_the_mic_is_not_transcribed_as_me() {
+        use crate::echo::tests::{speaker_to_mic, voice};
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Call", None, &[]).unwrap();
+        let session = MeetingSession::start(meeting.id, store.clone(), Box::new(Counter(0)), None, None, VadConfig::default());
+        let system = concat(&[silence(1000), voice(4000, 190.0, 7, 0.1), silence(2000)]);
+        // Loud enough for the mic's voice detection to take it for speech.
+        let mic = speaker_to_mic(&system, 120, -12.0);
+        interleaved(&session, &mic, &system);
+        let report = session.finish();
+        assert_eq!(speakers_of(&store, meeting.id), ["others"]);
+        assert!(report.echo_dropped >= 1, "{report:?}");
+        assert!(report.echo_dropped_ms > 3000, "{report:?}");
+        assert_eq!(report.echo_lag_ms, None, "one echo isn't enough to settle the lag");
+    }
+
+    #[test]
+    fn the_user_talking_over_the_far_side_is_still_me() {
+        use crate::echo::tests::{speaker_to_mic, voice};
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Call", None, &[]).unwrap();
+        let session = MeetingSession::start(meeting.id, store.clone(), Box::new(Counter(0)), None, None, VadConfig::default());
+        let system = concat(&[silence(1000), voice(4000, 190.0, 7, 0.1), silence(2000)]);
+        let me = concat(&[silence(1200), voice(3500, 115.0, 11, 0.05), silence(2300)]);
+        let echo = speaker_to_mic(&system, 120, -20.0);
+        let mic: Vec<f32> = me.iter().zip(&echo).map(|(a, b)| a + b).collect();
+        interleaved(&session, &mic, &system);
+        let report = session.finish();
+        let mut speakers = speakers_of(&store, meeting.id);
+        speakers.sort();
+        assert_eq!(speakers, ["me", "others"]);
+        assert_eq!(report.echo_dropped, 0, "{report:?}");
+    }
+
+    #[test]
+    fn mic_segments_arrive_without_any_far_side_audio() {
+        use crate::echo::tests::voice;
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Call", None, &[]).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let listener = Arc::new(Landed(Mutex::new(tx)));
+        let session = MeetingSession::start(meeting.id, store, Box::new(Counter(0)), None, Some(listener), VadConfig::default());
+        // No system audio at all (it can't be captured): the mic line still
+        // lands while recording, not only when the meeting ends.
+        session.feed(AudioSource::Mic, concat(&[voice(2000, 120.0, 3, 0.05), silence(3000)]));
+        let segment = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("landed while recording");
+        assert_eq!(segment.speaker, "me");
+        session.finish();
+    }
+
+    /// Hears the loud far side say `far` and the quieter mic say `me`.
+    struct ByLevel {
+        far: &'static str,
+        me: &'static str,
+    }
+    impl Transcriber for ByLevel {
+        fn transcribe(&mut self, audio: &[f32]) -> Result<(String, String), String> {
+            let rms = (audio.iter().map(|s| s * s).sum::<f32>() / audio.len() as f32).sqrt();
+            let line = if rms > 0.02 { self.far } else { self.me };
+            Ok((line.into(), line.into()))
+        }
+    }
+
+    fn words_over_the_far_side(me: &'static str) -> (SessionReport, Vec<String>) {
+        use crate::echo::tests::voice;
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Call", None, &[]).unwrap();
+        let far = "So I think we should move the launch to Tuesday afternoon, after the review.";
+        let session = MeetingSession::start(meeting.id, store.clone(), Box::new(ByLevel { far, me }), None, None, VadConfig::default());
+        // The mic hears something the audio check can't place (a different
+        // sound, at the same time), but it transcribes to the far side's words.
+        let system = concat(&[silence(1000), voice(4000, 190.0, 7, 0.1), silence(2000)]);
+        let mic = concat(&[silence(1100), voice(3900, 120.0, 8, 0.02), silence(2000)]);
+        interleaved(&session, &mic, &system);
+        let report = session.finish();
+        (report, speakers_of(&store, meeting.id))
+    }
+
+    #[test]
+    fn a_mic_line_with_the_far_sides_words_is_dropped() {
+        let (report, speakers) = words_over_the_far_side("move the launch to Tuesday afternoon after the review");
+        assert_eq!(speakers, ["others"]);
+        assert_eq!(report.echo_text_dropped, 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_short_reply_repeating_the_far_side_stays() {
+        let (report, mut speakers) = words_over_the_far_side("Yeah, Tuesday.");
+        speakers.sort();
+        assert_eq!(speakers, ["me", "others"]);
+        assert_eq!(report.echo_text_dropped, 0, "{report:?}");
     }
 }

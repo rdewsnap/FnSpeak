@@ -378,6 +378,11 @@ impl NotesStore {
         Ok(())
     }
 
+    /// Take a segment out of its meeting's transcript.
+    pub fn delete_segment(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute("DELETE FROM segments WHERE id = ?1", [id])? > 0)
+    }
+
     /// Replace one segment with several that cover the same time, for when
     /// it turns out more than one person spoke in it. The first part keeps
     /// the segment's id. Each part is (started_ms, ended_ms, speaker, raw, text).

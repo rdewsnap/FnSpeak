@@ -7,6 +7,7 @@ pub mod apps;
 pub mod cleanup;
 pub mod commands;
 pub mod context;
+pub mod echo;
 pub mod filter;
 pub mod history;
 pub mod hosted;
