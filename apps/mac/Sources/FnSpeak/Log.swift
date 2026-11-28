@@ -35,13 +35,17 @@ enum Log {
     private static let queue = DispatchQueue(label: "com.fnspeak.log", qos: .utility)
     private static let maxBytes = 1_000_000
 
-    static func error(_ message: @autoclosure () -> String) { write(.error, message()) }
-    static func info(_ message: @autoclosure () -> String) { write(.info, message()) }
-    static func debug(_ message: @autoclosure () -> String) { write(.debug, message()) }
+    static func error(_ message: @autoclosure () -> String) { write(.error, message) }
+    static func info(_ message: @autoclosure () -> String) { write(.info, message) }
+    static func debug(_ message: @autoclosure () -> String) { write(.debug, message) }
 
-    private static func write(_ level: Level, _ message: String) {
+    /// Thread-safe, and costly enough to make once rather than per line.
+    private static let timestamp = ISO8601DateFormatter()
+
+    /// The message is only built once the level says it will be written.
+    private static func write(_ level: Level, _ message: () -> String) {
         guard level.rawValue <= Level(setting: Preferences.shared.logLevel).rawValue else { return }
-        let line = "\(ISO8601DateFormatter().string(from: Date())) [\(level.tag)] \(message)\n"
+        let line = "\(timestamp.string(from: Date())) [\(level.tag)] \(message())\n"
         queue.async {
             let fm = FileManager.default
             try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
