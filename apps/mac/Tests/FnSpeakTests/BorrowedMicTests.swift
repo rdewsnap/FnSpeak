@@ -51,12 +51,21 @@ final class BorrowedMicTests: XCTestCase {
         XCTAssertGreaterThan(audio.count, 14_000, "about a second of 16 kHz audio")
     }
 
-    /// What the meeting gets while you dictate: silence of the same length.
+    /// What the meeting gets while you dictate: silence of the same length,
+    /// as plain samples, so there's no buffer to fail to make.
     func testMeetingHearsSilenceOfTheSameLength() {
         let loud = buffer(frames: 1_600, value: 0.3)
-        let quiet = MeetingAudio.silence(like: loud)
-        XCTAssertEqual(quiet.frameLength, loud.frameLength)
-        XCTAssertTrue((0..<1_600).allSatisfy { quiet.floatChannelData![0][$0] == 0 })
+        let quiet = MeetingAudio.meetingSamples(from: loud, lentToDictation: true)
+        XCTAssertEqual(quiet.count, 1_600)
+        XCTAssertTrue(quiet.allSatisfy { $0 == 0 })
         XCTAssertEqual(loud.floatChannelData![0][0], 0.3, "the dictation keeps the real audio")
+    }
+
+    func testMeetingHearsTheMicWhenNotDictating() {
+        let loud = buffer(frames: 1_600, value: 0.3)
+        let heard = MeetingAudio.meetingSamples(from: loud, lentToDictation: false)
+        XCTAssertEqual(heard.count, 1_600)
+        XCTAssertEqual(heard[0], 0.3)
+        XCTAssertEqual(heard[1], -0.3)
     }
 }

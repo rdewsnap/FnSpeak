@@ -394,21 +394,20 @@ final class MeetingAudio: NSObject, MicLender {
     private func handleMic(_ buffer: AVAudioPCMBuffer) {
         guard let out = micResampler?.convert(buffer) else { return }
         let borrower = lock.withLock { loan }
-        guard let borrower else { return deliver(.mic, out) }
-        borrower(out)
+        borrower?(out)
         // Words dictated mid-meeting are for the app in front, not the call:
         // the meeting hears silence, same length so its timing holds.
-        deliver(.mic, Self.silence(like: out))
+        deliver(.mic, Self.meetingSamples(from: out, lentToDictation: borrower != nil))
     }
 
-    /// A buffer of zeros as long as `buffer`.
-    static func silence(like buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
-        guard let quiet = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return buffer }
-        quiet.frameLength = buffer.frameLength
-        for channel in 0..<Int(buffer.format.channelCount) {
-            quiet.floatChannelData?[channel].update(repeating: 0, count: Int(buffer.frameLength))
-        }
-        return quiet
+    /// What the meeting records from a mic buffer: the samples, or zeros of
+    /// the same length while dictation has the mic.
+    static func meetingSamples(from buffer: AVAudioPCMBuffer, lentToDictation: Bool) -> [Float] {
+        // Plain zeros, not a new buffer: there's nothing to fail to allocate,
+        // so dictated words can never fall through into the meeting.
+        if lentToDictation { return [Float](repeating: 0, count: Int(buffer.frameLength)) }
+        guard let data = buffer.floatChannelData?[0] else { return [] }
+        return Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
     }
 
     private func handleSystem(_ sampleBuffer: CMSampleBuffer) {
@@ -476,7 +475,11 @@ final class MeetingAudio: NSObject, MicLender {
 
     private func deliver(_ source: AudioSource, _ buffer: AVAudioPCMBuffer) {
         guard let data = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-        let chunk = Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
+        deliver(source, Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength))))
+    }
+
+    private func deliver(_ source: AudioSource, _ chunk: [Float]) {
+        guard !chunk.isEmpty else { return }
         // A gap (the stream paused, or nothing was playing) becomes silence first.
         let gap = lock.withLock { () -> Int in
             guard var clock = clocks[source] else { return 0 }
