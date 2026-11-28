@@ -492,7 +492,7 @@ impl Worker {
     fn handle_waiting_mic(&mut self, all: bool) {
         while let Some(next) = self.waiting_mic.front() {
             let end = next.start_sample + next.audio.len() as u64;
-            if !all && self.echo.system_heard() < end && self.mic_heard < end + MIC_WAIT_SAMPLES {
+            if !all && !self.echo.ready(end) && self.mic_heard < end + MIC_WAIT_SAMPLES {
                 break;
             }
             let Some(utterance) = self.waiting_mic.pop_front() else { break };

@@ -11,17 +11,26 @@
 //!
 //! Both streams are turned into band energies, 10 ms at a time. For a mic
 //! utterance the far side's energies are slid against the mic's from 100 ms
-//! early to 500 ms late (sample-counted streams drift a little either way)
-//! and the best-matching lag is kept. At that lag each band gets a gain,
+//! early to 800 ms late and the best-matching lag is kept. The room and the
+//! audio hardware add up to about 150 ms; the rest is the app's stream
+//! clocks, which top a silent far-side stream up to a quarter second short
+//! and only fill gaps over half a second, so after a quiet spell the far
+//! side can sit up to half a second further behind than before. At that lag each band gets a gain,
 //! the far side times that gain is what the room would have handed back,
 //! and whatever the mic heard on top of it is the user's own. An utterance
 //! goes only when nearly all its energy is explained that way and there's
 //! less of the user's own voice in it than the meeting's voice detection
 //! would ever take for speech. When the user also talks, their voice stands
 //! well above the echo in the frames they speak, so talking over the far
-//! side survives. Comparing energies per band, not waveforms, is what lets
-//! it cope with a small speaker's thin sound, the room's reflections and
-//! the level drop on the way to the mic.
+//! side survives; echo before or after the user's own words, or around a
+//! quick "yeah", is cut off rather than the whole utterance going. Under a
+//! second and a half, a mic utterance is only dropped once longer, clear
+//! echoes have settled the meeting's lag. Comparing energies per band, not
+//! waveforms, is what lets it cope with a small speaker's thin sound, the
+//! room's reflections and the level drop on the way to the mic.
+//!
+//! The thresholds were set on AMI meetings with speaker bleed simulated
+//! into one person's mic (`fnspeak-echo` in the bench crate).
 //!
 //! [`text_is_echo`] is the backup on words: a mic line that mostly repeats
 //! what the far side was saying at that moment.
@@ -34,19 +43,33 @@ pub const FRAME: usize = 160;
 const WINDOW: usize = 320;
 const FFT: usize = 512;
 const BANDS: usize = 12;
-/// How far the far side may be from the mic: 100 ms early to 500 ms late.
+/// How far the far side may be from the mic: 100 ms early to 800 ms late.
 const MIN_LAG: i32 = -10;
-const MAX_LAG: i32 = 50;
-/// Once the meeting's lag is known, only this close to it is searched.
+const MAX_LAG: i32 = 80;
+/// Long utterances carry enough to find their own lag and are tried at
+/// every lag. Short ones are only tried this close to the lags of the last
+/// few clear echoes ([`LAG_CANDIDATES`]), and a clear echo at a new lag
+/// becomes a candidate straight away, so when the far side's stream slips,
+/// one long echo is enough to follow it.
 const LAG_SLACK: i32 = 5;
+const LAG_CANDIDATES: usize = 3;
 /// Clear echoes needed before the meeting's lag is trusted.
 const LAG_VOTES: usize = 3;
+/// Only utterances this long (2 s) vote on the meeting's lag.
+const LAG_VOTE_MIN_FRAMES: usize = 200;
+/// Shorter utterances (1.5 s) can line up with the far side by chance at
+/// one of the many lags tried, so they're only dropped once the meeting's
+/// lag is known, and then only near it. Over headphones there's no echo
+/// to learn a lag from, and a quick "yeah" said over the far side is safe.
+const SHORT_FRAMES: usize = 150;
 /// Frames of each stream kept: the longest utterance plus room for the
 /// noise estimate and the lag.
 const HISTORY: usize = 4_000;
-/// How quickly the room's reflections die away, per frame, in energy: about
-/// 1.5 dB per 10 ms, so a 60 dB decay takes 400 ms.
-const REVERB_DECAY: f32 = 0.7;
+/// How quickly the room's reflections are taken to die away, per frame, in
+/// energy: about 1 dB per 10 ms, so a 60 dB decay takes 600 ms. Erring
+/// slow keeps a reverberant room's tail from passing for the user's voice;
+/// the user, close to the mic, is far louder than the tail anyway.
+const REVERB_DECAY: f32 = 0.8;
 /// Frames before an utterance looked at for the background noise level.
 const NOISE_LOOKBACK: usize = 300;
 /// A band counts as carrying far-side sound when it's within 13 dB of that
@@ -60,8 +83,8 @@ const GAIN_QUANTILE: f32 = 0.3;
 const LINE_UP_SHARE: f32 = 1e-3;
 const LINE_UP_MIN_FRAMES: usize = 50;
 /// A frame is the user's own when what's left after the echo is this many
-/// times the echo plus noise (7 dB).
-const OWN_RATIO: f32 = 4.0;
+/// times the echo plus noise (8 dB).
+const OWN_RATIO: f32 = 6.0;
 /// ...and at least this loud (energy, about -60 dBFS).
 const OWN_FLOOR: f32 = 1e-6;
 /// Runs of own frames shorter than this are clicks, not talk.
@@ -71,6 +94,12 @@ const OWN_MIN_RUN: usize = 3;
 const TRIM_MIN_FRAMES: usize = 150;
 /// Speech kept either side of the user's own voice when trimming.
 const TRIM_PAD_FRAMES: usize = 30;
+/// In an utterance that's otherwise echo, this much of the user's voice in
+/// one go (100 ms, gaps between syllables of up to [`RUN_GAP`] frames
+/// allowed) is a quick "yeah" worth keeping: the utterance is cut down to
+/// it rather than dropped.
+const TRIM_KEEP_RUN: usize = 10;
+const RUN_GAP: usize = 10;
 
 /// Decision thresholds. The defaults are what the app uses.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +140,9 @@ pub struct Verdict {
     pub lag_ms: i32,
     /// How much of the utterance is the user's own voice.
     pub own_ms: u32,
+    /// How much louder (or, below zero, quieter) the far side is in the
+    /// mic than in what the computer played, in dB.
+    pub gain_db: f32,
 }
 
 type Bands = [f32; BANDS];
@@ -272,16 +304,17 @@ impl EchoCheck {
         self.system.end() * FRAME as u64
     }
 
-    /// The far side's delay to the mic in this meeting, once a few clear
-    /// echoes have shown it.
-    pub fn lag_ms(&self) -> Option<i32> {
-        (self.lags.len() >= LAG_VOTES).then(|| self.meeting_lag() * (FRAME as i32 * 1000 / 16_000))
+    /// Has enough of the far side arrived to judge mic audio ending at this
+    /// stream offset? That's a little past it, since the far side can be
+    /// slightly early.
+    pub fn ready(&self, end: u64) -> bool {
+        self.system_heard() >= end + (-MIN_LAG) as u64 * FRAME as u64 + WINDOW as u64
     }
 
-    fn meeting_lag(&self) -> i32 {
-        let mut lags: Vec<i32> = self.lags.iter().copied().collect();
-        lags.sort_unstable();
-        lags[lags.len() / 2]
+    /// The far side's delay to the mic in this meeting, as the latest clear
+    /// echo showed it, once a few have.
+    pub fn lag_ms(&self) -> Option<i32> {
+        (self.lags.len() >= LAG_VOTES).then(|| self.lags.back().copied().unwrap_or(0) * (FRAME as i32 * 1000 / 16_000))
     }
 
     /// Is the mic audio at these stream offsets the far side heard again?
@@ -289,14 +322,14 @@ impl EchoCheck {
         let k0 = (span.start / FRAME as u64) as i64;
         let k1 = (span.end.div_ceil(FRAME as u64) as i64).max(k0 + 1);
         let n = (k1 - k0) as usize;
-        let keep = |correlation: f32, lag: i32| Verdict { decision: Decision::Keep, echo_share: 0.0, correlation, lag_ms: lag * 10, own_ms: 0 };
+        let keep = |correlation: f32, lag: i32| Verdict { decision: Decision::Keep, echo_share: 0.0, correlation, lag_ms: lag * 10, own_ms: 0, gain_db: 0.0 };
 
         let mic: Vec<Bands> = (k0..k1).map(|k| self.mic.get(k)).collect();
         let mic_noise = noise_floor(&self.mic, k0 - NOISE_LOOKBACK as i64, k1);
         let sys_noise = noise_floor(&self.system, k0 - NOISE_LOOKBACK as i64 - MAX_LAG as i64, k1);
 
         // The far side, less its own noise, with the room's tail added:
-        // index i is frame k0 - MAX_LAG + i.
+        // index i is frame k0 - lead + i.
         let lead = MAX_LAG as i64 + 40;
         let from = k0 - lead;
         let to = k1 - MIN_LAG as i64;
@@ -315,31 +348,48 @@ impl EchoCheck {
         let loudness = |b: &Bands| b.iter().map(|e| (e + 1e-9).ln()).sum::<f32>() / BANDS as f32;
         let mic_loud: Vec<f32> = mic.iter().map(loudness).collect();
         let far_loud: Vec<f32> = far.iter().map(loudness).collect();
-        let (lo, hi) = if self.lags.len() >= LAG_VOTES {
-            let l = self.meeting_lag();
-            ((l - LAG_SLACK).max(MIN_LAG), (l + LAG_SLACK).min(MAX_LAG))
-        } else {
-            (MIN_LAG, MAX_LAG)
-        };
         let far_total: Vec<f32> = far.iter().map(|b| b.iter().sum()).collect();
-        let mut best = (f32::MIN, 0);
-        let (mut a, mut b) = (Vec::with_capacity(n), Vec::with_capacity(n));
-        for lag in lo..=hi {
-            let start = (lead - lag as i64) as usize;
-            let window = &far_total[start..start + n];
-            let peak = window.iter().copied().fold(0.0f32, f32::max);
-            a.clear();
-            b.clear();
-            for t in (0..n).filter(|&t| peak > 0.0 && window[t] > peak * LINE_UP_SHARE) {
-                a.push(mic_loud[t]);
-                b.push(far_loud[start + t]);
+        let line_up = |lo: i32, hi: i32| {
+            let mut best = (f32::MIN, 0);
+            let (mut a, mut b) = (Vec::with_capacity(n), Vec::with_capacity(n));
+            for lag in lo..=hi {
+                let start = (lead - lag as i64) as usize;
+                let window = &far_total[start..start + n];
+                let peak = window.iter().copied().fold(0.0f32, f32::max);
+                a.clear();
+                b.clear();
+                for t in (0..n).filter(|&t| peak > 0.0 && window[t] > peak * LINE_UP_SHARE) {
+                    a.push(mic_loud[t]);
+                    b.push(far_loud[start + t]);
+                }
+                let r = if a.len() >= LINE_UP_MIN_FRAMES { pearson(&a, &b) } else { 0.0 };
+                if r > best.0 {
+                    best = (r, lag);
+                }
             }
-            let r = if a.len() >= LINE_UP_MIN_FRAMES { pearson(&a, &b) } else { 0.0 };
-            if r > best.0 {
-                best = (r, lag);
+            best
+        };
+        let lag_known = self.lags.len() >= LAG_VOTES;
+        let (mut correlation, mut lag) = (f32::MIN, 0);
+        if lag_known && n < SHORT_FRAMES {
+            let mut tried: Vec<i32> = Vec::with_capacity(LAG_CANDIDATES);
+            for &l in self.lags.iter().rev() {
+                if tried.len() == LAG_CANDIDATES {
+                    break;
+                }
+                if tried.contains(&l) {
+                    continue;
+                }
+                tried.push(l);
+                let found = line_up((l - LAG_SLACK).max(MIN_LAG), (l + LAG_SLACK).min(MAX_LAG));
+                if found.0 > correlation {
+                    (correlation, lag) = found;
+                }
             }
         }
-        let (correlation, lag) = best;
+        if !lag_known || n >= SHORT_FRAMES {
+            (correlation, lag) = line_up(MIN_LAG, MAX_LAG);
+        }
         if !correlation.is_finite() || correlation < self.config.min_correlation {
             return keep(correlation.max(-1.0), lag);
         }
@@ -366,6 +416,7 @@ impl EchoCheck {
         let mut left = vec![0.0f32; n];
         let mut own = vec![false; n];
         let noise: f32 = mic_noise.iter().sum();
+        let (mut echo_total, mut far_total_at_lag) = (0.0f32, 0.0f32);
         for t in 0..n {
             let mut echo = 0.0;
             for b in 0..BANDS {
@@ -375,6 +426,8 @@ impl EchoCheck {
                 echo += e;
                 left[t] += (s - e).max(0.0);
             }
+            echo_total += echo;
+            far_total_at_lag += far_at(t, lag).iter().sum::<f32>();
             own[t] = left[t] > OWN_RATIO * (echo + noise) && left[t] > OWN_FLOOR;
         }
         // Lone frames are clicks and breaths, not the user talking.
@@ -400,11 +453,16 @@ impl EchoCheck {
         let echo_share = share(0..n);
         let own_frames = own.iter().filter(|o| **o).count();
         let own_ms = (own_frames * 10) as u32;
-        let mut verdict = Verdict { decision: Decision::Keep, echo_share, correlation, lag_ms: lag * 10, own_ms };
+        let gain_db = 10.0 * (echo_total.max(1e-12) / far_total_at_lag.max(1e-12)).log10();
+        let mut verdict = Verdict { decision: Decision::Keep, echo_share, correlation, lag_ms: lag * 10, own_ms, gain_db };
 
-        if echo_share >= self.config.echo_share && own_ms < self.config.own_speech_ms {
+        let longest_run = longest_run(&own);
+        let mostly_echo = echo_share >= self.config.echo_share && own_ms < self.config.own_speech_ms;
+        if mostly_echo && n < SHORT_FRAMES && !lag_known {
+            // Too short to trust a lag of its own: see the note on SHORT_FRAMES.
+        } else if mostly_echo && longest_run < TRIM_KEEP_RUN {
             verdict.decision = Decision::Drop;
-            if correlation >= 0.7 && echo_share >= 0.85 {
+            if correlation >= 0.7 && echo_share >= 0.85 && n >= LAG_VOTE_MIN_FRAMES {
                 self.lags.push_back(lag);
                 if self.lags.len() > 15 {
                     self.lags.pop_front();
@@ -416,8 +474,10 @@ impl EchoCheck {
             let last = own.iter().rposition(|o| *o).unwrap_or(n - 1);
             let head = first.saturating_sub(TRIM_PAD_FRAMES);
             let tail = (last + 1 + TRIM_PAD_FRAMES).min(n);
-            let cut_head = head >= TRIM_MIN_FRAMES && share(0..head) >= self.config.echo_share;
-            let cut_tail = n - tail >= TRIM_MIN_FRAMES && share(tail..n) >= self.config.echo_share;
+            // Around a quick reply in a sea of echo, cut whatever echo there is.
+            let min_cut = if mostly_echo { 1 } else { TRIM_MIN_FRAMES };
+            let cut_head = head >= min_cut && share(0..head) >= self.config.echo_share;
+            let cut_tail = n - tail >= min_cut && share(tail..n) >= self.config.echo_share;
             if cut_head || cut_tail {
                 let from = if cut_head { (k0 as u64 + head as u64) * FRAME as u64 } else { span.start };
                 let to = if cut_tail { (k0 as u64 + tail as u64) * FRAME as u64 } else { span.end };
@@ -426,6 +486,23 @@ impl EchoCheck {
         }
         verdict
     }
+}
+
+/// The most own frames in one stretch of them, gaps of up to
+/// [`RUN_GAP`] frames allowed: a word masked here and there by the echo
+/// still counts as one go.
+fn longest_run(own: &[bool]) -> usize {
+    let (mut best, mut count, mut gap) = (0, 0, usize::MAX);
+    for &o in own {
+        if o {
+            count = if gap <= RUN_GAP { count + 1 } else { 1 };
+            gap = 0;
+            best = best.max(count);
+        } else {
+            gap = gap.saturating_add(1);
+        }
+    }
+    best
 }
 
 /// Each band's background level near these frames: a low percentile, since
@@ -485,16 +562,16 @@ fn content_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Does this mic line mostly repeat what the far side was saying around
-/// the same time? `far` is the far side's lines from then.
 /// Far-side lines this close in time to a mic line are compared with it.
 pub const ECHO_TEXT_WINDOW_MS: i64 = 1500;
 /// ...and the far side must have been talking for at least this share of
-/// the mic line, its lines stretched by [`ECHO_TEXT_SLACK_MS`] each way for
-/// clocks and lag. Echo arrives while the far side talks; someone reading
-/// a line back does it after.
+/// the mic line. Echo arrives while the far side talks, or just after;
+/// someone reading a line back does it after the far side stops, and a far
+/// side repeating the user does it after the user. So each far line is
+/// stretched a little earlier (the streams' clocks) and more later (lag).
 const ECHO_TEXT_COVER: f32 = 0.5;
-const ECHO_TEXT_SLACK_MS: i64 = 1000;
+const ECHO_TEXT_EARLY_MS: i64 = 300;
+const ECHO_TEXT_LATE_MS: i64 = 1000;
 
 /// Is this mic line (its times and words) the far side heard again, going
 /// by words? `far` is the far side's lines: (started_ms, ended_ms, text).
@@ -505,7 +582,7 @@ pub fn repeats_far_side(started_ms: i64, ended_ms: i64, text: &str, far: &[(i64,
     // How much of the mic line the far side was talking over, stretched intervals merged.
     let mut spans: Vec<(i64, i64)> = near
         .iter()
-        .map(|f| ((f.0 - ECHO_TEXT_SLACK_MS).max(started_ms), (f.1 + ECHO_TEXT_SLACK_MS).min(ended_ms)))
+        .map(|f| ((f.0 - ECHO_TEXT_EARLY_MS).max(started_ms), (f.1 + ECHO_TEXT_LATE_MS).min(ended_ms)))
         .filter(|s| s.1 > s.0)
         .collect();
     spans.sort_unstable();
@@ -524,6 +601,8 @@ pub fn repeats_far_side(started_ms: i64, ended_ms: i64, text: &str, far: &[(i64,
     text_is_echo(text, &lines)
 }
 
+/// Does this mic line mostly repeat what the far side was saying around
+/// the same time? `far` is the far side's lines from then.
 pub fn text_is_echo(me: &str, far: &[&str]) -> bool {
     let mine = content_words(me);
     if mine.len() < ECHO_TEXT_MIN_WORDS {
@@ -707,6 +786,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_quick_yeah_inside_a_long_echo_is_kept_on_its_own() {
+        // Twelve seconds of loud echo with a quick "yeah" in the middle, so
+        // masked that under 240 ms of it stands out: the echo goes, the
+        // "yeah" stays.
+        let system = [silence(1000), voice(12_000, 190.0, 51, 0.1), silence(1000)].concat();
+        let me = [silence(7000), voice(300, 115.0, 52, 0.05), silence(6700)].concat();
+        let mic = mix(&[&speaker_to_mic(&system, 150, -12.0), &me, &noise(system.len(), 0.0005, 10)]);
+        let v = check(&mic, &system, 1000..13_300);
+        let Decision::Trim(from, to) = v.decision else { panic!("{v:?}") };
+        let (from_ms, to_ms) = (from / 16, to / 16);
+        assert!(from_ms <= 7000 && to_ms >= 7300, "{v:?}");
+        assert!(to_ms - from_ms <= 2000, "{v:?}");
+        assert!(v.own_ms < 240, "masked enough that it would have been dropped whole: {v:?}");
+    }
+
+    #[test]
     fn repeating_the_far_side_after_it_stops_is_kept() {
         // The user says the same thing (same sound, even) once the far side is done.
         let phrase = voice(1500, 190.0, 21, 0.1);
@@ -744,6 +839,69 @@ pub(crate) mod tests {
         }
         let lag = echo.lag_ms().expect("lag learned");
         assert!((190..=210).contains(&lag), "{lag}");
+    }
+
+    #[test]
+    fn a_short_echo_goes_only_once_the_meeting_lag_is_known() {
+        // A second of sound can line up by chance at some lag; long echoes
+        // settle the meeting's lag first.
+        let mut echo = EchoCheck::new();
+        let mut at = 0u64;
+        let mut verdicts = Vec::new();
+        for (seed, ms) in [(60u64, 1000u32), (61, 3000), (62, 3000), (63, 3000), (64, 1000)] {
+            let system = [voice(ms, 185.0, seed, 0.1), silence(1000)].concat();
+            let mic = speaker_to_mic(&system, 200, -18.0);
+            echo.push_mic(&mic);
+            echo.push_system(&system);
+            verdicts.push(echo.assess(at..at + (ms as u64 + 300) * 16).decision);
+            at += system.len() as u64;
+        }
+        assert_eq!(verdicts, [Decision::Keep, Decision::Drop, Decision::Drop, Decision::Drop, Decision::Drop]);
+    }
+
+    #[test]
+    fn a_lag_that_moves_mid_meeting_is_followed() {
+        // The app pads a silent far-side stream to a quarter second short of
+        // the clock, so after a quiet spell the far side can sit up to half
+        // a second further behind: echoes then arrive later than the lag
+        // learned so far.
+        let mut echo = EchoCheck::new();
+        let mut at = 0u64;
+        let mut verdicts = Vec::new();
+        for (seed, delay) in [(70u64, 150u32), (71, 150), (72, 150), (73, 600), (74, 600), (75, 600), (76, 600)] {
+            let system = [voice(3000, 185.0, seed, 0.1), silence(1000)].concat();
+            let mic = speaker_to_mic(&system, delay, -18.0);
+            echo.push_mic(&mic);
+            echo.push_system(&system);
+            verdicts.push(echo.assess(at..at + 3700 * 16).decision);
+            at += system.len() as u64;
+        }
+        assert!(verdicts.iter().all(|d| *d == Decision::Drop), "{verdicts:?}");
+        let lag = echo.lag_ms().expect("lag learned again");
+        assert!((580..=620).contains(&lag), "{lag}");
+    }
+
+    #[test]
+    fn after_a_slip_one_long_echo_lets_short_ones_go_again() {
+        let mut echo = EchoCheck::new();
+        let mut at = 0u64;
+        let mut last = Decision::Keep;
+        for (seed, delay, ms) in [(80u64, 150u32, 3000u32), (81, 150, 3000), (82, 150, 3000), (83, 600, 3000), (84, 600, 1000)] {
+            let system = [voice(ms, 185.0, seed, 0.1), silence(1000)].concat();
+            let mic = speaker_to_mic(&system, delay, -18.0);
+            echo.push_mic(&mic);
+            echo.push_system(&system);
+            last = echo.assess(at..at + (ms as u64 + 700) * 16).decision;
+            at += system.len() as u64;
+        }
+        assert_eq!(last, Decision::Drop);
+    }
+
+    #[test]
+    fn the_far_side_repeating_the_user_straight_back_is_not_echo() {
+        // The user says it first; the far side answers with the same words.
+        let far = [(1600, 4000, "Launch Tuesday afternoon review, got it.")];
+        assert!(!repeats_far_side(0, 1500, "launch Tuesday afternoon review", &far));
     }
 
     #[test]
