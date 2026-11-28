@@ -56,9 +56,9 @@ final class Overlay {
         /// The icon of the app the call is in or opens in, beside the name.
         var icon: NSImage? = nil
 
-        /// The small line over the name: "On a call?", "On now" or "Starts in 5 min".
+        /// The small line over the name: "Transcribe meeting", "On now" or "Starts in 5 min".
         static func heading(detected: Bool, when: String) -> String {
-            if detected { return "On a call?" }
+            if detected { return "Transcribe meeting" }
             return when == "now" ? "On now" : "Starts \(when)"
         }
     }
