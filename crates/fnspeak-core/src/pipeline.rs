@@ -16,7 +16,7 @@ use crate::filter::{filter, join_conjunction_sentences};
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
-use crate::stt::{is_silent, sanitize, words_match, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use crate::stt::{is_silent, sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -111,6 +111,12 @@ pub struct DictationResult {
     #[serde(default)]
     pub cloud_fallback: Option<String>,
     pub timings: Timings,
+    /// How the clip measured against the silence check, for the log.
+    #[serde(skip)]
+    pub sound: Option<SoundCheck>,
+    /// How many vocabulary terms the speech model was prompted with.
+    #[serde(skip)]
+    pub prompt_terms: Option<usize>,
 }
 
 pub struct Pipeline {
@@ -207,15 +213,20 @@ impl Pipeline {
         let started = Instant::now();
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
 
-        let raw = if is_silent(audio) {
+        let sound = sound_check(audio);
+        let mut prompt_terms = None;
+        let raw = if sound.silent() {
             String::new()
         } else {
             let hints = self.dictation_hints(ctx)?;
+            prompt_terms = Some(hints.vocabulary.len());
             sanitize(&self.stt.transcribe(audio, &hints)?, seconds)
         };
         let stt_ms = started.elapsed().as_millis() as u64;
 
         let mut result = self.clean(&raw, ctx)?;
+        result.sound = Some(sound);
+        result.prompt_terms = prompt_terms;
         result.timings.stt_ms = stt_ms;
         result.timings.total_ms = started.elapsed().as_millis() as u64;
         self.record(&result, ctx, (seconds * 1000.0) as i64);
@@ -238,11 +249,13 @@ impl Pipeline {
         let started = Instant::now();
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let Some(host) = self.hosted.clone() else { return self.dictate(audio, ctx) };
-        if is_silent(audio) {
+        let sound = sound_check(audio);
+        if sound.silent() {
             // The host invents words in near-silence; it never hears it.
             // Dropping the stream cancels it.
             drop(stream);
             let mut result = self.clean("", ctx)?;
+            result.sound = Some(sound);
             result.timings.total_ms = started.elapsed().as_millis() as u64;
             return Ok(result);
         }
@@ -278,6 +291,7 @@ impl Pipeline {
                 result
             }
         };
+        result.sound = Some(sound);
         result.timings.total_ms = started.elapsed().as_millis() as u64;
         self.record(&result, ctx, (seconds * 1000.0) as i64);
         Ok(result)
@@ -417,6 +431,8 @@ impl Pipeline {
             app_families: Vec::new(),
             cloud_fallback: None,
             timings: Timings::default(),
+            sound: None,
+            prompt_terms: None,
         };
         if raw.trim().is_empty() {
             return Ok(result);
@@ -697,6 +713,8 @@ impl DictationSession {
         let stt_ms = started.elapsed().as_millis() as u64;
 
         let mut result = pipeline.clean(&raw, &self.ctx)?;
+        result.sound = Some(sound_check(&self.audio));
+        result.prompt_terms = Some(self.hints.vocabulary.len());
         result.timings.stt_ms = stt_ms;
         result.timings.stt_live_ms = self.live_stt.as_millis() as u64;
         result.timings.total_ms = started.elapsed().as_millis() as u64;

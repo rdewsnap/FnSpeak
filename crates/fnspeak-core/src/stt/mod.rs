@@ -88,10 +88,54 @@ const SOUND_FRAMES: usize = 8;
 /// clip's quietest frames, so steady noise never counts however long it
 /// lasts, and speech only has to rise above it.
 pub fn is_silent(audio: &[f32]) -> bool {
+    sound_check(audio).silent()
+}
+
+/// How a clip measured against the silence check. Only levels, never what
+/// was said, so it can go in the log.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SoundCheck {
+    /// 20 ms frames in the clip.
+    pub frames: usize,
+    /// Frames at or above `threshold`.
+    pub sound_frames: usize,
+    /// The room's level, from the clip's quietest frames (RMS).
+    pub room: f32,
+    /// The level a frame needed to count as sound (RMS).
+    pub threshold: f32,
+    /// The loudest frame (RMS).
+    pub loudest: f32,
+}
+
+impl SoundCheck {
+    pub fn silent(&self) -> bool {
+        self.frames < SOUND_FRAMES || self.sound_frames < SOUND_FRAMES
+    }
+}
+
+impl std::fmt::Display for SoundCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{} frames over {:.4} (room {:.4}, loudest {:.4}), {}",
+            self.sound_frames,
+            self.frames,
+            self.threshold,
+            self.room,
+            self.loudest,
+            if self.silent() { "silent" } else { "sound" }
+        )
+    }
+}
+
+/// Measure a clip the way [`is_silent`] judges it.
+pub fn sound_check(audio: &[f32]) -> SoundCheck {
     let mut levels: Vec<f32> =
         audio.chunks(FRAME_SAMPLES).map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()).collect();
-    if levels.len() < SOUND_FRAMES {
-        return true;
+    let frames = levels.len();
+    let loudest = levels.iter().copied().fold(0.0, f32::max);
+    if frames < SOUND_FRAMES {
+        return SoundCheck { frames, loudest, ..Default::default() };
     }
     let mut sorted = levels.clone();
     sorted.retain(|l| *l > 0.0);
@@ -99,9 +143,9 @@ pub fn is_silent(audio: &[f32]) -> bool {
     // The 5th percentile: low enough to be room noise even when the speaker
     // barely paused, and not thrown by a few frames of digital silence.
     let room = sorted.get(sorted.len() / 20).copied().unwrap_or(0.0);
-    let sound = (room * SOUND_OVER_ROOM).clamp(SOUND_RMS_FLOOR, SOUND_RMS);
-    levels.retain(|l| *l >= sound);
-    levels.len() < SOUND_FRAMES
+    let threshold = (room * SOUND_OVER_ROOM).clamp(SOUND_RMS_FLOOR, SOUND_RMS);
+    levels.retain(|l| *l >= threshold);
+    SoundCheck { frames, sound_frames: levels.len(), room, threshold, loudest }
 }
 
 /// A clip whose loud frames stay under this RMS level counts as quiet.
@@ -247,6 +291,18 @@ mod tests {
         assert!(is_silent(&vec![0.001; 16_000]));
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
         assert!(!is_silent(&tone));
+    }
+
+    #[test]
+    fn sound_check_reports_what_the_silence_check_saw() {
+        let quiet = sound_check(&vec![0.001; 16_000]);
+        assert!(quiet.silent());
+        assert_eq!((quiet.frames, quiet.sound_frames), (50, 0));
+        assert_eq!(quiet.to_string(), "0/50 frames over 0.0030 (room 0.0010, loudest 0.0010), silent");
+        let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
+        let loud = sound_check(&tone);
+        assert!(!loud.silent() && loud.sound_frames == 50 && loud.loudest > 0.2);
+        assert!(sound_check(&[]).silent());
     }
 
     #[test]

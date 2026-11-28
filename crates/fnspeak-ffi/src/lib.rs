@@ -323,6 +323,11 @@ pub struct Dictation {
     pub stt_live_ms: u64,
     pub cleanup_ms: u64,
     pub total_ms: u64,
+    /// How the clip measured against the silence check, for the log: levels
+    /// only, never what was said. Empty when it wasn't measured.
+    pub sound_check: String,
+    /// Vocabulary terms the speech model was prompted with, -1 if it wasn't run.
+    pub prompt_terms: i32,
 }
 
 impl From<DictationResult> for Dictation {
@@ -342,6 +347,8 @@ impl From<DictationResult> for Dictation {
             stt_live_ms: r.timings.stt_live_ms,
             cleanup_ms: r.timings.cleanup_ms,
             total_ms: r.timings.total_ms,
+            sound_check: r.sound.map(|s| s.to_string()).unwrap_or_default(),
+            prompt_terms: r.prompt_terms.map_or(-1, |n| n as i32),
         }
     }
 }
