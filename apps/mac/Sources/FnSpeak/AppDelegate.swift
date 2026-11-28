@@ -118,7 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   hint: "Record and transcribe a meeting.") { [weak self] in self?.meetings.requestStart() },
         ]
         agendaObserver = UpcomingMeetings.shared.$today
-            .combineLatest(UpcomingMeetings.shared.$hasCalendarAccess)
+            .combineLatest(UpcomingMeetings.shared.$later, UpcomingMeetings.shared.$hasCalendarAccess)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateAgenda() }
         setUpActions()
@@ -575,7 +575,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.updateMeetingPrompt()
             }
         }
-        overlay.setAgenda(items, calendarConnected: UpcomingMeetings.shared.hasCalendarAccess) {
+        // The next meeting after today, under a line: it opens the Meetings page.
+        let later = UpcomingMeetings.shared.later.map { meeting in
+            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.time(), hasLink: meeting.joinURL != nil,
+                               icon: meeting.serviceIcon, day: UpcomingMeeting.dayLabel(for: meeting.start, now: now)) { [weak self] in
+                self?.showSettings(tab: .meetingsPage)
+            }
+        }
+        overlay.setAgenda(items, later: later, calendarConnected: UpcomingMeetings.shared.hasCalendarAccess) {
             UpcomingMeetings.shared.connectCalendar()
         }
     }

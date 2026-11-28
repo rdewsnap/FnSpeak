@@ -37,6 +37,9 @@ final class Overlay {
         let hasLink: Bool
         /// The icon of the app the call opens in, shown in place of the video symbol.
         var icon: NSImage? = nil
+        /// For the meeting after today: its day, "Tomorrow" or "Tuesday",
+        /// shown as a heading over it; `when` is then just the time.
+        var day: String? = nil
         let run: () -> Void
     }
 
@@ -71,6 +74,8 @@ final class Overlay {
         var actions: [PillAction] = []
         /// What's left of today's calendar.
         @Published var agenda: [AgendaItem] = []
+        /// The next meeting after today, under a line below today's.
+        @Published var later: AgendaItem?
         @Published var calendarConnected = true
         var connectCalendar: (() -> Void)?
         /// The pointer is on the pill (or the band around it).
@@ -284,7 +289,7 @@ final class Overlay {
     }
 
     /// For DevTools: the idle pill open on one edge, with one button hovered.
-    static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil) -> NSView {
+    static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil, later: AgendaItem? = nil) -> NSView {
         let model = Model()
         model.alignment = alignment
         model.state = .idle
@@ -294,6 +299,7 @@ final class Overlay {
             PillAction(id: "meeting", symbol: "record.circle", label: "Meeting", hint: "Record and transcribe a meeting.") {},
         ]
         model.agenda = agenda ?? []
+        model.later = later
         let side = alignment == .leading || alignment == .trailing
         let host = NSHostingView(rootView: PillView(model: model, open: true, hovering: hovering, agenda: agenda != nil).background(Color.gray))
         host.frame = NSRect(origin: .zero, size: side ? sidePanelSize : panelSize)
@@ -326,12 +332,18 @@ final class Overlay {
     }
 
     /// Offer a meeting on the idle pill, or stop offering one.
-    func setAgenda(_ items: [AgendaItem], calendarConnected: Bool, connect: @escaping () -> Void) {
+    func setAgenda(_ items: [AgendaItem], later: AgendaItem? = nil, calendarConnected: Bool, connect: @escaping () -> Void) {
         model.connectCalendar = connect
         if model.calendarConnected != calendarConnected { model.calendarConnected = calendarConnected }
-        let same = model.agenda.count == items.count
-            && zip(model.agenda, items).allSatisfy { $0.id == $1.id && $0.title == $1.title && $0.when == $1.when }
-        if !same { model.agenda = items }
+        func same(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
+            a.id == b.id && a.title == b.title && a.when == b.when && a.day == b.day
+        }
+        if !(model.agenda.count == items.count && zip(model.agenda, items).allSatisfy(same)) { model.agenda = items }
+        switch (model.later, later) {
+        case (nil, nil): break
+        case let (old?, new?) where same(old, new): break
+        default: model.later = later
+        }
     }
 
     func setMeetingPrompt(_ prompt: MeetingPrompt?, action: (() -> Void)? = nil, dismiss: (() -> Void)? = nil) {
@@ -861,11 +873,7 @@ private struct PillAgenda: View {
         let scale = model.scale
         let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
         VStack(alignment: .leading, spacing: 2 * scale) {
-            Text("Today")
-                .font(.system(size: 10.5 * scale, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
-                .padding(.horizontal, 8 * scale)
-                .padding(.bottom, 2 * scale)
+            heading("Today")
             if !model.calendarConnected {
                 PillAgendaRow(symbol: "calendar.badge.plus", when: nil, title: "Connect your calendar", scale: scale) {
                     close()
@@ -881,19 +889,40 @@ private struct PillAgenda: View {
                 .padding(.horizontal, 8 * scale)
                 .padding(.vertical, 5 * scale)
             } else {
-                ForEach(model.agenda) { item in
-                    PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, icon: item.icon, when: item.when, title: item.title, scale: scale) {
-                        close()
-                        item.run()
-                    }
-                    .help(item.hasLink ? "Join and record" : "Record this meeting")
-                }
+                ForEach(model.agenda) { item in row(item) }
+            }
+            if model.calendarConnected, let later = model.later {
+                // A hairline under today, then the next meeting on another day.
+                Rectangle()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(height: 0.5)
+                    .padding(.horizontal, 8 * scale)
+                    .padding(.vertical, 5 * scale)
+                if let day = later.day { heading(day) }
+                row(later)
             }
         }
         .padding(8 * scale)
         .frame(width: 236 * scale, alignment: .leading)
         .background(shape.fill(Color.black))
         .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+    }
+
+    private func heading(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5 * model.scale, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.55))
+            .padding(.horizontal, 8 * model.scale)
+            .padding(.bottom, 2 * model.scale)
+    }
+
+    private func row(_ item: Overlay.AgendaItem) -> some View {
+        PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, icon: item.icon, when: item.when, title: item.title, scale: model.scale) {
+            close()
+            item.run()
+        }
+        // A meeting days away isn't one to record yet; it opens the Meetings page.
+        .help(item.day != nil ? "Show upcoming meetings" : item.hasLink ? "Join and record" : "Record this meeting")
     }
 }
 

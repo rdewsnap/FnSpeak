@@ -131,9 +131,11 @@ enum DevTools {
             Overlay.AgendaItem(id: "c", title: "1:1 with Sam", when: "4:00 PM", hasLink: true,
                                icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)) {},
         ]
-        let shots: [(Alignment, String, String, [Overlay.AgendaItem]?)] = [
-            (.bottom, "bottom", "meeting", []), (.top, "top", "dictate", nil),
-            (.leading, "left", "dictate", nil), (.trailing, "right", "meeting", sample),
+        let later = Overlay.AgendaItem(id: "d", title: "Quarterly planning", when: "9:30 AM", hasLink: true,
+                                       icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), day: "Tomorrow") {}
+        let shots: [(Alignment, String, String, [Overlay.AgendaItem]?, Overlay.AgendaItem?)] = [
+            (.bottom, "bottom", "meeting", [], later), (.top, "top", "dictate", nil, nil),
+            (.leading, "left", "dictate", nil, nil), (.trailing, "right", "meeting", sample, later),
         ]
         func copyBar() {
             let view = CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday? I'll send the notes over once the benchmarks finish running.")
@@ -187,8 +189,8 @@ enum DevTools {
         }
         func shoot(_ index: Int) {
             guard index < shots.count else { return copyBar() }
-            let (alignment, name, hovering, agenda) = shots[index]
-            let view = Overlay.previewView(alignment: alignment, hovering: hovering, agenda: agenda)
+            let (alignment, name, hovering, agenda, later) = shots[index]
+            let view = Overlay.previewView(alignment: alignment, hovering: hovering, agenda: agenda, later: later)
             let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = view
