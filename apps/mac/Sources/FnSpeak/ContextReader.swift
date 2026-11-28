@@ -77,6 +77,14 @@ enum ContextReader {
         return (value as! AXUIElement)
     }
 
+    /// Accessibility calls are made on the main thread, on the hotkey path,
+    /// and by default wait about six seconds for an app that has stopped
+    /// answering. Cap every element's wait so a hung app costs a moment, not
+    /// a frozen pill. Set on the system-wide element, it applies to all.
+    static func limitWaits() {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.5)
+    }
+
     static func requestAccessibility(prompt: Bool) -> Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)

@@ -152,6 +152,8 @@ final class MeetingDetector: NSObject {
         guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return false }
         for window in windows.prefix(20) {
+            // The app element's timeout isn't inherited by its windows.
+            AXUIElementSetMessagingTimeout(window, 0.25)
             var title: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
                let title = title as? String,
