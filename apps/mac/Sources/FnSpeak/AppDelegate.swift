@@ -568,7 +568,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateAgenda() {
         let now = Date()
         let items = UpcomingMeetings.shared.today.map { meeting in
-            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil, icon: meeting.serviceIcon) { [weak self] in
+            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil,
+                               icon: meeting.serviceIcon, link: meeting.joinURL) { [weak self] in
                 self?.dismissedPrompts.insert(meeting.id)
                 if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
                 self?.meetings.requestStart(title: meeting.title)
@@ -576,9 +577,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // The next meeting after today, under a line: it opens the Meetings page.
-        let later = UpcomingMeetings.shared.later.map { meeting in
-            Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.time(), hasLink: meeting.joinURL != nil,
-                               icon: meeting.serviceIcon, day: UpcomingMeeting.dayLabel(for: meeting.start, now: now)) { [weak self] in
+        // Just past midnight it's today's, and waits for the next read to join that list.
+        let later = UpcomingMeetings.laterRow(UpcomingMeetings.shared.later, now: now).map { row in
+            Overlay.AgendaItem(id: row.meeting.id, title: row.meeting.title, when: row.meeting.time(), hasLink: row.meeting.joinURL != nil,
+                               icon: row.meeting.serviceIcon, link: row.meeting.joinURL, day: row.day) { [weak self] in
                 self?.showSettings(tab: .meetingsPage)
             }
         }
@@ -593,8 +595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard meetings.phase == .idle else { return overlay.setMeetingPrompt(nil) }
         if let call = detectedCall, call.end > Date(), !dismissedPrompts.contains(call.id) {
             // The icon of what the call is in: the service a call off the calendar is
-            // named after, or the call link on the calendar event.
-            let icon = JoinLink.service(fromCallTitle: call.title).flatMap(JoinLink.icon(forService:))
+            // named after, or the call link on the calendar event (never its title).
+            let icon = JoinLink.serviceNamedInCall(id: call.id, title: call.title).flatMap(JoinLink.icon(forService:))
                 ?? UpcomingMeetings.shared.meetings.first { $0.id.hasPrefix(call.id + "@") }?.serviceIcon
             let prompt = Overlay.MeetingPrompt(id: call.id, title: call.title, when: "", action: "Record", detected: true, icon: icon)
             return overlay.setMeetingPrompt(prompt, action: { [weak self] in

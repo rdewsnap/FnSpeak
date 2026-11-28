@@ -23,16 +23,15 @@ struct UpcomingMeeting: Equatable, Identifiable {
 
     func isNow(at now: Date = Date()) -> Bool { start <= now.addingTimeInterval(60) && end > now }
 
-    /// "now", "in 12 min" or "2:30 PM" today; on a later day it says which:
+    /// "now", "in 12 min" within the hour, or "2:30 PM" today; on a later day it says which:
     /// "Tomorrow 9:00 AM", "Tue 2:30 PM" or "Dec 9 11:00 AM".
     func when(at now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String {
         if isNow(at: now) { return "now" }
+        // Within the hour it counts down, past midnight too: "in 7 min" at 11:58 PM.
+        let minutes = Int((start.timeIntervalSince(now) / 60).rounded(.up))
+        if start > now, minutes <= 60 { return "in \(minutes) min" }
         let days = Self.daysAway(start, now: now, calendar: calendar)
-        if days <= 0 {
-            let minutes = Int((start.timeIntervalSince(now) / 60).rounded(.up))
-            if minutes <= 60 { return "in \(minutes) min" }
-            return time(calendar: calendar, locale: locale)
-        }
+        if days <= 0 { return time(calendar: calendar, locale: locale) }
         let day: String
         if days == 1 { day = "Tomorrow" }
         else if days < 7 { day = Self.format(start, template: "EEE", calendar: calendar, locale: locale) }
@@ -134,8 +133,16 @@ enum JoinLink {
         return URL(string: "https://" + host)
     }
 
+    /// The service a detected call is named after, for its icon. Only a call
+    /// off the calendar (id "call-…") is named "<service> call" by FnSpeak; a
+    /// calendar event's title is whatever someone typed.
+    static func serviceNamedInCall(id: String, title: String) -> String? {
+        id.hasPrefix("call-") ? service(fromCallTitle: title) : nil
+    }
+
     /// The icon for a service by name: its own app when installed, the
-    /// browser for a web service, else a running app with that name.
+    /// browser for a web service, else a running call app with that name
+    /// ("zoom.us"). Never just any app that happens to share the name.
     static func icon(forService service: String) -> NSImage? {
         if let hit = icons[service] { return hit }
         let workspace = NSWorkspace.shared
@@ -145,7 +152,9 @@ enum JoinLink {
         } else if let url = webAddress(forService: service), let app = workspace.urlForApplication(toOpen: url) {
             image = workspace.icon(forFile: app.path)
         } else {
-            image = workspace.runningApplications.first { $0.localizedName == service }?.icon
+            image = workspace.runningApplications.first {
+                $0.localizedName == service && MeetingDetector.callApps.contains($0.bundleIdentifier ?? "")
+            }?.icon
         }
         if let image { icons[service] = image }
         return image
@@ -245,7 +254,7 @@ final class UpcomingMeetings: ObservableObject {
     /// When the days after today were last read. That read spans two weeks,
     /// so the minute timer skips it until it's due (see `shouldReadLater`).
     private var laterReadAt: Date?
-    private var laterStale = true
+    private var laterFreshness = LaterFreshness()
 
     /// How far ahead to look for the next meeting after today.
     static let laterDays = 14
@@ -260,6 +269,39 @@ final class UpcomingMeetings: ObservableObject {
     static func nextAfterToday(_ meetings: [UpcomingMeeting], now: Date = Date(), calendar: Calendar = .current) -> UpcomingMeeting? {
         let midnight = laterWindow(now: now, calendar: calendar).start
         return meetings.filter { $0.start >= midnight }.min { $0.start < $1.start }
+    }
+
+    /// Whether the days ahead must be read again because the calendar changed.
+    /// Only a calendar change counts: the minute timer asking for a read
+    /// while one is under way mustn't make the two-week read due early.
+    struct LaterFreshness {
+        private(set) var stale = true
+        /// The calendar changed while a read was under way, so what it
+        /// found may already be out of date.
+        private var changedMidRead = false
+
+        mutating func calendarChanged(whileReading: Bool) {
+            stale = true
+            if whileReading { changedMidRead = true }
+        }
+
+        mutating func farReadFinished() {
+            stale = changedMidRead
+            changedMidRead = false
+        }
+
+        /// A read without the days ahead finished; a change during it
+        /// already left them stale.
+        mutating func nearReadFinished() { changedMidRead = false }
+    }
+
+    /// The next meeting after today with the day to head it, or nil once
+    /// it's no longer after today (just past midnight, before the next read
+    /// moves it into today's list).
+    static func laterRow(_ later: UpcomingMeeting?, now: Date = Date(), calendar: Calendar = .current,
+                         locale: Locale = .current) -> (meeting: UpcomingMeeting, day: String)? {
+        guard let later, let day = UpcomingMeeting.dayLabel(for: later.start, now: now, calendar: calendar, locale: locale) else { return nil }
+        return (later, day)
     }
 
     /// The far read is due the first time, after the calendar changed, on a
@@ -293,7 +335,7 @@ final class UpcomingMeetings: ObservableObject {
     /// Read the calendar now, the days ahead included: something changed, or
     /// a page that shows meetings just opened.
     func refresh() {
-        laterStale = true
+        laterFreshness.calendarChanged(whileReading: reading)
         read()
     }
 
@@ -317,7 +359,7 @@ final class UpcomingMeetings: ObservableObject {
         }
         reading = true
         let access = MeetingCalendar.hasAccess
-        let readLater = access && Self.shouldReadLater(lastRead: laterReadAt, stale: laterStale)
+        let readLater = access && Self.shouldReadLater(lastRead: laterReadAt, stale: laterFreshness.stale)
         // Reading the calendar can take a moment with many accounts.
         DispatchQueue.global(qos: .utility).async {
             let found = access ? MeetingCalendar.upcoming() : []
@@ -332,13 +374,16 @@ final class UpcomingMeetings: ObservableObject {
                 if self.meetings != found { self.meetings = found }
                 if readLater {
                     self.laterReadAt = now
-                    // A change that came in mid-read is read again below.
-                    self.laterStale = self.readAgain
+                    // A calendar change that came in mid-read is read again below.
+                    self.laterFreshness.farReadFinished()
                     if self.later != ahead { self.later = ahead }
-                } else if !access || self.later.map({ $0.start < midnight }) == true {
-                    // No calendar any more, or midnight passed and it's one of today's now.
-                    self.later = nil
-                    self.laterStale = true
+                } else {
+                    self.laterFreshness.nearReadFinished()
+                    if !access || self.later.map({ $0.start < midnight }) == true {
+                        // No calendar any more, or midnight passed and it's one of today's now.
+                        self.later = nil
+                        self.laterFreshness.calendarChanged(whileReading: false)
+                    }
                 }
                 self.reading = false
                 if self.readAgain {

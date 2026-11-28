@@ -15,7 +15,7 @@ final class MeetingDetector: NSObject {
     private static let startAction = "start"
 
     /// Native call apps.
-    private static let callApps: Set<String> = [
+    static let callApps: Set<String> = [
         "us.zoom.xos",
         "com.microsoft.teams2",
         "com.microsoft.teams",

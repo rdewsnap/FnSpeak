@@ -37,10 +37,20 @@ final class Overlay {
         let hasLink: Bool
         /// The icon of the app the call opens in, shown in place of the video symbol.
         var icon: NSImage? = nil
+        /// The call link itself, so a row whose link changed is redrawn
+        /// along with what clicking it opens.
+        var link: URL? = nil
         /// For the meeting after today: its day, "Tomorrow" or "Tuesday",
         /// shown as a heading over it; `when` is then just the time.
         var day: String? = nil
         let run: () -> Void
+
+        /// Shows the same thing, so the list needn't be redrawn (which
+        /// would lose the hover under the pointer).
+        static func sameRow(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
+            a.id == b.id && a.title == b.title && a.when == b.when && a.day == b.day
+                && a.hasLink == b.hasLink && a.link == b.link && a.icon === b.icon
+        }
     }
 
     /// A meeting the idle pill is offering to record.
@@ -110,10 +120,21 @@ final class Overlay {
         set { model.actions = newValue }
     }
 
-    /// Room for a row of text at the top or bottom of the screen.
-    private static let panelSize = NSSize(width: 460, height: 300)
-    /// On the left or right the idle pill's menu is a column, so it needs height.
-    private static let sidePanelSize = NSSize(width: 460, height: 280)
+    /// Room for a row of text at the top or bottom of the screen, and for
+    /// the fullest agenda (six of today's and the next day's) at the largest
+    /// pill size.
+    static let panelSize = NSSize(width: 460, height: 400)
+    /// On the left or right the idle pill's menu is a column, and the agenda
+    /// sits beside it.
+    static let sidePanelSize = NSSize(width: 460, height: 350)
+    /// The canvas for DevTools renders of the working pill, which needs no
+    /// room for the agenda; the site artwork is laid out for this size.
+    private static let renderSize = NSSize(width: 460, height: 300)
+
+    /// The window for the pill on one edge.
+    static func panelSize(for alignment: Alignment) -> NSSize {
+        alignment == .leading || alignment == .trailing ? sidePanelSize : panelSize
+    }
     /// How far the pill sits from the side of the screen it rests on.
     fileprivate static let edgeInset: CGFloat = 4
 
@@ -295,9 +316,11 @@ final class Overlay {
     }
 
     /// For DevTools: the idle pill open on one edge, with one button hovered.
-    static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil, later: AgendaItem? = nil) -> NSView {
+    static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil, later: AgendaItem? = nil,
+                            scale: CGFloat = 1) -> NSView {
         let model = Model()
         model.alignment = alignment
+        model.scale = scale
         model.state = .idle
         model.actions = [
             PillAction(id: "dictate", symbol: "mic.fill", label: "Dictate", hint: "Start dictating.", key: "fn") {},
@@ -321,7 +344,7 @@ final class Overlay {
         model.level = level
         model.scale = scale
         let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
-        host.frame = NSRect(origin: .zero, size: NSSize(width: panelSize.width * scale, height: panelSize.height * scale))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: renderSize.height * scale))
         return host
     }
 
@@ -333,7 +356,7 @@ final class Overlay {
         model.scale = scale
         model.prompt = prompt
         let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
-        host.frame = NSRect(origin: .zero, size: NSSize(width: panelSize.width * scale, height: 120 * scale))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: 120 * scale))
         return host
     }
 
@@ -353,13 +376,10 @@ final class Overlay {
     func setAgenda(_ items: [AgendaItem], later: AgendaItem? = nil, calendarConnected: Bool, connect: @escaping () -> Void) {
         model.connectCalendar = connect
         if model.calendarConnected != calendarConnected { model.calendarConnected = calendarConnected }
-        func same(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
-            a.id == b.id && a.title == b.title && a.when == b.when && a.day == b.day
-        }
-        if !(model.agenda.count == items.count && zip(model.agenda, items).allSatisfy(same)) { model.agenda = items }
+        if !(model.agenda.count == items.count && zip(model.agenda, items).allSatisfy(AgendaItem.sameRow)) { model.agenda = items }
         switch (model.later, later) {
         case (nil, nil): break
-        case let (old?, new?) where same(old, new): break
+        case let (old?, new?) where AgendaItem.sameRow(old, new): break
         default: model.later = later
         }
     }
@@ -477,7 +497,7 @@ final class Overlay {
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
-    private static func scale(_ size: String) -> CGFloat {
+    static func scale(_ size: String) -> CGFloat {
         switch size {
         case "small": return 0.85
         case "large": return 1.3

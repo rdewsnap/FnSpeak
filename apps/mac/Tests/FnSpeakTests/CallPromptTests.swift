@@ -25,6 +25,19 @@ final class CallPromptTests: XCTestCase {
         XCTAssertNil(JoinLink.webAddress(forService: "zoom.us"))
     }
 
+    func testOnlyACallOffTheCalendarIsNamedForItsService() {
+        // A calendar event called "Zoom call" may well have a Meet link; its link decides.
+        XCTAssertNil(JoinLink.serviceNamedInCall(id: "7F3A-EVENT", title: "Zoom call"))
+        XCTAssertNil(JoinLink.serviceNamedInCall(id: "7F3A-EVENT", title: "Music call"))
+        XCTAssertEqual(JoinLink.serviceNamedInCall(id: "call-1764300000", title: "Google Meet call"), "Google Meet")
+        XCTAssertNil(JoinLink.serviceNamedInCall(id: "call-1764300000", title: "Weekly sync"))
+    }
+
+    func testAServiceIconIsNeverJustAnyRunningApp() {
+        // Finder is always running, and is no call app.
+        XCTAssertNil(JoinLink.icon(forService: "Finder"))
+    }
+
     func testPromptHeadings() {
         XCTAssertEqual(Overlay.MeetingPrompt.heading(detected: true, when: ""), "Transcribe meeting")
         XCTAssertEqual(Overlay.MeetingPrompt.heading(detected: false, when: "now"), "On now")
