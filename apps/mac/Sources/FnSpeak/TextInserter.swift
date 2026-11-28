@@ -173,6 +173,10 @@ enum TextInserter {
               let element = focused else { return false }
         // swiftlint:disable:next force_cast
         let el = element as! AXUIElement
+        // Give the insert the old default wait rather than the short app-wide
+        // one: a set that times out still lands later, and falling back to
+        // paste then would put the text in twice.
+        AXUIElementSetMessagingTimeout(el, 6)
         return AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success
     }
 
