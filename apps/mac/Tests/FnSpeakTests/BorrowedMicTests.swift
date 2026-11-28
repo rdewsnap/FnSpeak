@@ -22,8 +22,19 @@ final class BorrowedMicTests: XCTestCase {
         return buf
     }
 
+    private var logLevel = ""
+
+    // The recorder logs mid-meeting dictations at info, and the log is the
+    // user's real one: keep fake recordings out of it.
+    override func setUp() {
+        super.setUp()
+        logLevel = Preferences.shared.logLevel
+        Preferences.shared.logLevel = "error"
+    }
+
     override func tearDown() {
         AudioRecorder.lender = nil
+        Preferences.shared.logLevel = logLevel
         super.tearDown()
     }
 
