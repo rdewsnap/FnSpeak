@@ -191,6 +191,9 @@ pub async fn request_link(
     let challenge = req.challenge.as_deref().map(valid_challenge).transpose()?;
     let token = random_token("fsl_");
     let now = now_ms();
+    // Nothing else clears old links and Google claims, and an expired row
+    // can never be used, so sweep them here before adding another.
+    state.db.execute("DELETE FROM login_tokens WHERE expires_at <= $1", args![now]).await?;
     state
         .db
         .execute(
