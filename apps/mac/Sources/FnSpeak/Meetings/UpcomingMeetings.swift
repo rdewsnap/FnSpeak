@@ -147,6 +147,11 @@ final class UpcomingMeetings: ObservableObject {
 
     private var timer: Timer?
     private var observer: NSObjectProtocol?
+    /// A calendar read is under way, and another was asked for meanwhile.
+    /// Calendar sync sends store changes in bursts; one read at a time, plus
+    /// one more at the end, covers them all.
+    private var reading = false
+    private var readAgain = false
 
     /// The meeting worth putting in front of the user: one that's on now,
     /// or the next one if it starts within the hour.
@@ -177,6 +182,11 @@ final class UpcomingMeetings: ObservableObject {
             today = meetings
             return
         }
+        if reading {
+            readAgain = true
+            return
+        }
+        reading = true
         let access = MeetingCalendar.hasAccess
         // Reading the calendar can take a moment with many accounts.
         DispatchQueue.global(qos: .utility).async {
@@ -188,6 +198,11 @@ final class UpcomingMeetings: ObservableObject {
                 if self.hasCalendarAccess != access { self.hasCalendarAccess = access }
                 if self.today != rest { self.today = rest }
                 if self.meetings != found { self.meetings = found }
+                self.reading = false
+                if self.readAgain {
+                    self.readAgain = false
+                    self.refresh()
+                }
             }
         }
     }
