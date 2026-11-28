@@ -43,7 +43,7 @@ final class AudioRecorder {
     // Written as audio arrives, read for the log and the silence check.
     private var startedAt = Date()
     private var heardAudio = false
-    /// Loudest level since the recording began.
+    /// Loudest level since the recording began. Guarded by `lock`.
     private var peak: Float = 0
 
     // Only touched on `work`.
@@ -166,9 +166,9 @@ final class AudioRecorder {
         let session = lastSession
         startedAt = Date()
         heardAudio = false
-        peak = 0
         lock.withLock {
-            samples.removeAll(keepingCapacity: true)
+            peak = 0
+            samples.removeAll()
             emitted = 0
             self.onChunk = onChunk
             liveSession = session
@@ -188,13 +188,16 @@ final class AudioRecorder {
     func stop() -> [Float] {
         guard isRecording else { return [] }
         isRecording = false
-        Log.debug("Recording ended after \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest level \(String(format: "%.2f", peak))")
-        let audio: [Float] = lock.withLock {
+        let (audio, loudest): ([Float], Float) = lock.withLock {
             liveSession = nil
             emitChunk(force: true)
             onChunk = nil
-            return samples
+            // Hand the recording over rather than keep a copy until the next one.
+            let audio = samples
+            samples = []
+            return (audio, peak)
         }
+        Log.debug("Recording ended after \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest level \(String(format: "%.2f", loudest))")
         if borrowing {
             Self.lender?.endLoan()
             borrowing = false
@@ -260,6 +263,7 @@ final class AudioRecorder {
         lock.withLock {
             liveSession = nil
             onChunk = nil
+            samples = []
         }
         onFailure?()
     }
@@ -442,19 +446,19 @@ final class AudioRecorder {
         }
         guard error == nil, let data = out.floatChannelData?[0] else { return }
         let chunk = Array(UnsafeBufferPointer(start: data, count: Int(out.frameLength)))
+        let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(max(chunk.count, 1)))
+        let level = min(1, rms * 12)
         let kept: Bool = lock.withLock {
             // The recording may have ended while this buffer was converting.
             guard liveSession == tap.session else { return false }
             samples.append(contentsOf: chunk)
             emitChunk(force: false)
+            peak = max(peak, level)
             return true
         }
         guard kept else { return }
 
-        let rms = sqrt(chunk.reduce(0) { $0 + $1 * $1 } / Float(max(chunk.count, 1)))
         if rms > 0.000_01 { tap.sawSignal = true }
-        let level = min(1, rms * 12)
-        peak = max(peak, level)
         DispatchQueue.main.async { self.onLevel?(level) }
     }
 }
