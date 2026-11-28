@@ -102,6 +102,21 @@ enum MCPSetup {
     /// Some assistant on this Mac is already set up to use the server.
     static var isConnected: Bool { Client.allCases.contains(where: \.isConnected) }
 
+    /// `isConnected`, read again at most every 30 seconds. The setup
+    /// checklist asks every 2 seconds on the main thread, and one of the
+    /// files it reads (~/.claude.json) can run to megabytes. Main thread only.
+    static var isConnectedLately: Bool {
+        if let cached = connectedCache, Date().timeIntervalSince(cached.at) < 30 { return cached.value }
+        let value = isConnected
+        connectedCache = (Date(), value)
+        return value
+    }
+
+    private static var connectedCache: (at: Date, value: Bool)?
+
+    /// A config was just written: look again next time.
+    static func forgetConnected() { connectedCache = nil }
+
     /// The apps the page has steps for. The server is the same for all of
     /// them; only where its command goes differs.
     enum Client: String, CaseIterable, Identifiable {
@@ -221,6 +236,7 @@ enum MCPSetup {
                 let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: file, options: .atomic)
+                MCPSetup.forgetConnected()
                 return nil
             } catch {
                 return error.localizedDescription

@@ -37,7 +37,7 @@ struct SetupChecklist: View {
             Step(id: "calendar", title: "Connect your calendar", done: upcoming.hasCalendarAccess) {
                 router.tab = .integrations
             },
-            Step(id: "mcp", title: "Connect an AI assistant", done: MCPSetup.isConnected) {
+            Step(id: "mcp", title: "Connect an AI assistant", done: MCPSetup.isConnectedLately) {
                 router.tab = .mcp
             },
         ]
