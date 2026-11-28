@@ -14,6 +14,10 @@ name = "fnspeak-names"
 path = "src/names.rs"
 
 [[bin]]
+name = "fnspeak-echo"
+path = "src/echo.rs"
+
+[[bin]]
 name = "fnspeak-diarize"
 path = "src/diarize.rs"
 required-features = ["parakeet"]
