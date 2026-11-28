@@ -286,10 +286,14 @@ final class AccountController: ObservableObject {
         guard isSignedIn, !Self.previewsPlan else { return }
         run(quiet: true) { client in
             var me = try await client.me()
+            // Signed out while asking: don't bring the old account back.
+            guard self.isSignedIn else { return }
             // A change still being saved wins over what the server said before it.
             if let saving = self.savingShareImprovement { me.shareImprovement = saving }
             self.me = me
-            self.plan = try? await client.plan()
+            let plan = try? await client.plan()
+            guard self.isSignedIn else { return }
+            self.plan = plan
             // Every member can see who is on a team and what it shares.
             for team in self.sharedTeams { try await self.loadTeam(team.id, client: client) }
         }

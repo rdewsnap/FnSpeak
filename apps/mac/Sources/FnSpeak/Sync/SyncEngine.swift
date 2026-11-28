@@ -208,7 +208,8 @@ final class SyncEngine: ObservableObject {
             if prefs.syncEnabled {
                 if (meetings?.phase ?? .idle) == .idle {
                     try await syncItems(client, core)
-                    lastSynced = Date()
+                    // Signed out while it ran: leave the cleared status alone.
+                    if account.isSignedIn { lastSynced = Date() }
                 } else {
                     // Picked up again when the meeting finishes and bumps its revision.
                     Log.debug("Sync: waiting for the meeting to finish")
@@ -314,14 +315,15 @@ final class SyncEngine: ObservableObject {
             state.cursor = changes.cursor
             more = changes.more
             state.save()
-            self.state = state
+            // A sign-out while this page was in flight cleared `self.state`; keep it cleared.
+            if account.isSignedIn { self.state = state }
         }
 
         // Push meetings first, so notes can point at them.
         try await pushMeetings(client, core, &state, &local, changed: &changedMeetings)
         try await pushNotes(client, core, &state, &local, changed: &changedNotes)
         state.save()
-        self.state = state
+        if account.isSignedIn { self.state = state }
 
         if changedNotes { notesChanged() }
         if changedMeetings { meetingsChanged() }
