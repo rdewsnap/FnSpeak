@@ -18,13 +18,8 @@ apps/mac/.rust-libs/
 apps/mac/Sources/FnSpeak/Generated/
 apps/mac/Sources/fnspeak_ffiFFI/
 /bench/manifest.tts.jsonl
-
-
-# Local folders kept out of the repo.
-
-# Agent worktrees
-/.claude/
 /bench/manifest.*.tts.jsonl
 
+# Local only
+/.claude/
 /docs/design-kit.md
-

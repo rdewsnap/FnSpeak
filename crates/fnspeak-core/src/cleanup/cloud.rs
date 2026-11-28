@@ -32,8 +32,7 @@ fn send(req: reqwest::blocking::RequestBuilder) -> Result<Value, CleanupError> {
     Ok(body)
 }
 
-/// Claude via the Messages API. Used with the user's own key, and as the
-/// heavy model behind FnSpeak Cloud.
+/// Claude via the Messages API, with the user's own key.
 #[derive(Clone)]
 pub struct AnthropicCleaner {
     api_key: String,
