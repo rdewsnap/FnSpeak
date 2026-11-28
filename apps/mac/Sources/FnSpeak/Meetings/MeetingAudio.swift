@@ -63,7 +63,11 @@ final class MeetingAudio: NSObject, MicLender {
     private var active: Set<AudioSource> = []
     private var lastLevel: [AudioSource: Date] = [:]
     private var padTimer: DispatchSourceTimer?
+    /// Written on the main thread under `lock`, so system audio that finishes
+    /// starting on another thread can tell whether its meeting is still on.
     private(set) var isRunning = false
+    /// Which meeting this is, so a late start can't attach to the next one.
+    private var run = 0
     private(set) var capturesSystemAudio = false
 
     // MARK: - Start and stop
@@ -94,7 +98,10 @@ final class MeetingAudio: NSObject, MicLender {
             }
         }
         if let failure { throw failure }
-        isRunning = true
+        lock.withLock {
+            isRunning = true
+            run += 1
+        }
         startPadding()
         AudioRecorder.lender = self
     }
@@ -158,6 +165,7 @@ final class MeetingAudio: NSObject, MicLender {
 
     @available(macOS 14.2, *)
     private func startTap() throws {
+        let started = lock.withLock { run }
         let tap = SystemAudioTap(queue: systemQueue)
         tap.onBuffer = { [weak self] buffer in self?.handleTap(buffer) }
         tap.onFailure = { [weak self] message in self?.systemAudioDied(message) }
@@ -170,20 +178,22 @@ final class MeetingAudio: NSObject, MicLender {
         } catch {
             throw SystemAudioError.failed(error.localizedDescription)
         }
-        // The meeting may have ended while capture was starting.
-        guard isRunning else {
-            tap.stop()
-            return
-        }
-        self.tap = tap
-        capturesSystemAudio = true
-        lock.withLock {
+        // The meeting may have ended while capture was starting. Checked and
+        // kept under the lock, so `stop()` either sees this tap or this sees
+        // that the meeting is over.
+        let kept = lock.withLock { () -> Bool in
+            guard isRunning, run == started else { return false }
+            self.tap = tap
+            capturesSystemAudio = true
             tapStartedAt = Date()
-            _ = active.insert(.system)
+            active.insert(.system)
+            return true
         }
+        if !kept { tap.stop() }
     }
 
     private func startScreenCaptureAudio() async throws {
+        let started = lock.withLock { run }
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             throw SystemAudioError.permissionDenied
         }
@@ -217,13 +227,14 @@ final class MeetingAudio: NSObject, MicLender {
             throw SystemAudioError.failed(error.localizedDescription)
         }
         // The meeting may have ended while capture was starting.
-        guard isRunning else {
-            try? await stream.stopCapture()
-            return
+        let kept = lock.withLock { () -> Bool in
+            guard isRunning, run == started else { return false }
+            self.stream = stream
+            capturesSystemAudio = true
+            active.insert(.system)
+            return true
         }
-        self.stream = stream
-        capturesSystemAudio = true
-        lock.withLock { _ = active.insert(.system) }
+        if !kept { try? await stream.stopCapture() }
     }
 
     func stop() {
@@ -231,26 +242,32 @@ final class MeetingAudio: NSObject, MicLender {
         lock.withLock { loan = nil }
         padTimer?.cancel()
         padTimer = nil
-        if isRunning {
+        // Taken under the lock, so system audio still starting either lands
+        // here to be stopped or sees the meeting is over and stops itself.
+        let (wasRunning, stream, tap) = lock.withLock { () -> (Bool, SCStream?, AnyObject?) in
+            let taken = (isRunning, self.stream, self.tap)
+            isRunning = false
+            self.stream = nil
+            self.tap = nil
+            tapStartedAt = nil
+            return taken
+        }
+        if wasRunning {
             mic.inputNode.removeTap(onBus: 0)
             mic.stop()
             try? mic.inputNode.setVoiceProcessingEnabled(false)
             mic.reset()
         }
-        if let stream {
-            stream.stopCapture { _ in }
-            self.stream = nil
-        }
+        stream?.stopCapture { _ in }
         if #available(macOS 14.2, *), let tap = tap as? SystemAudioTap {
             tap.stop()
         }
-        tap = nil
-        lock.withLock { tapStartedAt = nil }
         // Pad each stream up to now so trailing silence is accounted for.
         flushPadding(force: true)
-        lock.withLock { active = [] }
-        isRunning = false
-        capturesSystemAudio = false
+        lock.withLock {
+            active = []
+            capturesSystemAudio = false
+        }
     }
 
     // MARK: - MicLender
