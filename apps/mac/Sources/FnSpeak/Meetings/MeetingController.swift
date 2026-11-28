@@ -33,8 +33,10 @@ final class MeetingController: NSObject, ObservableObject {
     /// Live transcript, sorted by start time.
     @Published private(set) var segments: [Segment] = []
     @Published private(set) var startedAt: Date?
-    @Published private(set) var micLevel: Float = 0
-    @Published private(set) var systemLevel: Float = 0
+    /// Not published: nothing draws them, and publishing them redrew the
+    /// dock and its whole transcript up to 40 times a second.
+    private(set) var micLevel: Float = 0
+    private(set) var systemLevel: Float = 0
     /// Why the other side isn't being recorded, when it isn't.
     @Published private(set) var systemAudioNote: String?
     /// The meeting the dock shows once recording is over.
@@ -221,7 +223,8 @@ final class MeetingController: NSObject, ObservableObject {
             return dock.show()
         }
 
-        audio.onSamples = { source, samples in core.feedMeetingAudio(source: source, samples: samples) }
+        // Weak: `audio` outlives the meeting, and `recordingCore` holds the core while it records.
+        audio.onSamples = { [weak core] source, samples in core?.feedMeetingAudio(source: source, samples: samples) }
         do {
             try audio.startMic()
         } catch {
