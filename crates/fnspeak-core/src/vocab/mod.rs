@@ -182,8 +182,15 @@ impl VocabIndex {
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
             rows
         };
+        // Only a row whose heard key is some row's corrected spelling can
+        // chain. Retargeting only ever writes spellings already in this set,
+        // so it stays complete, and the full-table pass runs only for those
+        // rows instead of for every row on every open.
+        let targets: std::collections::HashSet<String> = rows.iter().map(|(_, corrected)| learn::heard_key(corrected)).collect();
         for (heard, corrected) in rows {
-            self.retarget_corrections(&heard, &corrected)?;
+            if targets.contains(&heard) {
+                self.retarget_corrections(&heard, &corrected)?;
+            }
         }
         Ok(())
     }
@@ -339,11 +346,14 @@ impl VocabIndex {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let now = now();
+        // One commit for every hit, not one sync to disk per term.
+        let tx = self.conn.transaction()?;
         for (id, term) in terms {
             if contains_word(&lower, &term.to_lowercase()) {
-                self.conn.execute("UPDATE terms SET hits = hits + 1, last_used = ?2 WHERE id = ?1", params![id, now])?;
+                tx.execute("UPDATE terms SET hits = hits + 1, last_used = ?2 WHERE id = ?1", params![id, now])?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
