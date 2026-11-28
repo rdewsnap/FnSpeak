@@ -1794,7 +1794,13 @@ impl log::Log for SinkLogger {
 /// takes effect.
 #[uniffi::export]
 pub fn set_log_sink(sink: Box<dyn LogSink>) {
-    let logger: &'static SinkLogger = Box::leak(Box::new(SinkLogger(Arc::from(sink))));
+    // The app calls this on every engine load. Only the first sink is kept;
+    // later ones are dropped here instead of leaked.
+    static LOGGER: std::sync::OnceLock<SinkLogger> = std::sync::OnceLock::new();
+    if LOGGER.set(SinkLogger(Arc::from(sink))).is_err() {
+        return;
+    }
+    let Some(logger) = LOGGER.get() else { return };
     if log::set_logger(logger).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
         // A panic in the core is otherwise only on stderr, which nobody sees
