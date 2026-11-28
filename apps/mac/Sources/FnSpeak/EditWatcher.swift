@@ -34,6 +34,9 @@ final class EditWatcher {
 
     private var watch: Watch?
     private var timer: Timer?
+    /// Bumped by every `watch`, so a snapshot still pending for an earlier
+    /// dictation stands down instead of starting a second timer.
+    private var generation = 0
     private var activation: NSObjectProtocol?
 
     init() {
@@ -49,11 +52,14 @@ final class EditWatcher {
     /// Start watching `text`, which was just inserted into the focused field.
     func watch(_ text: String) {
         stop()
+        generation += 1
+        let current = generation
         let needle = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return }
         // Pasting lands asynchronously; look once the app has caught up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            self?.snapshot(needle)
+            guard let self, self.generation == current else { return }
+            self.snapshot(needle)
         }
     }
 
@@ -81,6 +87,7 @@ final class EditWatcher {
             lastCheck: now,
             lastRegion: nil
         )
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
     }
 
