@@ -28,6 +28,8 @@ use crate::AppState;
 
 /// How long the app has to collect a finished Google sign-in.
 const CLAIM_TTL_MS: i64 = 5 * 60 * 1000;
+/// The shared client only bounds connecting, so cap the whole exchange.
+const TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Verifiers start with this, so `/v1/auth/verify` can tell them from emailed links.
 pub const VERIFIER_PREFIX: &str = "fsg_";
 
@@ -129,6 +131,7 @@ async fn finish(state: &AppState, q: CallbackQuery) -> Result<String, String> {
     let resp = state
         .http
         .post(&cfg.token_url)
+        .timeout(TOKEN_TIMEOUT)
         .header("content-type", "application/x-www-form-urlencoded")
         .body(body)
         .send()

@@ -8,6 +8,7 @@
 //! lost to a cleanup problem: if the model is off, fails or times out, the raw
 //! transcript is returned.
 
+use axum::body::Bytes;
 use axum::extract::multipart::{Multipart, MultipartRejection};
 use axum::extract::State;
 use axum::Json;
@@ -46,7 +47,7 @@ pub async fn dictate(
     let stt = state.config.stt.as_ref().ok_or_else(|| ApiError::Unavailable("hosted dictation isn't set up on this server".into()))?;
     let mut multipart = multipart.map_err(|_| ApiError::bad("send the dictation as multipart/form-data"))?;
 
-    let mut audio: Option<Vec<u8>> = None;
+    let mut audio: Option<Bytes> = None;
     let mut context = DictateContext::default();
     while let Some(field) = multipart.next_field().await.map_err(|_| ApiError::bad("couldn't read the upload"))? {
         match field.name() {
@@ -55,7 +56,7 @@ pub async fn dictate(
                 if bytes.len() > MAX_AUDIO_BYTES {
                     return Err(ApiError::bad("audio is too large"));
                 }
-                audio = Some(bytes.to_vec());
+                audio = Some(bytes);
             }
             Some("context") => {
                 let bytes = field.bytes().await.map_err(|_| ApiError::bad("couldn't read the context"))?;
@@ -103,9 +104,13 @@ async fn cleaned(state: &AppState, raw: &str, ctx: DictateContext) -> Option<Str
     (!text.is_empty()).then_some(text)
 }
 
-async fn transcribe(state: &AppState, stt: &SttConfig, audio: Vec<u8>, vocabulary: &[String]) -> ApiResult<String> {
-    let file =
-        reqwest::multipart::Part::bytes(audio).file_name("audio.wav").mime_str("audio/wav").map_err(|e| ApiError::Internal(e.into()))?;
+async fn transcribe(state: &AppState, stt: &SttConfig, audio: Bytes, vocabulary: &[String]) -> ApiResult<String> {
+    // Hand the upload's buffer straight to reqwest rather than copying it.
+    let len = audio.len() as u64;
+    let file = reqwest::multipart::Part::stream_with_length(audio, len)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")
+        .map_err(|e| ApiError::Internal(e.into()))?;
     let mut form = reqwest::multipart::Form::new().part("file", file).text("model", stt.model.clone());
     if let Some(prompt) = vocabulary_prompt(vocabulary) {
         form = form.text("prompt", prompt);
