@@ -80,12 +80,18 @@ pub async fn add(
     if terms.is_empty() || terms.len() > MAX_TERMS_PER_REQUEST {
         return Err(ApiError::bad(format!("send 1 to {MAX_TERMS_PER_REQUEST} terms")));
     }
-    let mut added = Vec::new();
+    // Check every term before writing any, so a bad one doesn't leave the
+    // request half applied.
+    let mut cleaned = Vec::with_capacity(terms.len());
     for raw in terms {
         let term = raw.split_whitespace().collect::<Vec<_>>().join(" ");
         if term.is_empty() || term.chars().count() > MAX_TERM_CHARS {
             return Err(ApiError::bad(format!("terms must be 1 to {MAX_TERM_CHARS} characters")));
         }
+        cleaned.push(term);
+    }
+    let mut added = Vec::new();
+    for term in cleaned {
         let id = new_id();
         let n = state
             .db
