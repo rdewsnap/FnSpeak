@@ -83,11 +83,32 @@ final class MeetingAudio: NSObject, MicLender {
             lastLevel = [:]
         }
 
+        try startMicEngine()
+        lock.withLock {
+            isRunning = true
+            run += 1
+        }
+        startPadding()
+        watchOutput()
+        AudioRecorder.lender = self
+    }
+
+    /// Starts the mic engine, with echo cancellation only when the call is
+    /// coming out of something the mic can hear.
+    private func startMicEngine() throws {
+        // Echo cancellation ducks every other app's sound, the call included,
+        // and puts the Mac's microphone in a voice mode the call app hears
+        // too. Over headphones there's no echo to cancel, so leave it off.
+        let route = OutputRoute.current()
+        micRoute = Self.outputKey()
+        let attempts = route.mayEcho ? [true, true, false] : [false]
+        if !route.mayEcho { Log.info("Meeting: sound is going to headphones or Bluetooth, so no echo cancellation") }
+
         // Echo cancellation sometimes fails to come up (Bluetooth headsets,
         // another app holding the mic). Try it twice, then record without it
         // so the meeting still starts.
         var failure: Error?
-        for echoCancelling in [true, true, false] {
+        for echoCancelling in attempts {
             do {
                 try startEngine(echoCancelling: echoCancelling)
                 failure = nil
@@ -98,12 +119,97 @@ final class MeetingAudio: NSObject, MicLender {
             }
         }
         if let failure { throw failure }
-        lock.withLock {
-            isRunning = true
-            run += 1
+    }
+
+    private func stopMicEngine() {
+        mic.inputNode.removeTap(onBus: 0)
+        mic.stop()
+        try? mic.inputNode.setVoiceProcessingEnabled(false)
+        mic.reset()
+    }
+
+    // MARK: - Output changes
+
+    private var outputListener: AudioObjectPropertyListenerBlock?
+    /// The output whose headphones/speakers switch is being watched.
+    private var watchedOutput: AudioDeviceID = 0
+    private var sourceListener: AudioObjectPropertyListenerBlock?
+    /// The output the mic engine was last started for.
+    private var micRoute = ""
+
+    private static func outputKey() -> String {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = address(kAudioHardwarePropertyDefaultOutputDevice)
+        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device)
+        let route = OutputRoute.current()
+        return "\(device) \(route.transport ?? 0) \(route.dataSource ?? 0)"
+    }
+
+    private static func address(_ selector: AudioObjectPropertySelector,
+                                _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    /// Plugging in or pulling out headphones changes whether the mic can
+    /// hear the call, and stops the engine besides, so restart the mic for
+    /// the new output.
+    private func watchOutput() {
+        guard outputListener == nil else { return }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.outputChanged() }
+        var addr = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, listener) == noErr {
+            outputListener = listener
         }
-        startPadding()
-        AudioRecorder.lender = self
+        watchDataSource()
+    }
+
+    /// Some Macs switch headphones and speakers on the same device.
+    private func watchDataSource() {
+        unwatchDataSource()
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device) == noErr,
+              device != 0 else { return }
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.outputChanged() }
+        var source = Self.address(kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput)
+        if AudioObjectAddPropertyListenerBlock(device, &source, .main, listener) == noErr {
+            watchedOutput = device
+            sourceListener = listener
+        }
+    }
+
+    private func unwatchDataSource() {
+        if let listener = sourceListener {
+            var source = Self.address(kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput)
+            AudioObjectRemovePropertyListenerBlock(watchedOutput, &source, .main, listener)
+        }
+        sourceListener = nil
+        watchedOutput = 0
+    }
+
+    private func unwatchOutput() {
+        if let listener = outputListener {
+            var addr = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, listener)
+        }
+        outputListener = nil
+        unwatchDataSource()
+    }
+
+    /// On the main queue.
+    private func outputChanged() {
+        guard lock.withLock({ isRunning }) else { return }
+        watchDataSource()
+        guard Self.outputKey() != micRoute else { return }
+        Log.info("Meeting: sound output changed, restarting the microphone")
+        stopMicEngine()
+        do {
+            try startMicEngine()
+        } catch {
+            Log.error("Meeting: microphone didn't restart after the output changed (\(error.localizedDescription))")
+        }
     }
 
     private func startEngine(echoCancelling: Bool) throws {
@@ -252,12 +358,8 @@ final class MeetingAudio: NSObject, MicLender {
             tapStartedAt = nil
             return taken
         }
-        if wasRunning {
-            mic.inputNode.removeTap(onBus: 0)
-            mic.stop()
-            try? mic.inputNode.setVoiceProcessingEnabled(false)
-            mic.reset()
-        }
+        unwatchOutput()
+        if wasRunning { stopMicEngine() }
         stream?.stopCapture { _ in }
         if #available(macOS 14.2, *), let tap = tap as? SystemAudioTap {
             tap.stop()

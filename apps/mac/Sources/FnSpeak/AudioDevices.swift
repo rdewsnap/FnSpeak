@@ -115,6 +115,47 @@ enum AudioDevices {
     }
 }
 
+/// Where the Mac's sound is going, as far as echo is concerned.
+struct OutputRoute: Equatable {
+    let transport: UInt32?
+    /// The built-in output's current source: headphones or speakers.
+    let dataSource: UInt32?
+
+    private static let headphones = UInt32(0x6864_706E) // 'hdpn'
+
+    /// Whether the microphone can hear what's playing. Headphones in the
+    /// jack and Bluetooth (almost always earbuds or a headset) can't; the
+    /// Mac's speakers, a display's speakers, USB and anything unknown might.
+    var mayEcho: Bool {
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return dataSource != Self.headphones
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return false
+        default: return true
+        }
+    }
+
+    /// The system's current output.
+    static func current() -> OutputRoute {
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device) == noErr,
+              device != 0 else { return OutputRoute(transport: nil, dataSource: nil) }
+        func number(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> UInt32? {
+            var value: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+            return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr ? value : nil
+        }
+        return OutputRoute(
+            transport: number(kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal),
+            dataSource: number(kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput))
+    }
+}
+
 /// Live input level for the settings preview. Audio is measured and dropped.
 final class MicLevelMeter: ObservableObject {
     @Published private(set) var level: Float = 0
