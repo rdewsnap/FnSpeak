@@ -592,7 +592,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateAgenda()
         guard meetings.phase == .idle else { return overlay.setMeetingPrompt(nil) }
         if let call = detectedCall, call.end > Date(), !dismissedPrompts.contains(call.id) {
-            let prompt = Overlay.MeetingPrompt(id: call.id, title: call.title, when: "", action: "Record", detected: true)
+            // The icon of what the call is in: the service a call off the calendar is
+            // named after, or the call link on the calendar event.
+            let icon = JoinLink.service(fromCallTitle: call.title).flatMap(JoinLink.icon(forService:))
+                ?? UpcomingMeetings.shared.meetings.first { $0.id.hasPrefix(call.id + "@") }?.serviceIcon
+            let prompt = Overlay.MeetingPrompt(id: call.id, title: call.title, when: "", action: "Record", detected: true, icon: icon)
             return overlay.setMeetingPrompt(prompt, action: { [weak self] in
                 self?.dismissedPrompts.insert(call.id)
                 self?.meetings.requestStart(title: call.title)

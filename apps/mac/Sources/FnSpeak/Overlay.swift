@@ -53,8 +53,14 @@ final class Overlay {
         let action: String
         /// A call app is in use, as opposed to a meeting coming up.
         let detected: Bool
-        /// The icon of the app the call opens in, shown beside the button.
+        /// The icon of the app the call is in or opens in, beside the name.
         var icon: NSImage? = nil
+
+        /// The small line over the name: "On a call?", "On now" or "Starts in 5 min".
+        static func heading(detected: Bool, when: String) -> String {
+            if detected { return "On a call?" }
+            return when == "now" ? "On now" : "Starts \(when)"
+        }
     }
 
     final class Model: ObservableObject {
@@ -316,6 +322,18 @@ final class Overlay {
         model.scale = scale
         let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
         host.frame = NSRect(origin: .zero, size: NSSize(width: panelSize.width * scale, height: panelSize.height * scale))
+        return host
+    }
+
+    /// For DevTools: the idle pill offering a meeting.
+    static func previewView(prompt: MeetingPrompt, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
+        let model = Model()
+        model.alignment = alignment
+        model.state = .idle
+        model.scale = scale
+        model.prompt = prompt
+        let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: panelSize.width * scale, height: 120 * scale))
         return host
     }
 
@@ -721,43 +739,68 @@ private struct PillView: View {
         }
     }
 
-    /// The idle pill with a meeting to offer: what it is, and one button.
+    /// The idle pill with a meeting to offer, on two lines: a small heading
+    /// with the dismiss button, then the call's icon and name beside a
+    /// larger button to record it.
     private func promptPill(_ prompt: Overlay.MeetingPrompt) -> some View {
+        let scale = model.scale
         let title = prompt.title.count > 30 ? String(prompt.title.prefix(29)) + "…" : prompt.title
-        return HStack(spacing: 8 * model.scale) {
-            Image(systemName: prompt.detected ? "record.circle" : "calendar")
-                .foregroundStyle(.white.opacity(0.7))
-            Text(prompt.detected ? "On a call? \(title)" : "\(title) · \(prompt.when)").lineLimit(1)
-            Button { model.promptAction?() } label: {
-                HStack(spacing: 5 * model.scale) {
+        let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
+        return VStack(alignment: .leading, spacing: 4 * scale) {
+            HStack(spacing: 6 * scale) {
+                Text(Overlay.MeetingPrompt.heading(detected: prompt.detected, when: prompt.when))
+                    .font(.system(size: 10.5 * scale, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer(minLength: 0)
+                Button { model.dismissPrompt?() } label: {
+                    Image(systemName: "xmark").font(.system(size: 8.5 * scale, weight: .bold))
+                        .frame(width: 16 * scale, height: 16 * scale)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.55))
+                .help("Not this one")
+            }
+            HStack(spacing: 8 * scale) {
+                Group {
                     if let icon = prompt.icon {
                         Image(nsImage: icon).resizable().interpolation(.high)
-                            .frame(width: 14 * model.scale, height: 14 * model.scale)
+                    } else {
+                        Image(systemName: prompt.detected ? "phone.fill" : "calendar")
+                            .font(.system(size: 11 * scale))
+                            .foregroundStyle(.white.opacity(0.7))
                     }
-                    Text(prompt.action)
                 }
-            }
+                .frame(width: 18 * scale, height: 18 * scale)
+                Text(title)
+                    .font(.system(size: 12.5 * scale, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 4 * scale)
+                Button { model.promptAction?() } label: {
+                    HStack(spacing: 5 * scale) {
+                        Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale)
+                        Text(prompt.action).lineLimit(1).fixedSize()
+                    }
+                    .font(.system(size: 12.5 * scale, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 12 * scale)
+                    .padding(.vertical, 6 * scale)
+                    .background(Capsule().fill(Color.white))
+                    .contentShape(Capsule())
+                }
                 .buttonStyle(.plain)
-                .padding(.horizontal, 9 * model.scale)
-                .padding(.vertical, 3 * model.scale)
-                .background(Capsule().fill(Color.white.opacity(0.2)))
-            Button { model.dismissPrompt?() } label: {
-                Image(systemName: "xmark").font(.system(size: 9 * model.scale, weight: .bold))
-                    .frame(width: 16 * model.scale, height: 16 * model.scale)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.6))
-            .help("Not this one")
         }
-        .font(.system(size: 12 * model.scale, weight: .medium))
         .foregroundStyle(.white)
-        .padding(.leading, 12 * model.scale)
-        .padding(.trailing, 6 * model.scale)
-        .padding(.vertical, 5 * model.scale)
-        .background(Capsule().fill(Color.black))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
-        .contentShape(Capsule())
+        .padding(.leading, 12 * scale)
+        .padding(.trailing, 8 * scale)
+        .padding(.top, 7 * scale)
+        .padding(.bottom, 9 * scale)
+        .frame(minWidth: 220 * scale, alignment: .leading)
+        .fixedSize()
+        .background(shape.fill(Color.black))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .contentShape(shape)
         .reportsPillFrame()
         .padding(Overlay.edgeInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)

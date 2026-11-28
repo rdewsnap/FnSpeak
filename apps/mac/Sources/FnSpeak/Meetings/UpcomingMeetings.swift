@@ -119,6 +119,38 @@ enum JoinLink {
         return hosts.contains { lower.contains($0.match) }
     }
 
+    /// The service in a call noticed off the calendar, which is named
+    /// "<service> call" ("Google Meet call"); nil for any other title.
+    static func service(fromCallTitle title: String) -> String? {
+        guard title.hasSuffix(" call") else { return nil }
+        let name = String(title.dropLast(" call".count)).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+
+    /// A web address for a service that runs in the browser, so the icon of
+    /// whatever opens it (the browser) can be found.
+    static func webAddress(forService service: String) -> URL? {
+        guard let host = hosts.first(where: { $0.name == service && !$0.match.contains("zoom") })?.match else { return nil }
+        return URL(string: "https://" + host)
+    }
+
+    /// The icon for a service by name: its own app when installed, the
+    /// browser for a web service, else a running app with that name.
+    static func icon(forService service: String) -> NSImage? {
+        if let hit = icons[service] { return hit }
+        let workspace = NSWorkspace.shared
+        var image: NSImage?
+        if let app = apps[service]?.lazy.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) }).first {
+            image = workspace.icon(forFile: app.path)
+        } else if let url = webAddress(forService: service), let app = workspace.urlForApplication(toOpen: url) {
+            image = workspace.icon(forFile: app.path)
+        } else {
+            image = workspace.runningApplications.first { $0.localizedName == service }?.icon
+        }
+        if let image { icons[service] = image }
+        return image
+    }
+
     static func service(_ url: URL) -> String? {
         let lower = url.absoluteString.lowercased()
         return hosts.first { lower.contains($0.match) }?.name

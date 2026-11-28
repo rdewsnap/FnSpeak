@@ -163,6 +163,12 @@ enum DevTools {
             ("pill-pasted", { Overlay.previewView(state: .pasted, scale: 4) }),
             ("pill-learned", { Overlay.previewView(state: .learned("Learned \u{201C}pgvector\u{201D}"), scale: 4) }),
             ("pill-meeting", { Overlay.previewView(state: .meeting(since: Date().addingTimeInterval(-754)), alignment: .trailing, scale: 4) }),
+            ("pill-call-prompt", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
+                id: "call", title: "Google Meet call", when: "", action: "Record", detected: true,
+                icon: JoinLink.icon(forService: "Google Meet")), scale: 2) }),
+            ("pill-meeting-prompt", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
+                id: "next", title: "Weekly product sync", when: "in 5 min", action: "Join and Record", detected: false,
+                icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)), scale: 2) }),
             ("copy-bar-clear", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", clear: true) }),
             ("copy-bar-added", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", note: .added, clear: true) }),
             ("copy-bar-copied", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", copied: true, clear: true) }),
