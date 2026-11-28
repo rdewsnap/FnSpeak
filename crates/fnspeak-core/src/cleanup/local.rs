@@ -67,6 +67,10 @@ impl LlamaServer {
             }
         }
         reap_orphans(config);
+        // Built before the server is started, so failing here can't leave
+        // one running.
+        let health =
+            reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)).build().map_err(|e| CleanupError::Load(e.to_string()))?;
         let port = free_port()?;
         let mut command = Command::new(&config.server_binary);
         hide_console(&mut command);
@@ -87,8 +91,6 @@ impl LlamaServer {
             .map_err(|e| CleanupError::Load(format!("couldn't start llama-server: {e}")))?;
 
         let base_url = format!("http://127.0.0.1:{port}");
-        let health =
-            reqwest::blocking::Client::builder().timeout(Duration::from_secs(2)).build().map_err(|e| CleanupError::Load(e.to_string()))?;
         let started = Instant::now();
         loop {
             if let Ok(Some(status)) = child.try_wait() {
@@ -100,6 +102,8 @@ impl LlamaServer {
             }
             if started.elapsed() > config.load_timeout {
                 let _ = child.kill();
+                // Reap it, or it stays a zombie until the app quits.
+                let _ = child.wait();
                 return Err(CleanupError::Load("llama-server didn't become ready in time".into()));
             }
             sleep(Duration::from_millis(200));
@@ -177,8 +181,9 @@ pub struct LocalCleaner {
     model_name: String,
     last_used: Arc<Mutex<Instant>>,
     _keep_warm: KeepWarm,
-    // Declared last so the client and the keep-warm thread are dropped before
-    // the server stops.
+    // Declared last so it's reaped after the keep-warm thread is joined. Drop
+    // kills it first, so a ping in flight fails at once instead of holding
+    // the join for up to KEEP_WARM_TIMEOUT.
     _server: LlamaServer,
     /// The limit for a short dictation; `timeout_for` stretches it.
     timeout: Duration,
@@ -211,6 +216,14 @@ impl LocalCleaner {
         let last_used = Arc::new(Mutex::new(Instant::now()));
         let keep_warm = KeepWarm::spawn(inner.clone(), last_used.clone());
         Ok(LocalCleaner { inner, model_name, last_used, _keep_warm: keep_warm, _server: server, timeout: config.timeout })
+    }
+}
+
+impl Drop for LocalCleaner {
+    fn drop(&mut self) {
+        // The fields drop after this: the keep-warm join, then the server's
+        // own Drop, which kills again (harmless) and waits for it.
+        let _ = self._server.child.kill();
     }
 }
 
