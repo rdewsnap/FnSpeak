@@ -31,7 +31,18 @@ final class MeetingDetector: NSObject {
         "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox",
     ]
 
-    private static let browserCallTitles = ["Meet - ", "Meet – ", "meet.google.com", "Microsoft Teams", "Zoom Meeting", "Whereby"]
+    /// Window title pieces that mean a browser tab is in a call, and the
+    /// service each one is, so the call is named "Google Meet call" and not
+    /// after the browser.
+    private static let browserCallTitles: [(needle: String, service: String)] = [
+        ("Meet - ", "Google Meet"), ("Meet – ", "Google Meet"), ("meet.google.com", "Google Meet"),
+        ("Microsoft Teams", "Teams"), ("Zoom Meeting", "Zoom"), ("Whereby", "Whereby"),
+    ]
+
+    /// The call service a browser window title shows, or nil for any other tab.
+    static func browserCallService(title: String) -> String? {
+        browserCallTitles.first { title.contains($0.needle) }?.service
+    }
 
     private weak var controller: MeetingController?
     private let prefs = Preferences.shared
@@ -113,7 +124,7 @@ final class MeetingDetector: NSObject {
             case _ where Self.callApps.contains(id):
                 return name
             case _ where Self.browsers.contains(id):
-                if browserShowsCall(app) { return name }
+                if let service = browserCall(app) { return service }
             default:
                 continue
             }
@@ -127,41 +138,46 @@ final class MeetingDetector: NSObject {
         let front = workspace.frontmostApplication
         if let front, let id = front.bundleIdentifier {
             if Self.callApps.contains(id) { return front.localizedName ?? "a call" }
-            if Self.browsers.contains(id), browserShowsCall(front) { return front.localizedName ?? "your browser" }
+            if Self.browsers.contains(id), let service = browserCall(front) { return service }
         }
         // Not in front: only counts when something has the mic open.
         guard MeetingAudio.micInUseSomewhere else { return nil }
         for app in workspace.runningApplications {
             guard let id = app.bundleIdentifier else { continue }
             if Self.callApps.contains(id) { return app.localizedName ?? "a call" }
-            if Self.browsers.contains(id), browserShowsCall(app) { return app.localizedName ?? "your browser" }
+            if Self.browsers.contains(id), let service = browserCall(app) { return service }
         }
         return nil
     }
 
-    private func browserShowsCall(_ app: NSRunningApplication) -> Bool {
-        windowTitles(of: app, contain: Self.browserCallTitles)
+    /// The call service showing in one of the browser's windows, if any.
+    private func browserCall(_ app: NSRunningApplication) -> String? {
+        firstWindowTitle(of: app, mapping: Self.browserCallService(title:))
     }
 
-    /// Reads window titles through Accessibility, which FnSpeak already has for pasting.
     private func windowTitles(of app: NSRunningApplication, contain needles: [String]) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+        firstWindowTitle(of: app) { title in needles.contains(where: { title.contains($0) }) ? true : nil } != nil
+    }
+
+    /// Reads window titles through Accessibility, which FnSpeak already has
+    /// for pasting, and returns the first one `match` turns into a value.
+    private func firstWindowTitle<T>(of app: NSRunningApplication, mapping match: (String) -> T?) -> T? {
+        guard AXIsProcessTrusted() else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success,
-              let windows = value as? [AXUIElement] else { return false }
+              let windows = value as? [AXUIElement] else { return nil }
         for window in windows.prefix(20) {
             // The app element's timeout isn't inherited by its windows.
             AXUIElementSetMessagingTimeout(window, 0.25)
             var title: CFTypeRef?
             if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
-               let title = title as? String,
-               needles.contains(where: { title.contains($0) }) {
-                return true
+               let title = title as? String, let hit = match(title) {
+                return hit
             }
         }
-        return false
+        return nil
     }
 
     // MARK: - Notifications
