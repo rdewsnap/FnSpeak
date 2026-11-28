@@ -28,8 +28,12 @@ final class EngineController: ObservableObject {
 
     var isReady: Bool { status == .ready }
 
+    /// The core keeps the first log sink it's given and leaks every one
+    /// passed after it, so it gets exactly one.
+    private static let logSinkInstalled: Void = setLogSink(sink: CoreLogSink())
+
     func load() {
-        setLogSink(sink: CoreLogSink())
+        _ = Self.logSinkInstalled
         status = .loading
         let config: EngineConfig
         do {
@@ -240,6 +244,11 @@ final class EngineController: ObservableObject {
     ]
 
     func addTerms(_ terms: [String], source: TermSource, replacing: Bool = true) {
+        // `engine` is only safe to read on the main thread, and the indexers
+        // call this from background queues.
+        guard Thread.isMainThread else {
+            return DispatchQueue.main.async { self.addTerms(terms, source: source, replacing: replacing) }
+        }
         guard let engine, !terms.isEmpty else { return }
         queue.async {
             _ = replacing ? try? engine.replaceTerms(source: source, terms: terms) : try? engine.addTerms(source: source, terms: terms)
