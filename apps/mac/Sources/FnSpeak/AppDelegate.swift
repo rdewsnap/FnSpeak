@@ -483,6 +483,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if meetings.isRecording { statusItem.button?.image = MeetingStatusBadge.badge(statusItem.button?.image) }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A meeting that's recording gets finished first, so a quit or
+        // restart doesn't cut off its last stretch.
+        let waiting = meetings.finishBeforeQuit { sender.reply(toApplicationShouldTerminate: true) }
+        return waiting ? .terminateLater : .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
         PhoneLink.shared.shutdown()

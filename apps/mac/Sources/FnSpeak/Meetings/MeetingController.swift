@@ -311,6 +311,33 @@ final class MeetingController: NSObject, ObservableObject {
         }
     }
 
+    /// The app is quitting: stop a meeting that's recording and call `done`
+    /// once it's transcribed and summarized, or after `timeout`, whichever
+    /// comes first. Without this a quit drops the audio still queued and
+    /// leaves the meeting unfinished. Returns false when there's nothing to
+    /// wait for, and `done` isn't called.
+    func finishBeforeQuit(timeout: TimeInterval = 20, done: @escaping () -> Void) -> Bool {
+        guard phase == .recording || phase == .processing else { return false }
+        if phase == .recording {
+            Log.info("Meeting \(current?.id ?? 0): finishing before the app quits")
+            stop()
+        }
+        var called = false
+        var watch: AnyCancellable?
+        let finish = {
+            guard !called else { return }
+            called = true
+            watch?.cancel()
+            done()
+        }
+        watch = $phase.dropFirst().filter { $0 == .idle }.receive(on: DispatchQueue.main).sink { _ in finish() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            if !called { Log.info("Meeting: still finishing after \(Int(timeout)) s, quitting anyway") }
+            finish()
+        }
+        return true
+    }
+
     /// Meetings changed outside this controller (a sync pulled some); reload lists.
     func reloadAfterSync() { revision += 1 }
 
