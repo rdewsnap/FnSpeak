@@ -350,7 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .success(let dictation):
                 Log.info("Dictation ok: stt \(dictation.sttMs) ms after release (\(dictation.sttLiveMs) ms while talking), cleanup \(dictation.cleanupMs) ms (\(dictation.cleanerLabel)), \(Int(Date().timeIntervalSince(released) * 1000)) ms from release to text")
                 // Levels and counts only, never the words.
-                Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
+                Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), no speech \(dictation.noSpeech < 0 ? "n/a" : String(format: "%.2f", dictation.noSpeech)), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
                 let send = dictation.pressEnter && self.prefs.allowSendCommand
                 guard !dictation.insert.isEmpty else {
                     // "Send it" on its own sends what's already typed.

@@ -17,6 +17,12 @@ use std::sync::LazyLock;
 
 static FILLER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(u+m+|u+h+|u+h+m+|e+r+m*|a+h+|h+m+|m{2,})$").unwrap());
 
+/// `text` with back-to-back copies of a passage taken out, and nothing else
+/// changed: the loop step of [`filter`] on its own.
+pub(crate) fn without_loops(text: &str) -> String {
+    join(&collapse_loops(text.split_whitespace().map(Token::new).collect()))
+}
+
 /// Words that are legitimately doubled in normal speech ("had had", "that that"),
 /// or said twice to name a symbol ("dash dash force", "cd dot dot").
 const ALLOWED_REPEATS: &[&str] = &["had", "that", "very", "really", "so", "no", "bye", "ha", "yeah", "knock", "blah", "dash", "dot"];

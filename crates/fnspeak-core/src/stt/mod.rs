@@ -65,6 +65,12 @@ pub trait SttEngine: Send {
         let _ = preceding;
         self.transcribe(audio, hints)
     }
+
+    /// How sure the engine was, on its last transcription, that the clip
+    /// held no speech (0 to 1). For the log; `None` if it can't tell.
+    fn last_no_speech(&self) -> Option<f32> {
+        None
+    }
 }
 
 /// A 20 ms frame at or above this RMS level always counts as sound.
@@ -74,6 +80,15 @@ const SOUND_RMS: f32 = 0.003;
 /// whisper through in a quiet room and keeps a fan out in a noisy one.
 const SOUND_RMS_FLOOR: f32 = 0.0006;
 const SOUND_OVER_ROOM: f32 = 4.0;
+/// In a loud room the cap above sits under four times the room, and noise
+/// a little over the room (or the start sound racing the recorder) was
+/// counting as sound on silent presses. A frame never counts as sound
+/// unless it is at least this many times the room.
+const SOUND_OVER_LOUD_ROOM: f32 = 3.0;
+/// A frame this many times the room counts towards `voice_frames`: a
+/// lower line than sound, for judging how many words a clip could hold.
+/// A whisper barely clears the sound line but sits well above the room.
+const VOICE_OVER_ROOM: f32 = 1.5;
 const FRAME_SAMPLES: usize = SAMPLE_RATE as usize / 50;
 /// A clip needs this many frames of sound (160 ms, not necessarily in a
 /// row) to be worth transcribing.
@@ -99,6 +114,9 @@ pub struct SoundCheck {
     pub frames: usize,
     /// Frames at or above `threshold`.
     pub sound_frames: usize,
+    /// Frames at or above `VOICE_OVER_ROOM` times the room: speech too
+    /// soft to clear `threshold` still shows here.
+    pub voice_frames: usize,
     /// The room's level, from the clip's quietest frames (RMS).
     pub room: f32,
     /// The level a frame needed to count as sound (RMS).
@@ -117,10 +135,11 @@ impl std::fmt::Display for SoundCheck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}/{} frames over {:.4} (room {:.4}, loudest {:.4}), {}",
+            "{}/{} frames over {:.4}, {} voiced (room {:.4}, loudest {:.4}), {}",
             self.sound_frames,
             self.frames,
             self.threshold,
+            self.voice_frames,
             self.room,
             self.loudest,
             if self.silent() { "silent" } else { "sound" }
@@ -143,9 +162,11 @@ pub fn sound_check(audio: &[f32]) -> SoundCheck {
     // The 5th percentile: low enough to be room noise even when the speaker
     // barely paused, and not thrown by a few frames of digital silence.
     let room = sorted.get(sorted.len() / 20).copied().unwrap_or(0.0);
-    let threshold = (room * SOUND_OVER_ROOM).clamp(SOUND_RMS_FLOOR, SOUND_RMS);
+    let threshold = (room * SOUND_OVER_ROOM).clamp(SOUND_RMS_FLOOR, SOUND_RMS).max(room * SOUND_OVER_LOUD_ROOM);
+    let voice_line = (room * VOICE_OVER_ROOM).max(SOUND_RMS_FLOOR);
+    let voice_frames = levels.iter().filter(|l| **l >= voice_line).count();
     levels.retain(|l| *l >= threshold);
-    SoundCheck { frames, sound_frames: levels.len(), room, threshold, loudest }
+    SoundCheck { frames, sound_frames: levels.len(), voice_frames, room, threshold, loudest }
 }
 
 /// A clip whose loud frames stay under this RMS level counts as quiet.
@@ -196,14 +217,41 @@ const PHANTOM_PHRASES: &[&str] = &[
     "(music)",
 ];
 
-/// Clean up engine output: trim, and drop it entirely if it's a known
-/// phantom phrase from a short clip.
-pub fn sanitize(text: &str, audio_seconds: f32) -> String {
+/// A clip with fewer sound frames than this (0.4 s) is thin: a silent press
+/// with a click or the start sound in it, or a one-word reply.
+const THIN_FRAMES: usize = 20;
+/// Phantom phrases are dropped from any clip shorter than this.
+const PHANTOM_SECONDS: f32 = 3.0;
+/// Words a transcript may hold whatever the sound: "Send it." is two.
+const FREE_WORDS: f32 = 2.0;
+/// Words each frame of sound can carry on top: one per five frames, or ten
+/// words a second. Set from the bench: the densest real clip, a quiet
+/// LibriSpeech reading, needs 0.137 a frame (7.3 frames a word); normal
+/// dictation needs half that. A model talking over near-silence needs far
+/// more.
+const WORDS_PER_FRAME: f32 = 0.2;
+
+/// Clean up engine output for the clip it came from, measured by
+/// [`sound_check`]: trim, take out sound notes, and drop it entirely if it's
+/// a known phantom phrase from a short or thin clip, or holds more words
+/// than the sound in the clip could carry.
+pub fn sanitize(text: &str, sound: &SoundCheck) -> String {
     let text = text.trim();
-    if audio_seconds < 3.0 && PHANTOM_PHRASES.contains(&text.to_lowercase().as_str()) {
+    let seconds = sound.frames as f32 * FRAME_SAMPLES as f32 / SAMPLE_RATE as f32;
+    let thin = sound.sound_frames < THIN_FRAMES;
+    if (seconds < PHANTOM_SECONDS || thin) && PHANTOM_PHRASES.contains(&text.to_lowercase().as_str()) {
         return String::new();
     }
-    strip_sound_notes(text)
+    let text = strip_sound_notes(text);
+    let carried = sound.sound_frames.max(sound.voice_frames) as f32;
+    // Copies of a looped passage aren't counted: the speech model writes a
+    // real sentence out again and again over a pause, and the filter takes
+    // the copies out later.
+    let words = crate::filter::without_loops(&text).split_whitespace().count();
+    if words as f32 > FREE_WORDS + carried * WORDS_PER_FRAME {
+        return String::new();
+    }
+    text
 }
 
 /// Sounds the recognizer describes when it hears something that isn't
@@ -289,8 +337,17 @@ mod tests {
     fn silence_detection() {
         assert!(is_silent(&[]));
         assert!(is_silent(&vec![0.001; 16_000]));
+        assert!(!is_silent(&syllables(0.2)));
+        // A steady tone with no gaps is the room, however loud: a voice
+        // always drops back between syllables.
         let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
-        assert!(!is_silent(&tone));
+        assert!(is_silent(&tone));
+    }
+
+    /// A second of a tone that comes and goes like syllables: 120 ms on,
+    /// 80 ms off, in a quiet room.
+    fn syllables(level: f32) -> Vec<f32> {
+        (0..16_000).map(|i| if i % 3_200 < 1_920 { (i as f32 * 0.05).sin() * level } else { 0.0002 }).collect()
     }
 
     #[test]
@@ -298,10 +355,10 @@ mod tests {
         let quiet = sound_check(&vec![0.001; 16_000]);
         assert!(quiet.silent());
         assert_eq!((quiet.frames, quiet.sound_frames), (50, 0));
-        assert_eq!(quiet.to_string(), "0/50 frames over 0.0030 (room 0.0010, loudest 0.0010), silent");
-        let tone: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.3).collect();
-        let loud = sound_check(&tone);
-        assert!(!loud.silent() && loud.sound_frames == 50 && loud.loudest > 0.2);
+        assert_eq!(quiet.voice_frames, 0);
+        assert_eq!(quiet.to_string(), "0/50 frames over 0.0030, 0 voiced (room 0.0010, loudest 0.0010), silent");
+        let loud = sound_check(&syllables(0.3));
+        assert!(!loud.silent() && loud.sound_frames == 30 && loud.voice_frames == 30 && loud.loudest > 0.2, "{loud}");
         assert!(sound_check(&[]).silent());
     }
 
@@ -357,23 +414,124 @@ mod tests {
         assert!(matches!(raise_quiet(&[]), std::borrow::Cow::Borrowed(_)));
     }
 
-    #[test]
-    fn drops_phantoms_only_on_short_clips() {
-        assert_eq!(sanitize(" Thank you. ", 1.0), "");
-        assert_eq!(sanitize("Thank you.", 6.0), "Thank you.");
-        assert_eq!(sanitize(" ship it ", 1.0), "ship it");
+    /// A measurement as the log prints it: `sound_frames/frames`, plus how
+    /// many frames rose over half the room again (`voice_frames`).
+    fn measured(sound_frames: usize, frames: usize, voice_frames: usize) -> SoundCheck {
+        SoundCheck { frames, sound_frames, voice_frames, room: 0.0012, threshold: 0.0036, loudest: 0.03 }
     }
+
+    /// A clip of constant level `room`, with `loud` frames at `level` from
+    /// the half-second mark.
+    fn room_with_burst(room: f32, seconds: f32, loud: usize, level: f32) -> Vec<f32> {
+        let mut clip = vec![room; (seconds * SAMPLE_RATE as f32) as usize];
+        let from = SAMPLE_RATE as usize / 2;
+        clip[from..from + loud * FRAME_SAMPLES].fill(level);
+        clip
+    }
+
+    /// Ten seconds of full speech.
+    fn speech() -> SoundCheck {
+        measured(500, 500, 500)
+    }
+
+    #[test]
+    fn drops_phantoms_on_short_clips() {
+        assert_eq!(sanitize(" Thank you. ", &measured(40, 50, 40)), "");
+        assert_eq!(sanitize("Thank you.", &measured(200, 300, 250)), "Thank you.");
+        assert_eq!(sanitize(" ship it ", &measured(40, 50, 40)), "ship it");
+    }
+
+    #[test]
+    fn drops_phantoms_on_thin_clips_of_any_length() {
+        // 4.7 s, 9/235 frames over the line, room 0.0012, loudest 0.0050:
+        // a silent press that came back "Thank you." and was typed.
+        assert_eq!(sanitize("Thank you.", &measured(9, 235, 12)), "");
+        assert_eq!(sanitize("Thanks for watching!", &measured(19, 400, 25)), "");
+        // Real words on the same thin clip are kept for the next rule to judge.
+        assert_eq!(sanitize("Ship it.", &measured(9, 235, 12)), "Ship it.");
+    }
+
+    #[test]
+    fn drops_more_words_than_the_sound_could_carry() {
+        // 2.0 s, 24/100: nine words in under half a second of sound.
+        assert_eq!(sanitize("What is the difference between the PR and the PR?", &measured(24, 100, 30)), "");
+        // 4.7 s, 9 frames of sound: a whole sentence in a breath.
+        assert_eq!(sanitize("So, you can see the camera on the camera.", &measured(9, 235, 12)), "");
+    }
+
+    #[test]
+    fn short_real_replies_always_survive() {
+        assert_eq!(sanitize("Yes.", &measured(12, 60, 12)), "Yes.");
+        assert_eq!(sanitize("Send it.", &measured(15, 70, 15)), "Send it.");
+        assert_eq!(sanitize("No.", &measured(8, 40, 8)), "No.");
+    }
+
+    #[test]
+    fn normal_speech_is_kept() {
+        // 8.3 s, 221/415 frames, a real dictation from the log: 11 words.
+        let said = "Okay so the sound check now logs every press we make.";
+        assert_eq!(sanitize(said, &measured(221, 415, 300)), said);
+        // Six words in 29 frames is as dense as the densest real clips in the
+        // bench (quiet LibriSpeech readings), so the word count alone can't
+        // call it a phantom: it is kept here, and Whisper's thin-clip
+        // handling is what stands between it and the cursor.
+        assert_eq!(sanitize("You can do whatever you want.", &measured(29, 150, 29)), "You can do whatever you want.");
+        // A whisper: few frames clear the sound line, but most stand well
+        // over the room. Taken from the quiet-whisper bench set's densest clip.
+        let whispered = "and the old man went on saying the same thing over and over while the boy sat still";
+        assert_eq!(sanitize(whispered, &measured(18, 260, 150)), whispered);
+    }
+
+    #[test]
+    fn a_looped_real_sentence_is_left_for_the_filter() {
+        // Whisper wrote this quiet-normal bench clip (8.2 s, 229/410 frames
+        // of sound) out seven times over; the filter takes the copies out
+        // later, so the words aren't lost here.
+        let once = "For one long moment he paused, stupid, agape, with utter amazement, then leaned dizzily against the tree.";
+        let looped = [once; 7].join(" ");
+        assert_eq!(sanitize(&looped, &measured(229, 410, 274)), looped);
+    }
+
+    #[test]
+    fn gate_is_stricter_only_when_the_room_is_loud() {
+        // A loud room (0.0013): frames at 0.0035 are under three times the
+        // room, so they are no longer sound.
+        let loud_room = sound_check(&room_with_burst(0.0013, 3.0, 20, 0.0035));
+        assert!((loud_room.threshold - 0.0039).abs() < 1e-6, "{loud_room}");
+        assert!(loud_room.silent(), "{loud_room}");
+        // A quiet room keeps the old line: four times the room, capped at 0.003.
+        let quiet_room = sound_check(&room_with_burst(0.0006, 3.0, 20, 0.0035));
+        assert!((quiet_room.threshold - 0.0024).abs() < 1e-6, "{quiet_room}");
+        assert!(!quiet_room.silent(), "{quiet_room}");
+        let mid_room = sound_check(&room_with_burst(0.0009, 3.0, 20, 0.0035));
+        assert!((mid_room.threshold - 0.003).abs() < 1e-6, "{mid_room}");
+    }
+
+    #[test]
+    fn a_burst_in_a_loud_room_passes_the_gate_but_not_sanitize() {
+        // Room 0.0012 with 9 frames at 0.0045 (the start sound racing the
+        // recorder): 0.0045 clears three times the room, so the gate lets
+        // it through to the speech model...
+        let burst = sound_check(&room_with_burst(0.0012, 4.7, 9, 0.0045));
+        assert!(!burst.silent(), "{burst}");
+        assert_eq!((burst.sound_frames, burst.voice_frames), (9, 9));
+        // ...and what the model makes of it is dropped.
+        assert_eq!(sanitize("Thank you.", &burst), "");
+        assert_eq!(sanitize("You can do whatever you want, all day long.", &burst), "");
+        assert_eq!(sanitize("Yes.", &burst), "Yes.");
+    }
+
     #[test]
     fn sound_notes_are_dropped_and_speech_is_kept() {
-        assert_eq!(sanitize("*sad music* Eventually it's going to be Ed.", 9.0), "Eventually it's going to be Ed.");
+        assert_eq!(sanitize("*sad music* Eventually it's going to be Ed.", &speech()), "Eventually it's going to be Ed.");
         assert_eq!(
-            sanitize("and automatically create *makes a lot of money* portal accounts", 9.0),
+            sanitize("and automatically create *makes a lot of money* portal accounts", &speech()),
             "and automatically create portal accounts"
         );
-        assert_eq!(sanitize("[BLANK_AUDIO]", 9.0), "");
-        assert_eq!(sanitize("Yes. (laughs) I know. [music]", 9.0), "Yes. I know.");
+        assert_eq!(sanitize("[BLANK_AUDIO]", &speech()), "");
+        assert_eq!(sanitize("Yes. (laughs) I know. [music]", &speech()), "Yes. I know.");
         for said in ["Send it (the long one) to Sam.", "Rate it 4 * 5 * 6.", "See section [3] and item [a1].", "Two times * three."] {
-            assert_eq!(sanitize(said, 9.0), said);
+            assert_eq!(sanitize(said, &speech()), said);
         }
     }
 }

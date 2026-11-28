@@ -45,7 +45,7 @@ use fnspeak_core::speakers::{
     cosine, fingerprinted, split_words, window_starts, LabellerConfig, SecondPassConfig, SherpaEmbedder, Span, SpeakerLabeller,
     VoiceEmbedder, VoiceLabeller, MAX_SPEAKERS, MIN_FINGERPRINT_MS, NEW_VOICE_MS, SECOND_PASS_MIN_MS, SPEAKER_MATCH_THRESHOLD, WINDOW_MS,
 };
-use fnspeak_core::stt::{is_silent, sanitize, ParakeetConfig, ParakeetEngine, SttEngine, SttHints, TimedWord, SAMPLE_RATE};
+use fnspeak_core::stt::{sanitize, sound_check, ParakeetConfig, ParakeetEngine, SttEngine, SttHints, TimedWord, SAMPLE_RATE};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -347,7 +347,8 @@ fn utterances(
 /// One utterance through the speech model, as a meeting would: silence
 /// isn't sent, and what comes back is tidied the same way.
 fn transcribe(stt: &mut Option<Box<dyn SttEngine>>, args: &Args, audio: &[f32]) -> Result<(String, Vec<TimedWord>)> {
-    if is_silent(audio) {
+    let sound = sound_check(audio);
+    if sound.silent() {
         return Ok((String::new(), Vec::new()));
     }
     if stt.is_none() {
@@ -360,7 +361,7 @@ fn transcribe(stt: &mut Option<Box<dyn SttEngine>>, args: &Args, audio: &[f32]) 
         });
     }
     let (text, words) = stt.as_mut().unwrap().transcribe_timed(audio, &SttHints::default())?;
-    let tidy = sanitize(&text, audio.len() as f32 / SAMPLE_RATE as f32);
+    let tidy = sanitize(&text, &sound);
     let words = if tidy == text { words } else { Vec::new() };
     Ok((tidy, words))
 }

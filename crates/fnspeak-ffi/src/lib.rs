@@ -328,6 +328,9 @@ pub struct Dictation {
     pub sound_check: String,
     /// Vocabulary terms the speech model was prompted with, -1 if it wasn't run.
     pub prompt_terms: i32,
+    /// The speech model's own guess that there was no speech (0 to 1), the
+    /// highest across the clip's pieces; -1 if it wasn't run or can't tell.
+    pub no_speech: f32,
 }
 
 impl From<DictationResult> for Dictation {
@@ -349,6 +352,7 @@ impl From<DictationResult> for Dictation {
             total_ms: r.timings.total_ms,
             sound_check: r.sound.map(|s| s.to_string()).unwrap_or_default(),
             prompt_terms: r.prompt_terms.map_or(-1, |n| n as i32),
+            no_speech: r.no_speech.unwrap_or(-1.0),
         }
     }
 }

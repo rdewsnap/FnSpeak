@@ -16,7 +16,7 @@ use crate::filter::{filter, join_conjunction_sentences};
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
-use crate::stt::{is_silent, sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use crate::stt::{sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -117,6 +117,10 @@ pub struct DictationResult {
     /// How many vocabulary terms the speech model was prompted with.
     #[serde(skip)]
     pub prompt_terms: Option<usize>,
+    /// The speech engine's own guess that there was no speech (0 to 1),
+    /// the highest across the clip's pieces, for the log.
+    #[serde(skip)]
+    pub no_speech: Option<f32>,
 }
 
 pub struct Pipeline {
@@ -215,18 +219,22 @@ impl Pipeline {
 
         let sound = sound_check(audio);
         let mut prompt_terms = None;
+        let mut no_speech = None;
         let raw = if sound.silent() {
             String::new()
         } else {
             let hints = self.dictation_hints(ctx)?;
             prompt_terms = Some(hints.vocabulary.len());
-            sanitize(&self.stt.transcribe(audio, &hints)?, seconds)
+            let heard = self.stt.transcribe(audio, &hints)?;
+            no_speech = self.stt.last_no_speech();
+            sanitize(&heard, &sound)
         };
         let stt_ms = started.elapsed().as_millis() as u64;
 
         let mut result = self.clean(&raw, ctx)?;
         result.sound = Some(sound);
         result.prompt_terms = prompt_terms;
+        result.no_speech = no_speech;
         result.timings.stt_ms = stt_ms;
         result.timings.total_ms = started.elapsed().as_millis() as u64;
         self.record(&result, ctx, (seconds * 1000.0) as i64);
@@ -269,7 +277,7 @@ impl Pipeline {
         let mut result = match answer {
             Ok(answer) => {
                 log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
-                let raw = sanitize(&answer.raw, seconds);
+                let raw = sanitize(&answer.raw, &sound);
                 let text = if answer.cleaned { Some(answer.text) } else { None };
                 let previous = self.cleaner.replace(Box::new(HostCleaner { text, send: self.send_command }));
                 let result = self.clean(&raw, ctx);
@@ -280,13 +288,15 @@ impl Pipeline {
             }
             Err(e) => {
                 log::info!("cloud: dictating on this Mac instead after {host_ms} ms: {e}");
-                let raw = sanitize(&self.stt.transcribe(audio, &hints)?, seconds);
+                let raw = sanitize(&self.stt.transcribe(audio, &hints)?, &sound);
+                let no_speech = self.stt.last_no_speech();
                 let stt_ms = started.elapsed().as_millis() as u64;
                 let mode = std::mem::replace(&mut self.mode, CleanupMode::FilterOnly);
                 let result = self.clean(&raw, ctx);
                 self.mode = mode;
                 let mut result = result?;
                 result.cloud_fallback = Some(e.code().into());
+                result.no_speech = no_speech;
                 result.timings.stt_ms = stt_ms;
                 result
             }
@@ -323,6 +333,7 @@ impl Pipeline {
             ahead: None,
             tried_ahead: false,
             live_stt: Duration::ZERO,
+            no_speech: None,
         })
     }
 
@@ -339,10 +350,10 @@ impl Pipeline {
     /// word of the raw transcript starts if the speech engine can tell.
     /// The words are exactly the raw transcript's, or there are none.
     pub fn transcribe_verbatim_timed(&mut self, audio: &[f32], context: &str) -> Result<(String, String, Vec<TimedWord>), PipelineError> {
-        if is_silent(audio) {
+        let sound = sound_check(audio);
+        if sound.silent() {
             return Ok((String::new(), String::new(), Vec::new()));
         }
-        let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let mut hints = self.speech_hints(context)?;
         // A meeting is other people talking, about anything. A contact the
         // meeting has nothing to do with only gives the speech model a name
@@ -355,7 +366,7 @@ impl Pipeline {
         // The names the model may still echo are the ones it has ever been
         // shown, not only this turn's.
         let known: Vec<String> = hints.vocabulary.iter().cloned().chain(contacts).collect();
-        let raw = sanitize(&heard, seconds);
+        let raw = sanitize(&heard, &sound);
         let mut words = if words_match(&raw, &words) { words } else { Vec::new() };
         let (raw, dropped) = strip_name_tag(&raw, &known);
         if dropped > 0 && !words.is_empty() {
@@ -433,6 +444,7 @@ impl Pipeline {
             timings: Timings::default(),
             sound: None,
             prompt_terms: None,
+            no_speech: None,
         };
         if raw.trim().is_empty() {
             return Ok(result);
@@ -629,6 +641,8 @@ pub struct DictationSession {
     /// The current pause has had its go at `ahead`, whether or not it worked.
     tried_ahead: bool,
     live_stt: Duration,
+    /// The highest no-speech reading from the speech engine so far.
+    no_speech: Option<f32>,
 }
 
 struct Ahead {
@@ -706,15 +720,18 @@ impl DictationSession {
         self.commit();
         let tail = &self.audio[self.cut..];
         let mut raw = self.committed.clone();
-        if !done_ahead && !is_silent(tail) {
+        let tail_sound = sound_check(tail);
+        if !done_ahead && !tail_sound.silent() {
             let text = pipeline.stt.transcribe_continuing(tail, &self.hints, &raw)?;
-            join(&mut raw, &sanitize(&text, seconds(tail)));
+            self.note_no_speech(pipeline);
+            join(&mut raw, &sanitize(&text, &tail_sound));
         }
         let stt_ms = started.elapsed().as_millis() as u64;
 
         let mut result = pipeline.clean(&raw, &self.ctx)?;
         result.sound = Some(sound_check(&self.audio));
         result.prompt_terms = Some(self.hints.vocabulary.len());
+        result.no_speech = self.no_speech;
         result.timings.stt_ms = stt_ms;
         result.timings.stt_live_ms = self.live_stt.as_millis() as u64;
         result.timings.total_ms = started.elapsed().as_millis() as u64;
@@ -726,17 +743,25 @@ impl DictationSession {
     /// on it yet.
     fn transcribe_ahead(&mut self, pipeline: &mut Pipeline, end: usize) -> Result<(), PipelineError> {
         let chunk = &self.audio[self.cut..end];
-        if is_silent(chunk) {
+        let sound = sound_check(chunk);
+        if sound.silent() {
             self.ahead = Some(Ahead { end, text: String::new() });
             return Ok(());
         }
         let started = Instant::now();
         let text = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
         self.live_stt += started.elapsed();
+        self.note_no_speech(pipeline);
         // On failure nothing is kept, and `finish` tries the audio again.
-        let text = sanitize(&text?, seconds(chunk));
+        let text = sanitize(&text?, &sound);
         self.ahead = Some(Ahead { end, text });
         Ok(())
+    }
+
+    fn note_no_speech(&mut self, pipeline: &Pipeline) {
+        if let Some(reading) = pipeline.stt.last_no_speech() {
+            self.no_speech = Some(self.no_speech.map_or(reading, |n| n.max(reading)));
+        }
     }
 
     /// Settle on what was transcribed ahead: the next chunk starts after it.
@@ -917,8 +942,11 @@ mod tests {
         Pipeline::new(Box::new(FixedTranscript(transcript.into())), vocab, mode)
     }
 
+    /// Four seconds of something voice-like, enough sound for the longest
+    /// test sentence: a tone that dips between syllables. A steady tone
+    /// with no dips counts as the room.
     fn speech() -> Vec<f32> {
-        (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect()
+        tone(4.0)
     }
 
     fn with_snippet(mut p: Pipeline, trigger: &str, text: &str) -> Pipeline {
@@ -1095,8 +1123,10 @@ mod tests {
         (Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Raw), preceding)
     }
 
+    /// Dips to a fifth between syllables (120 ms on, 80 ms down): never
+    /// quiet enough to read as a pause, but not steady like a fan either.
     fn tone(seconds: f32) -> Vec<f32> {
-        (0..(seconds * 16_000.0) as usize).map(|i| (i as f32 * 0.05).sin() * 0.2).collect()
+        (0..(seconds * 16_000.0) as usize).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect()
     }
 
     fn quiet(seconds: f32) -> Vec<f32> {
@@ -1178,6 +1208,56 @@ mod tests {
         let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
         feed(&mut p, &mut s, &[tone(1.2), quiet(0.6), tone(1.0)].concat());
         assert_eq!(s.finish(&mut p).unwrap().raw, "Ship it.");
+    }
+
+    #[test]
+    fn session_keeps_short_chunks_of_real_speech() {
+        // Transcribed ahead at the pause, from that chunk alone.
+        let (mut p, preceding) = chunked(vec!["Send the draft to Sam."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.2), quiet(0.6)].concat());
+        assert_eq!(s.finish(&mut p).unwrap().raw, "Send the draft to Sam.");
+        assert_eq!(preceding.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_drops_chunks_with_more_words_than_sound() {
+        let long = "What is the difference between the PR and the PR, really?";
+        // A chunk transcribed ahead at a pause.
+        let (mut p, preceding) = chunked(vec![long]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.0), quiet(0.6)].concat());
+        assert_eq!(s.finish(&mut p).unwrap().raw, "");
+        assert_eq!(preceding.lock().unwrap().len(), 1);
+        // The end, transcribed on release.
+        let (mut p, _) = chunked(vec![long]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(0.3), quiet(0.6)].concat());
+        assert_eq!(s.finish(&mut p).unwrap().raw, "");
+    }
+
+    /// Always hears `text`, and says how sure it was that there was no speech.
+    struct NoSpeech(f32);
+    impl crate::stt::SttEngine for NoSpeech {
+        fn name(&self) -> &'static str {
+            "no-speech"
+        }
+        fn transcribe(&mut self, _audio: &[f32], _hints: &SttHints) -> Result<String, SttError> {
+            Ok("ship it".into())
+        }
+        fn last_no_speech(&self) -> Option<f32> {
+            Some(self.0)
+        }
+    }
+
+    #[test]
+    fn the_engines_no_speech_reading_reaches_the_result() {
+        let mut p = Pipeline::new(Box::new(NoSpeech(0.42)), VocabIndex::in_memory().unwrap(), CleanupMode::Raw);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().no_speech, Some(0.42));
+        assert_eq!(p.dictate(&quiet(1.0), &DictationContext::default()).unwrap().no_speech, None);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.2), quiet(0.6), tone(1.0)].concat());
+        assert_eq!(s.finish(&mut p).unwrap().no_speech, Some(0.42));
     }
 
     #[test]

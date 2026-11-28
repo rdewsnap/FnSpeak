@@ -100,8 +100,10 @@ fn pipeline(transcript: &str) -> Pipeline {
     p
 }
 
+/// Four seconds of a tone that dips between syllables: a steady tone counts
+/// as the room, and a second of sound is too little for a long sentence.
 fn speech() -> Vec<f32> {
-    (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.2).collect()
+    (0..64_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect()
 }
 
 #[test]
