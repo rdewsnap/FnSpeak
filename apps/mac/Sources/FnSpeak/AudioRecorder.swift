@@ -199,6 +199,8 @@ final class AudioRecorder {
         }
         Log.debug("Recording ended after \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest level \(String(format: "%.2f", loudest))")
         if borrowing {
+            // Info, not debug: dictating mid-meeting is new and worth seeing go wrong.
+            Log.info("Dictation during a meeting: \(audio.count * 1000 / 16_000) ms of audio from the meeting's microphone over \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest \(String(format: "%.2f", loudest))\(Self.lender == nil ? ", meeting had ended" : "")")
             Self.lender?.endLoan()
             borrowing = false
         } else {

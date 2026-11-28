@@ -394,8 +394,21 @@ final class MeetingAudio: NSObject, MicLender {
     private func handleMic(_ buffer: AVAudioPCMBuffer) {
         guard let out = micResampler?.convert(buffer) else { return }
         let borrower = lock.withLock { loan }
-        borrower?(out)
-        deliver(.mic, out)
+        guard let borrower else { return deliver(.mic, out) }
+        borrower(out)
+        // Words dictated mid-meeting are for the app in front, not the call:
+        // the meeting hears silence, same length so its timing holds.
+        deliver(.mic, Self.silence(like: out))
+    }
+
+    /// A buffer of zeros as long as `buffer`.
+    static func silence(like buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        guard let quiet = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return buffer }
+        quiet.frameLength = buffer.frameLength
+        for channel in 0..<Int(buffer.format.channelCount) {
+            quiet.floatChannelData?[channel].update(repeating: 0, count: Int(buffer.frameLength))
+        }
+        return quiet
     }
 
     private func handleSystem(_ sampleBuffer: CMSampleBuffer) {
