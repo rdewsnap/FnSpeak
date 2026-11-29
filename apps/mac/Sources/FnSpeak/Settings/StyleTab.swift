@@ -48,7 +48,7 @@ struct StyleTab: View {
                     }
                 }
                 AddAppMenu(title: "Add app…", excluding: Set(prefs.styleOverrides.keys)) {
-                    prefs.styleOverrides[$0] = (AppCategory.of($0)?.defaultStyle ?? .prose).rawValue
+                    prefs.styleOverrides[$0] = (AppCategory.of($0)?.defaultStyle ?? .professional).rawValue
                 }
             }
         }
@@ -63,7 +63,7 @@ struct StyleTab: View {
 
     private func overrideBinding(_ bundleId: String) -> Binding<WritingStyle> {
         Binding(
-            get: { WritingStyle(rawValue: prefs.styleOverrides[bundleId] ?? "") ?? .prose },
+            get: { WritingStyle(rawValue: prefs.styleOverrides[bundleId] ?? "") ?? .professional },
             set: { prefs.styleOverrides[bundleId] = $0.rawValue }
         )
     }
