@@ -40,6 +40,18 @@ enum InsertionMemory {
         return LastInsert(text: last.text, ageMs: UInt64(max(0, now.timeIntervalSince(last.at)) * 1000))
     }
 
+    /// Whether the cursor is still right after the remembered dictation, in
+    /// its field, with nothing selected. The field was read when the key
+    /// went down; this is checked again just before the full stop is
+    /// replaced, in case the user clicked elsewhere meanwhile.
+    static func stillAfterLast(appId: String) -> Bool {
+        guard let last, matches(last, appId: appId, now: Date()),
+              let field = ContextReader.focusedTextElement(), CFEqual(last.field, field),
+              let value = ContextReader.value(of: field),
+              let selection = ContextReader.selection(in: field), selection.length == 0 else { return false }
+        return ContextReader.around(value as NSString, selection: selection).0.hasSuffix(last.text)
+    }
+
     /// Same app, recent, and not FnSpeak's own windows (the notes bar
     /// takes dictations its own way).
     static func matches(_ entry: Entry, appId: String, now: Date) -> Bool {

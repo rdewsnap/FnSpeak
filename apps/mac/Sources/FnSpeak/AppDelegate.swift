@@ -386,13 +386,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     InsertionMemory.forget()
                     return self.copyBar.show(standalone.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
-                TextInserter.insert(dictation.insert, bundleId: context.appId, replacingPrevious: Int(dictation.deleteBefore))
+                // The full stop is only replaced if the cursor is still right after it.
+                let carriesOn = dictation.deleteBefore > 0
+                    && InsertionMemory.stillAfterLast(appId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+                let typed = dictation.deleteBefore > 0 && !carriesOn ? standalone : dictation.insert
+                if dictation.deleteBefore > 0, !carriesOn { Log.debug("Cursor: moved since the key went down, so the last dictation was left as it was") }
+                TextInserter.insert(typed, bundleId: context.appId, replacingPrevious: carriesOn ? 1 : 0)
                 if send { TextInserter.pressReturn() }
-                InsertionMemory.remember(dictation.insert, appId: context.appId, field: ContextReader.focusedTextElement())
+                InsertionMemory.remember(typed, appId: context.appId, field: ContextReader.focusedTextElement())
                 // The raw swap puts back the full stop the comma replaced.
-                self.lastInsert = (dictation.insert, context.appId, dictation.deleteBefore > 0 ? ". " + dictation.raw : dictation.raw)
+                self.lastInsert = (typed, context.appId, carriesOn ? ". " + dictation.raw : dictation.raw)
                 // Snippet text isn't something the user dictated; edits to it teach nothing.
-                if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(dictation.insert) }
+                if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(typed) }
                 RecentDictations.shared.add(dictation.text)
                 self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? standalone.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
             case .failure(let error):

@@ -37,10 +37,10 @@ pub fn fit_dictation(text: &str, breaks: &str, raw: &str, ctx: &DictationContext
     let style = ctx.style();
     // The speaker trailed off mid-clause: the sentence isn't over, and the
     // next dictation carries it on.
-    let text = if trails_off(raw) { without_stop(text) } else { text.to_string() };
-    let mut fitted = if continues_last(ctx, &text) {
+    let text = if trails_off(raw) { left_open(text) } else { text.to_string() };
+    let continued = if continues_last(ctx, &text) { ctx.text_before.strip_suffix('.') } else { None };
+    let mut fitted = if let Some(before) = continued {
         // The full stop FnSpeak typed last becomes a comma.
-        let before = &ctx.text_before[..ctx.text_before.len() - 1];
         Fitted { insert: format!(",{}", fit_start(&text, &format!("{before},"), style, may_lowercase)), delete_before: 1 }
     } else {
         Fitted { insert: fit_start(&text, &ctx.text_before, style, may_lowercase), delete_before: 0 }
@@ -56,13 +56,106 @@ pub fn fit_dictation(text: &str, breaks: &str, raw: &str, ctx: &DictationContext
 /// Words that only start with a capital because they started the
 /// dictation. Not names, months or anything else that keeps its capital.
 const LOWERCASE_MID_SENTENCE: &[&str] = &[
-    "a", "an", "the", "and", "but", "or", "so", "then", "also", "because", "which", "that", "this", "these", "those", "it", "its", "we",
-    "you", "they", "he", "she", "to", "for", "with", "in", "on", "at", "of", "if", "when", "while", "maybe", "just", "not", "is", "are",
-    "was", "were", "can", "will", "should", "would", "could", "my", "our", "your", "their", "there", "here", "what", "how", "why",
-    "where", "who", "do", "does", "did", "have", "has", "had", "his", "her", "them", "me", "all", "some", "every", "each", "both",
-    "everything", "everyone", "nothing", "someone", "something", "now", "today", "yesterday", "tomorrow", "suddenly", "still", "even",
-    "only", "actually", "after", "before", "since", "once", "until", "unless", "although", "though", "as", "let's", "no", "yes",
-    "yeah", "well", "oh", "please",
+    "a",
+    "an",
+    "the",
+    "and",
+    "but",
+    "or",
+    "so",
+    "then",
+    "also",
+    "because",
+    "which",
+    "that",
+    "this",
+    "these",
+    "those",
+    "it",
+    "its",
+    "we",
+    "you",
+    "they",
+    "he",
+    "she",
+    "to",
+    "for",
+    "with",
+    "in",
+    "on",
+    "at",
+    "of",
+    "if",
+    "when",
+    "while",
+    "maybe",
+    "just",
+    "not",
+    "is",
+    "are",
+    "was",
+    "were",
+    "can",
+    "will",
+    "should",
+    "would",
+    "could",
+    "my",
+    "our",
+    "your",
+    "their",
+    "there",
+    "here",
+    "what",
+    "how",
+    "why",
+    "where",
+    "who",
+    "do",
+    "does",
+    "did",
+    "have",
+    "has",
+    "had",
+    "his",
+    "her",
+    "them",
+    "me",
+    "all",
+    "some",
+    "every",
+    "each",
+    "both",
+    "everything",
+    "everyone",
+    "nothing",
+    "someone",
+    "something",
+    "now",
+    "today",
+    "yesterday",
+    "tomorrow",
+    "suddenly",
+    "still",
+    "even",
+    "only",
+    "actually",
+    "after",
+    "before",
+    "since",
+    "once",
+    "until",
+    "unless",
+    "although",
+    "though",
+    "as",
+    "let's",
+    "no",
+    "yes",
+    "yeah",
+    "well",
+    "oh",
+    "please",
 ];
 
 /// The start of the fit, all that raw mode gets: a separating space after
@@ -157,6 +250,18 @@ fn without_stop(text: &str) -> String {
     }
 }
 
+/// `text` without the full stop the cleanup put after a word the speaker
+/// trailed off on, even one that looks like an initial ("a").
+fn left_open(text: &str) -> String {
+    let trimmed = text.trim_end();
+    match trimmed.strip_suffix('.') {
+        Some(body) if !body.ends_with('.') && body.rsplit(char::is_whitespace).next().is_some_and(dangles) => {
+            format!("{body}{}", &text[trimmed.len()..])
+        }
+        _ => without_stop(text),
+    }
+}
+
 /// A word no sentence ends on: "into", "the", "should".
 fn dangles(word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase();
@@ -177,8 +282,23 @@ pub fn trails_off(raw: &str) -> bool {
 /// Words that open a clause that can't stand alone. Matched at the start
 /// of the clause, with a space after.
 const SUBORDINATORS: &[&str] = &[
-    "while", "when", "whenever", "if", "because", "although", "though", "even though", "even if", "after", "before", "since", "once",
-    "as soon as", "as long as", "until", "unless",
+    "while",
+    "when",
+    "whenever",
+    "if",
+    "because",
+    "although",
+    "though",
+    "even though",
+    "even if",
+    "after",
+    "before",
+    "since",
+    "once",
+    "as soon as",
+    "as long as",
+    "until",
+    "unless",
 ];
 
 /// Words that start a sentence of their own after a clause, not the rest
@@ -191,7 +311,9 @@ const NOT_A_MAIN_CLAUSE: &[&str] = &["and", "but", "or", "so", "also", "because"
 /// that only got its full stop by ending a dictation. Not in code.
 pub fn continues_last(ctx: &DictationContext, text: &str) -> bool {
     let Some(last) = &ctx.last_insert else { return false };
-    if ctx.style() == Style::Code || last.age_ms > CONTINUE_WITHIN_MS || !ctx.text_before.ends_with(&last.text) {
+    // Only ever the full stop it ends with is replaced, nothing after it.
+    if ctx.style() == Style::Code || last.age_ms > CONTINUE_WITHIN_MS || !last.text.ends_with('.') || !ctx.text_before.ends_with(&last.text)
+    {
         return false;
     }
     if !unfinished_clause(&last.text) || text.contains('\n') {
@@ -200,7 +322,9 @@ pub fn continues_last(ctx: &DictationContext, text: &str) -> bool {
     // The new text is the main clause: a statement that starts with a word.
     let first_sentence = text.split_inclusive(['.', '?', '!']).next().unwrap_or("");
     let first_word: String = text.chars().take_while(|c| c.is_alphabetic()).collect::<String>().to_lowercase();
-    text.starts_with(char::is_alphanumeric) && !first_sentence.trim_end().ends_with('?') && !NOT_A_MAIN_CLAUSE.contains(&first_word.as_str())
+    text.starts_with(char::is_alphanumeric)
+        && !first_sentence.trim_end().ends_with('?')
+        && !NOT_A_MAIN_CLAUSE.contains(&first_word.as_str())
 }
 
 /// One sentence, opened with a capitalised subordinator, with no comma
@@ -286,7 +410,12 @@ mod tests {
             assert_eq!(first, plain("Also, how much awareness do I have into"), "{style:?}");
         }
         // Casual's tidy already took the stop off; nothing more to do.
-        assert_eq!(fit("Also, how much awareness do I have into", raw, &styled(Style::Casual, "", "")).insert, "Also, how much awareness do I have into");
+        assert_eq!(
+            fit("Also, how much awareness do I have into", raw, &styled(Style::Casual, "", "")).insert,
+            "Also, how much awareness do I have into"
+        );
+        // "a" trails off like any other word, though it looks like an initial.
+        assert_eq!(fit("I need a.", "I need a...", &ctx("", "")).insert, "I need a");
         // "…" and a modal count too.
         assert_eq!(fit("I think we should.", "I think we should…", &ctx("", "")).insert, "I think we should");
     }
@@ -353,6 +482,10 @@ mod tests {
         // The next dictation is a question, or starts a sentence of its own.
         assert_eq!(fit("What time is it?", "", &after_typing(clause, 1_000, clause)).delete_before, 0);
         assert_eq!(fit("And I saw a cow.", "", &after_typing(clause, 1_000, clause)).delete_before, 0);
+        // Only ever the full stop goes: not a space or line break typed after it.
+        for typed in ["While I was out. ", "While I was out.\n", "While I was out.\u{a0}", "While I was out.\u{2028}"] {
+            assert_eq!(fit("I saw a cow.", "", &after_typing(typed, 1_000, typed)).delete_before, 0, "{typed:?}");
+        }
         // The subordinator alone isn't a clause.
         assert_eq!(fit("I saw a cow.", "", &after_typing("Because.", 1_000, "Because.")).delete_before, 0);
         // Not in code.

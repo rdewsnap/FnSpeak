@@ -36,7 +36,8 @@ enum ContextReader {
         let text = value as NSString
         let selection = selection(in: focused) ?? NSRange(location: text.length, length: 0)
         (context.textBefore, context.textAfter) = around(text, selection: selection)
-        context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused)
+        // With something selected, the full stop isn't right before what gets replaced.
+        if selection.length == 0 { context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused) }
         return context
     }
 
