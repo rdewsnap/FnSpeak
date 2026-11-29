@@ -19,6 +19,8 @@ import SwiftUI
 ///   FNSPEAK_PREVIEW_MEETING=1     draw the app with a meeting about to start
 ///   FNSPEAK_PREVIEW_PLAN=1        draw the account page signed in, on a made-up plan
 ///   FNSPEAK_PREVIEW_PLAN=team     the same, owning a made-up team with its panel open
+///   FNSPEAK_SNAPSHOT_ONLY=pill    with FNSPEAK_SNAPSHOTS: only the pill and card
+///                                 previews, without loading the engine
 ///   FNSPEAK_SNAPSHOT_HEIGHT=1800  with FNSPEAK_SNAPSHOTS: draw settings pages that tall
 ///   FNSPEAK_PREVIEW_SIGNIN=1      draw the account page signed out, with Google on offer
 ///   FNSPEAK_PREVIEW_CALENDARS=1   draw Connectors with a made-up Google account
@@ -36,6 +38,10 @@ enum DevTools {
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         NSApp.setActivationPolicy(.regular)
+        // Just the pill and its card: no engine, no windows, done in seconds.
+        if ProcessInfo.processInfo.environment["FNSPEAK_SNAPSHOT_ONLY"] == "pill" {
+            return pill(directory: directory) { NSApp.terminate(nil) }
+        }
         download(into: directory) {
           let loadStarted = Date()
           engine.load()
@@ -139,25 +145,10 @@ enum DevTools {
             // The first meeting's Join and Transcribe buttons out, with Transcribe under the pointer.
             (.bottom, "agenda-buttons", "meeting", sample, later, ("a", "transcribe")),
         ]
-        func copyBar() {
-            let view = CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday? I'll send the notes over once the benchmarks finish running.")
-            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = view
-            window.orderFront(nil)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                    view.cacheDisplay(in: view.bounds, to: rep)
-                    try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("copy-bar.png"))
-                }
-                window.close()
-                overlay(0)
-            }
-        }
-        /// The pill mid-dictation and the copy bar, on a clear background,
+        /// The pill mid-dictation and the card, on a clear background,
         /// for artwork (the site's renders are made from these).
-        let overlays: [(String, () -> NSView)] = [
+        let sampleCard = "Can you ask Brian to review the pgvector migration and book it for Tuesday? I'll send the notes over once the benchmarks finish running."
+        var overlays: [(String, () -> NSView)] = [
             ("pill-listening", { Overlay.previewView(state: .listening(handsFree: false), level: 0.62, scale: 4) }),
             ("pill-listening-quiet", { Overlay.previewView(state: .listening(handsFree: false), level: 0.2, scale: 4) }),
             ("pill-live-words", { Overlay.previewView(state: .listening(handsFree: false), level: 0.55, live: Overlay.LiveWords(
@@ -179,10 +170,25 @@ enum DevTools {
                 icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)), scale: 2) }),
             ("pill-confirm-start", { Overlay.previewView(confirmation: Overlay.Confirmation(
                 heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe"), scale: 2) }),
-            ("copy-bar-clear", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", clear: true) }),
-            ("copy-bar-added", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", note: .added, clear: true) }),
-            ("copy-bar-copied", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", copied: true, clear: true) }),
+            ("pill-pasted-copy", { Overlay.previewView(state: .pasted, pastedCopy: true, scale: 4) }),
+            ("pill-pasted-copied", { Overlay.previewView(state: .pasted, pastedCopy: true, copied: true, scale: 4) }),
+            ("card-clear", { Overlay.previewView(card: sampleCard, alignment: .bottom, scale: 2) }),
+            ("card-added", { Overlay.previewView(card: sampleCard, alignment: .bottom, scale: 2, note: .added) }),
+            ("card-copied", { Overlay.previewView(card: sampleCard, alignment: .bottom, scale: 2, copied: true) }),
         ]
+        // The card in the pill's window on each edge, at the smallest and
+        // largest sizes, over a stand-in screen so its place shows.
+        for (alignment, edge) in [(Alignment.bottom, "bottom"), (.top, "top"), (.leading, "left"), (.trailing, "right")] {
+            for size in ["small", "large"] {
+                overlays.append(("card-\(edge)-\(size)", {
+                    Overlay.previewView(card: sampleCard, alignment: alignment, scale: Overlay.scale(size), backdrop: true)
+                }))
+            }
+        }
+        overlays.append(("card-long-large", {
+            Overlay.previewView(card: String(repeating: sampleCard + " ", count: 4), alignment: .trailing,
+                                scale: Overlay.scale("large"), backdrop: true)
+        }))
         func overlay(_ index: Int) {
             guard index < overlays.count else { return done() }
             let (name, make) = overlays[index]
@@ -204,7 +210,7 @@ enum DevTools {
             }
         }
         func shoot(_ index: Int) {
-            guard index < shots.count else { return copyBar() }
+            guard index < shots.count else { return overlay(0) }
             let (alignment, name, hovering, agenda, later, agendaHover) = shots[index]
             let view = Overlay.previewView(alignment: alignment, hovering: hovering, agenda: agenda, later: later,
                                            agendaHover: agendaHover)

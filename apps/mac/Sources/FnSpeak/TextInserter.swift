@@ -18,53 +18,93 @@ enum TextInserter {
     enum Target {
         /// A text field: insert.
         case field
-        /// Something that plainly isn't one (a button, a list, a picture).
+        /// Something that plainly isn't one (a button, a list, the desktop).
         case nothing
         /// Can't tell. Plenty of apps say little through Accessibility, so
-        /// this is treated as a field.
+        /// this is pasted into, with a way to copy the text if it went nowhere.
         case unknown
     }
 
-    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+    /// What to do with a finished dictation.
+    enum Delivery {
+        /// Into the text box.
+        case paste
+        /// Paste anyway, and offer Copy on the pill in case it went nowhere.
+        case pasteOfferingCopy
+        /// Nowhere to put it: open the card to copy it or keep it as a note.
+        case card
+    }
+
+    private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
     /// Roles an app reports when it isn't describing its contents at all
     /// (Electron and browsers until asked), or that may hold an editor.
     private static let vagueRoles: Set<String> = ["AXWindow", "AXApplication", "AXGroup", "AXUnknown", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
+    /// Apps checked to describe everything through Accessibility, whose only
+    /// text boxes report a text role. In these a vague role, or nothing
+    /// focused at all, means there is nowhere for text to go. Finder covers
+    /// the desktop: a scroll area holding a group, both "desktop". Checked
+    /// on macOS 15 by walking each app's whole tree: the only elements with
+    /// settable text were AXTextFields. Add an app only after doing the same.
+    static let describesItself: Set<String> = ["com.apple.finder", "com.apple.systempreferences"]
 
-    /// Whether there is somewhere for the text to go. Errs towards `.unknown`:
-    /// only an element that is clearly not editable counts as `.nothing`.
+    /// Whether there is somewhere for the text to go. Errs towards `.unknown`.
     static func target() -> Target {
         guard AXIsProcessTrusted() else { return .unknown }
+        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         var raw: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
-        guard result == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return .unknown }
+        guard result == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+            // Only a plain "nothing has focus" counts; a busy app that timed
+            // out may well have a text box focused.
+            let nothingFocused = result == .noValue || result == .success
+            return nothingFocused ? classify(role: nil, editableText: false, appId: frontmost) : .unknown
+        }
         // swiftlint:disable:next force_cast
         let element = raw as! AXUIElement
+        var pid: pid_t = 0
+        let appId = AXUIElementGetPid(element, &pid) == .success
+            ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? frontmost : frontmost
         var roleRaw: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRaw)
         guard let role = roleRaw as? String else { return .unknown }
-        if textRoles.contains(role) || role == "AXSecureTextField" { return .field }
+        return classify(role: role, editableText: !textRoles.contains(role) && hasEditableText(element), appId: appId)
+    }
+
+    /// The focused element's text can be set: a settable selection or a
+    /// settable value that is text or empty (a slider's value is settable too).
+    private static func hasEditableText(_ element: AXUIElement) -> Bool {
         for attribute in [kAXSelectedTextAttribute, kAXValueAttribute] {
             var settable: DarwinBoolean = false
             if AXUIElementIsAttributeSettable(element, attribute as CFString, &settable) == .success, settable.boolValue {
                 var value: CFTypeRef?
                 AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-                // A slider's value is settable too; only text counts.
-                if value == nil || value is String { return .field }
+                if value == nil || value is String { return true }
             }
         }
-        return vagueRoles.contains(role) ? .unknown : .nothing
+        return false
     }
 
-    /// Whether a finished dictation has nowhere to go. Besides the plain case,
-    /// this catches clicking out of the field mid-dictation: it began in a
-    /// text field and the same app now reports only something vague (its
-    /// window, a web page). A different app is left alone, since one that says
-    /// little through Accessibility may well have an editor focused.
-    static func hasNowhereToGo(started: Target, now: Target, sameApp: Bool) -> Bool {
+    /// The rule behind `target()`, without Accessibility. `role` is nil when
+    /// nothing reports focus; `appId` is the app that owns the element (or
+    /// the frontmost app when there is none).
+    static func classify(role: String?, editableText: Bool, appId: String?) -> Target {
+        let plain = appId.map(describesItself.contains) ?? false
+        guard let role else { return plain ? .nothing : .unknown }
+        if textRoles.contains(role) || editableText { return .field }
+        if vagueRoles.contains(role) { return plain ? .nothing : .unknown }
+        return .nothing
+    }
+
+    /// Where a finished dictation goes. Besides the plain cases, this catches
+    /// clicking out of the field mid-dictation: it began in a text field and
+    /// the same app now reports only something vague (its window, a web
+    /// page). A different app that says little may well have an editor
+    /// focused, so that is pasted into, with Copy on the pill.
+    static func delivery(started: Target, now: Target, sameApp: Bool) -> Delivery {
         switch now {
-        case .field: return false
-        case .nothing: return true
-        case .unknown: return started == .field && sameApp
+        case .field: return .paste
+        case .nothing: return .card
+        case .unknown: return started == .field && sameApp ? .card : .pasteOfferingCopy
         }
     }
 

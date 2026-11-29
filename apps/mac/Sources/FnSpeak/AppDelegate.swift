@@ -12,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let recorder = AudioRecorder()
     private let hotkeys = HotkeyMonitor()
     private let overlay = Overlay()
-    private let copyBar = CopyBar()
+    private lazy var copyBar = CopyBar(overlay: overlay)
     private var promptObserver: AnyCancellable?
     private var phaseObserver: AnyCancellable?
     private var agendaObserver: AnyCancellable?
@@ -371,11 +371,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Nowhere to put it: keep the text on screen to copy, rather
                 // than pasting into nothing and calling it done.
                 let sameApp = startFocus.pid != nil && startFocus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-                if TextInserter.hasNowhereToGo(started: startFocus.target, now: TextInserter.target(), sameApp: sameApp) {
-                    Log.info("Nothing to paste into; showing the copy bar")
+                let delivery = TextInserter.delivery(started: startFocus.target, now: TextInserter.target(), sameApp: sameApp)
+                if delivery == .card {
+                    Log.info("Nothing to paste into; opening the card")
                     RecentDictations.shared.add(dictation.text)
-                    self.copyBar.show(dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines))
-                    return self.overlay.show(.hidden)
+                    return self.copyBar.show(dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
                 TextInserter.insert(dictation.insert, bundleId: context.appId)
                 if send { TextInserter.pressReturn() }
@@ -383,7 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Snippet text isn't something the user dictated; edits to it teach nothing.
                 if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(dictation.insert) }
                 RecentDictations.shared.add(dictation.text)
-                self.overlay.show(.pasted)
+                self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
             case .failure(let error):
                 Log.error("Dictation failed: \(error.localizedDescription)")
                 self.overlay.show(.error(Overlay.reason(for: error)))

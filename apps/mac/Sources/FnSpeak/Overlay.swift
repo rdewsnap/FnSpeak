@@ -11,8 +11,12 @@ final class Overlay {
         case hidden
         case listening(handsFree: Bool)
         case working
-        /// Brief confirmation that the text was inserted.
+        /// Brief confirmation that the text was inserted. When it couldn't
+        /// tell there was a text box, it carries a Copy button for a while.
         case pasted
+        /// The dictation had nowhere to go: the pill opens into a card with
+        /// the text, Copy and Add to notes (see `CopyBar`).
+        case card
         /// A neutral note, e.g. "Dictation is paused".
         case message(String)
         /// Something went wrong; one line saying what.
@@ -206,6 +210,12 @@ final class Overlay {
         /// outside it lets clicks through to whatever is underneath.
         var hitFrame = CGRect.zero
         var hitFrameChanged: (() -> Void)?
+        /// What the card shows, while the state is `.card`.
+        var card: CopyBar.Model?
+        /// "Pasted" has a Copy button, and whether it has been used.
+        @Published var pastedCopy = false
+        @Published var pastedCopied = false
+        var copyPasted: (() -> Void)?
     }
 
     /// One thing the idle pill's menu can do.
@@ -409,9 +419,37 @@ final class Overlay {
     var isIdle: Bool {
         switch model.state {
         case .hidden, .pasted, .message, .error, .learned, .meeting, .idle: return true
-        case .listening, .working: return false
+        // The card is waiting to be used; a toast mustn't take its place.
+        case .listening, .working, .card: return false
         }
     }
+
+    /// Open the pill into the card, where the pill is.
+    func showCard(_ card: CopyBar.Model) {
+        model.card = card
+        show(.card)
+    }
+
+    /// Fold the card back, if it's still this one on show.
+    func hideCard(_ card: CopyBar.Model) {
+        guard isShowing(card: card) else { return }
+        show(.hidden)
+    }
+
+    func isShowing(card: CopyBar.Model) -> Bool {
+        model.state == .card && model.card === card && panel.isVisible
+    }
+
+    /// "Pasted", with a Copy button for `text` when the paste went in blind.
+    func showPasted(copying text: String?) {
+        pastedCopyText = text
+        show(.pasted)
+    }
+
+    /// Set just before showing "Pasted"; read and cleared by `show`.
+    private var pastedCopyText: String?
+    /// How long "Pasted" stays up with its Copy button.
+    static let pastedCopyLifetime: TimeInterval = 4
 
     func showLearned(_ text: String, undo: @escaping () -> Void) {
         model.undo = { [weak self] in
@@ -445,15 +483,33 @@ final class Overlay {
     /// For DevTools: the pill in one of its working states, on nothing, so it
     /// can be laid over other artwork.
     static func previewView(state: State, level: Float = 0, live: LiveWords = .none, alignment: Alignment = .bottom,
-                            scale: CGFloat = 1) -> NSView {
+                            pastedCopy: Bool = false, copied: Bool = false, scale: CGFloat = 1) -> NSView {
         let model = Model()
         model.alignment = alignment
         model.state = state
         model.level = level
         model.live = live
         model.scale = scale
+        model.pastedCopy = pastedCopy
+        model.pastedCopied = copied
         let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
         host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: renderSize.height * scale))
+        return host
+    }
+
+    /// For DevTools and tests: the card in the pill's window on one edge, the
+    /// window's full size, over a stand-in for a screen when `backdrop`.
+    static func previewView(card text: String, alignment: Alignment, scale: CGFloat, copied: Bool = false,
+                            note: CopyBar.NoteState = .idle, backdrop: Bool = false) -> NSView {
+        let model = Model()
+        model.alignment = alignment
+        model.scale = scale
+        model.card = CopyBar.previewModel(text: text, copied: copied, note: note)
+        model.state = .card
+        let view = PillView(model: model, open: false, hovering: nil, agenda: false)
+            .background(backdrop ? Color(white: 0.86) : Color.clear)
+        let host = NSHostingView(rootView: view)
+        host.frame = NSRect(origin: .zero, size: panelSize(for: alignment))
         return host
     }
 
@@ -575,10 +631,33 @@ final class Overlay {
         let token = hideToken
         // A new dictation starts with nothing heard; leaving listening clears it.
         if case .listening = state, case .listening = model.state {} else if !model.live.isEmpty { model.live = .none }
-        model.state = state
+        // Only "Pasted" from `showPasted` carries a Copy button.
+        let copyText = state == .pasted ? pastedCopyText : nil
+        pastedCopyText = nil
+        model.pastedCopy = copyText != nil
+        model.pastedCopied = false
+        model.copyPasted = copyText.map { text in { [weak self] in
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            guard let self else { return }
+            self.model.pastedCopied = true
+            // Long enough to see it worked.
+            self.expireState(self.hideToken, after: 0.9)
+        } }
+        if state == .card {
+            // The card grows out of the pill. It goes at once: whatever
+            // follows (often a new dictation) shouldn't sit under it.
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { model.state = state }
+        } else {
+            model.state = state
+        }
         switch state {
-        case .learned:
+        case .learned, .card:
             interactive = true
+        case .pasted:
+            model.undo = nil
+            interactive = copyText != nil
         case .meeting, .idle:
             model.undo = nil
             interactive = true
@@ -595,7 +674,7 @@ final class Overlay {
         // With the pill hidden, only problems and notes still appear.
         let position = prefs.overlayPosition
         switch state {
-        case .message, .error, .learned: break
+        case .message, .error, .learned, .card: break
         default: if position == "hidden" { return panel.orderOut(nil) }
         }
 
@@ -613,16 +692,24 @@ final class Overlay {
 
         let lifetime: TimeInterval?
         switch state {
-        case .pasted: lifetime = 0.6
+        case .pasted: lifetime = copyText == nil ? 0.6 : Self.pastedCopyLifetime
         case .message: lifetime = 2.5
         case .error, .learned: lifetime = 4
         default: lifetime = nil
         }
-        if let lifetime {
-            DispatchQueue.main.asyncAfter(deadline: .now() + lifetime) { [weak self] in
-                // A newer state replaces this one; only hide if nothing has.
-                if self?.hideToken == token { self?.show(.hidden) }
+        if let lifetime { expireState(token, after: lifetime) }
+    }
+
+    /// Hide the state shown under `token` after `delay`, unless a newer
+    /// state has replaced it. A Copy button on it waits for a pointer that's
+    /// reaching for it.
+    private func expireState(_ token: Int, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.hideToken == token else { return }
+            if self.model.pastedCopy, !self.model.pastedCopied, self.model.pointerInside {
+                return self.expireState(token, after: 1)
             }
+            self.show(.hidden)
         }
     }
 
@@ -767,6 +854,8 @@ private struct PillView: View {
                 idlePill
             } else if case .meeting(let since) = model.state {
                 meetingPill(since: since)
+            } else if model.state == .card, let card = model.card {
+                cardPill(card)
             } else {
                 pill
             }
@@ -1072,6 +1161,7 @@ private struct PillView: View {
             case .pasted:
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 Text("Pasted")
+                if model.pastedCopy { pastedCopyButton }
             case .message(let text):
                 Text(text).lineLimit(2)
             case .error(let text):
@@ -1084,7 +1174,7 @@ private struct PillView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.white.opacity(0.6))
                 .underline()
-            case .hidden, .idle, .meeting:
+            case .hidden, .idle, .meeting, .card:
                 EmptyView()
             }
         }
@@ -1103,6 +1193,49 @@ private struct PillView: View {
 }
 
 extension PillView {
+    /// The pill opened up into the card, against the same edge, growing
+    /// out from the spot the pill was in.
+    fileprivate func cardPill(_ card: CopyBar.Model) -> some View {
+        CopyBarView(model: card, scale: model.scale)
+            .reportsPillFrame()
+            .transition(.scale(scale: 0.2, anchor: growAnchor).combined(with: .opacity))
+            .padding(Overlay.edgeInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
+    }
+
+    /// The edge the pill rests on, which the card grows from.
+    private var growAnchor: UnitPoint {
+        switch model.alignment {
+        case .top: return .top
+        case .leading: return .leading
+        case .trailing: return .trailing
+        default: return .bottom
+        }
+    }
+
+    /// After a paste it couldn't be sure landed: one click puts the text on
+    /// the clipboard, in case it went nowhere.
+    fileprivate var pastedCopyButton: some View {
+        Button { model.copyPasted?() } label: {
+            HStack(spacing: 4 * model.scale) {
+                Image(systemName: model.pastedCopied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10 * model.scale, weight: .semibold))
+                Text(model.pastedCopied ? "Copied" : "Copy")
+            }
+            .foregroundStyle(.white.opacity(model.pastedCopied ? 0.6 : 0.9))
+            .padding(.horizontal, 7 * model.scale)
+            .padding(.vertical, 2 * model.scale)
+            .background(Capsule().fill(Color.white.opacity(model.pastedCopied ? 0.08 : 0.16)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Copy the text, in case it didn't go in")
+        // Its capsule reaches into the pill's padding rather than making
+        // the pill taller.
+        .padding(.vertical, -2 * model.scale)
+        .padding(.trailing, -6 * model.scale)
+    }
+
     /// A capsule, or a rounded card once there are words on two lines.
     fileprivate var pillBackground: RoundedRectangle {
         let words: Bool

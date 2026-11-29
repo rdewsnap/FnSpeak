@@ -4,9 +4,10 @@
 import AppKit
 import SwiftUI
 
-/// Shown on the right edge of the screen when a dictation had nowhere to go:
-/// the cleaned-up text, a button to copy it and one to keep it as a note. It
-/// never takes focus, so clicking into a field and pasting works straight away.
+/// When a dictation had nowhere to go, the pill opens up into a card where
+/// it sits: the cleaned-up text, a button to copy it and one to keep it as a
+/// note. It's drawn in the pill's own window, which never takes focus, so
+/// clicking into a field and pasting works straight away.
 final class CopyBar {
     final class Model: ObservableObject {
         @Published var text = ""
@@ -22,31 +23,19 @@ final class CopyBar {
     /// Saves the text as a note and reports whether it worked. Set by the app.
     var saveNote: ((String, @escaping (Bool) -> Void) -> Void)?
 
-    static let width: CGFloat = 320
     /// How long it waits to be used before it goes away by itself.
     private static let lifetime: TimeInterval = 60
 
+    private let overlay: Overlay
     private let model = Model()
-    private let panel: NSPanel
     private var token = 0
 
-    init() {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 200),
-                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(rootView: CopyBarView(model: model))
+    init(overlay: Overlay) {
+        self.overlay = overlay
         model.copy = { [weak self] in self?.copy() }
         model.addToNotes = { [weak self] in self?.addToNotes() }
         model.close = { [weak self] in self?.hide() }
     }
-
-    var isShown: Bool { panel.isVisible }
 
     func show(_ text: String) {
         token += 1
@@ -54,8 +43,7 @@ final class CopyBar {
         model.text = text
         model.copied = false
         model.note = .idle
-        place()
-        panel.orderFrontRegardless()
+        overlay.showCard(model)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.lifetime) { [weak self] in
             if self?.token == current { self?.hide() }
         }
@@ -63,7 +51,7 @@ final class CopyBar {
 
     func hide() {
         token += 1
-        panel.orderOut(nil)
+        overlay.hideCard(model)
     }
 
     private func copy() {
@@ -71,11 +59,7 @@ final class CopyBar {
         pb.clearContents()
         pb.setString(model.text, forType: .string)
         model.copied = true
-        token += 1
-        let current = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            if self?.token == current { self?.hide() }
-        }
+        hideSoon()
     }
 
     private func addToNotes() {
@@ -84,44 +68,40 @@ final class CopyBar {
         let shown = token
         saveNote(model.text) { [weak self] saved in
             DispatchQueue.main.async {
-                // A newer dictation may have taken the bar over while this one saved.
+                // A newer dictation may have taken the card over while this one saved.
                 guard let self, self.token == shown else { return }
                 self.model.note = saved ? .added : .failed
-                guard saved else { return }
-                self.token += 1
-                let current = self.token
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                    if self?.token == current { self?.hide() }
-                }
+                if saved { self.hideSoon() }
             }
         }
     }
 
-    /// On the right edge, centred top to bottom. With the pill parked on
-    /// that edge too, it sits just inside the pill instead of over it.
-    private func place() {
-        guard let host = panel.contentView else { return }
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
-        guard let area = screen?.visibleFrame else { return }
-        let height = min(host.fittingSize.height, area.height - 80)
-        let pillInset: CGFloat = Preferences.shared.overlayPosition == "right" ? 56 : 0
-        panel.setFrame(NSRect(x: area.maxX - Self.width - 12 - pillInset, y: area.midY - height / 2, width: Self.width, height: height), display: true)
+    /// Long enough to see it worked.
+    private func hideSoon() {
+        token += 1
+        let current = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            if self?.token == current { self?.hide() }
+        }
     }
 
-    /// For DevTools.
-    static func previewView(text: String, copied: Bool = false, note: NoteState = .idle, clear: Bool = false) -> NSView {
+    /// For DevTools and tests.
+    static func previewModel(text: String, copied: Bool = false, note: NoteState = .idle) -> Model {
         let model = Model()
         model.text = text
         model.copied = copied
         model.note = note
-        let host = NSHostingView(rootView: CopyBarView(model: model).padding(20).background(clear ? Color.clear : Color.gray))
-        host.frame = NSRect(origin: .zero, size: NSSize(width: width + 40, height: host.fittingSize.height))
-        return host
+        return model
     }
 }
 
-private struct CopyBarView: View {
+/// The card itself, in the pill's look: black, a hairline white rim, the
+/// prompts' small grey heading over the words, and the pill's white button.
+struct CopyBarView: View {
     @ObservedObject var model: CopyBar.Model
+    var scale: CGFloat = 1
+
+    static func width(_ scale: CGFloat) -> CGFloat { 300 * scale }
 
     private var noteLabel: String {
         switch model.note {
@@ -140,66 +120,74 @@ private struct CopyBarView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "text.cursor").font(.system(size: 11, weight: .semibold))
-                Text("No text box was selected").font(.system(size: 12, weight: .semibold))
+        let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
+        VStack(alignment: .leading, spacing: 6 * scale) {
+            HStack(spacing: 6 * scale) {
+                Image(systemName: "text.cursor").font(.system(size: 9.5 * scale, weight: .semibold))
+                Text("No text box was selected").font(.system(size: 10.5 * scale, weight: .semibold))
                 Spacer(minLength: 0)
                 Button { model.close() } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                    Image(systemName: "xmark").font(.system(size: 8.5 * scale, weight: .bold))
+                        .frame(width: 16 * scale, height: 16 * scale)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
             }
-            .foregroundStyle(.white.opacity(0.65))
+            .foregroundStyle(.white.opacity(0.55))
 
             ScrollView {
                 Text(model.text)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5 * scale, weight: .medium))
                     .foregroundStyle(.white)
-                    .textSelection(.enabled)
+                    .lineSpacing(1.5 * scale)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxHeight: 180)
+            .scrollIndicators(.never)
+            // About five lines, then it scrolls.
+            .frame(maxHeight: 92 * scale)
             .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
-                Button { model.copy() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: model.copied ? "checkmark" : "doc.on.doc")
-                        Text(model.copied ? "Copied" : "Copy")
+            HStack(spacing: 4 * scale) {
+                Spacer(minLength: 0)
+                Button { model.addToNotes() } label: {
+                    HStack(spacing: 5 * scale) {
+                        Image(systemName: noteIcon)
+                        Text(noteLabel).lineLimit(1).fixedSize()
                     }
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5 * scale, weight: .medium))
+                    .padding(.horizontal, 8 * scale)
+                    .padding(.vertical, 6 * scale)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.7))
+                .allowsHitTesting(model.note == .idle || model.note == .failed)
+                .help("Keep this as a note")
+
+                Button { model.copy() } label: {
+                    HStack(spacing: 5 * scale) {
+                        Image(systemName: model.copied ? "checkmark" : "doc.on.doc")
+                        Text(model.copied ? "Copied" : "Copy").lineLimit(1).fixedSize()
+                    }
+                    .font(.system(size: 12.5 * scale, weight: .semibold))
                     .foregroundStyle(.black)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 12 * scale)
+                    .padding(.vertical, 6 * scale)
                     .background(Capsule().fill(Color.white))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-
-                Button { model.addToNotes() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: noteIcon)
-                        Text(noteLabel)
-                    }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.white.opacity(0.18)))
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .allowsHitTesting(model.note == .idle || model.note == .failed)
-                .help("Keep this as a note")
             }
         }
-        .padding(14)
-        .frame(width: CopyBar.width)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .padding(.leading, 12 * scale)
+        .padding(.trailing, 8 * scale)
+        .padding(.top, 7 * scale)
+        .padding(.bottom, 8 * scale)
+        .frame(width: Self.width(scale))
+        .background(shape.fill(Color.black))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .contentShape(shape)
     }
 }
