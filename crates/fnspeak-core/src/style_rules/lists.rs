@@ -21,8 +21,10 @@ const LIST_NAME: &str = r"(?:[\w'’-]+\s+){0,3}?(?:check)?list";
 /// Lead-ins that are a list by their name.
 const NAMED: &str = r"things\s+to\s+(?:do|buy|pack|get|bring)|to-?dos|to\s+dos|ingredients|steps";
 /// What's being counted in "here are three things".
-const COUNTED: &str = r"things|items|steps|points|reasons|ideas|tasks|questions|changes|issues|updates|risks|bugs|problems|options|goals|priorities|takeaways|fixes|features|notes";
-const COUNTS: &[&str] = &["three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const COUNTED: &str = r"things|items|steps|points|reasons|ideas|tasks|questions|changes|issues|updates|risks|bugs|problems|options|goals|priorities|takeaways|fixes|features|requests|suggestions|requirements|notes";
+/// Counts from two. A comma list still needs three items.
+const COUNTS: &[&str] = &["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const CARDINALS: &[&str] = &["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 /// "Grocery list", "Here's the packing list", "Things to do today",
 /// "Ingredients for the cake".
@@ -37,7 +39,7 @@ static NAMED_LEAD: LazyLock<Regex> = LazyLock::new(|| {
 /// watch", with the number in group 1.
 static COUNT_LEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"(?i)^(?:(?:here(?:'s|’s|\s+is|\s+are)|there\s+are)\s+(?:the\s+)?|(?:can\s+you|could\s+you|please|let's|let’s|we\s+need\s+to|i\s+need\s+you\s+to|you\s+need\s+to)\s+(?:do|fix|handle|change|check|try)\s+|the\s+)?({}|[3-9]|10)\s+(?:more\s+)?(?:{COUNTED})\b(?:\s+[\w'’-]+){{0,5}}",
+        r"(?i)^(?:(?:here(?:'s|’s|\s+is|\s+are)|there\s+are)\s+(?:the\s+)?|(?:can\s+you|could\s+you|please|let's|let’s|we\s+need\s+to|i\s+need\s+you\s+to|you\s+need\s+to)\s+(?:do|fix|handle|change|check|try)\s+|(?:i|we)\s+(?:want|need|have|would\s+like|'d\s+like|’d\s+like)\s+|the\s+)?({}|[2-9]|10)\s+(?:more\s+)?(?:{COUNTED})\b(?:\s+[\w'’-]+){{0,5}}",
         COUNTS.join("|")
     ))
     .unwrap()
@@ -171,10 +173,22 @@ pub(super) fn apply(text: &str, style: Style, ctx: &DictationContext) -> String 
 }
 
 fn lay_out_line(line: &str, cue: Cue, checkboxes: bool, gap: &str) -> String {
+    if matches!(cue, Cue::Count | Cue::Loose) && line.starts_with("1. ") {
+        if let Some(split) = split_inline_numbers(line) {
+            return split;
+        }
+    }
     if line.trim().is_empty() || MARKED.is_match(line) {
         return line.to_string();
     }
     let sentences = sentences(line);
+    // Coding agents and notes also take items a sentence or more long.
+    // Ordinals first: after a count they mark the items themselves.
+    if matches!(cue, Cue::Count | Cue::Loose) {
+        if let Some(out) = spoken_ordinals(&sentences, cue).or_else(|| counted_sentences(&sentences, cue)) {
+            return out;
+        }
+    }
     for i in 0..sentences.len() {
         let found = parse(sentences[i], cue).map(|l| (l, i + 1)).or_else(|| {
             // The lead-in said as a sentence of its own: "Grocery list. Apples, ..."
@@ -211,6 +225,159 @@ fn lay_out_line(line: &str, cue: Cue, checkboxes: bool, gap: &str) -> String {
         return out;
     }
     line.to_string()
+}
+
+/// A count, then exactly that many sentences: "Here are three features I
+/// want. The pill should ... Lists should ... And I want ...". Each sentence
+/// is an item as said, however long; a leading "And" on the last one goes.
+fn counted_sentences(sentences: &[&str], cue: Cue) -> Option<String> {
+    for (i, sentence) in sentences.iter().enumerate() {
+        let Some((heading, n, first)) = count_lead_sentence(sentence) else { continue };
+        let mut items: Vec<String> = first.into_iter().chain(sentences[i + 1..].iter().map(|s| s.trim().to_string())).collect();
+        if n < 2 || items.len() != n {
+            return None;
+        }
+        if let Some(last) = items.last_mut() {
+            if let Some(rest) = strip_word(last, "and") {
+                *last = rest.to_string();
+            }
+        }
+        return numbered(&sentences[..i].concat(), Some(heading), items, cue);
+    }
+    None
+}
+
+/// A sentence that is only a count lead-in ("Here are three features I
+/// want."), or one with a colon after it and the first item after that
+/// ("I want three changes: the pill ..."). Returns the lead-in, the count
+/// and that first item.
+fn count_lead_sentence(sentence: &str) -> Option<(&str, usize, Option<String>)> {
+    let body = sentence.trim();
+    let caps = COUNT_LEAD.captures(body)?;
+    let lead = caps.get(0)?;
+    let after = body[lead.end()..].trim_start();
+    let n = count_of(&caps[1]);
+    match after {
+        "" | "." | ":" => Some((lead.as_str(), n, None)),
+        _ => {
+            let rest = after.strip_prefix(':')?.trim();
+            (!rest.is_empty()).then(|| (lead.as_str(), n, Some(rest.to_string())))
+        }
+    }
+}
+
+/// "First, ... Second, ... Third, ...", also "Firstly" and "Number one",
+/// and "One, ... Two, ..." after a count. An item runs until the next
+/// ordinal, over more than one sentence if it has to. Two or more, in order
+/// from first, and as many as a count before them says.
+fn spoken_ordinals(sentences: &[&str], cue: Cue) -> Option<String> {
+    let start = sentences.iter().enumerate().position(|(j, s)| {
+        let counted = j > 0 && count_lead_sentence(sentences[j - 1]).is_some_and(|(_, _, first)| first.is_none());
+        ordinal_marker(s, 0, counted).is_some()
+    })?;
+    let lead = start.checked_sub(1).and_then(|j| count_lead_sentence(sentences[j]).filter(|(_, _, first)| first.is_none()));
+    let counted = lead.is_some();
+    let mut items: Vec<String> = Vec::new();
+    for s in &sentences[start..] {
+        match ordinal_marker(s, items.len(), counted) {
+            Some(end) => items.push(s.trim()[end..].to_string()),
+            None => {
+                let item = items.last_mut()?;
+                item.push(' ');
+                item.push_str(s.trim());
+            }
+        }
+    }
+    if items.len() < 2 || lead.as_ref().is_some_and(|(_, n, _)| *n != items.len()) {
+        return None;
+    }
+    let intro_end = if counted { start - 1 } else { start };
+    numbered(&sentences[..intro_end].concat(), lead.map(|(h, _, _)| h), items, cue)
+}
+
+/// Where the item starts after the ordinal for position `n` at the start of
+/// `sentence`, if there is one.
+fn ordinal_marker(sentence: &str, n: usize, counted: bool) -> Option<usize> {
+    let body = sentence.trim();
+    let ordinal = *ORDINALS.get(n)?;
+    let cardinal = CARDINALS[n];
+    let adverb = format!("{ordinal}ly");
+    let number = format!("number {cardinal}");
+    let of_all = format!("{ordinal} of all");
+    let off = if n == 0 { "first off" } else { "" };
+    // (form, needs a comma after it, needs a count before it). A bare
+    // "first" needs its comma ("First time I ran it" is words), and a bare
+    // "one" a count as well.
+    let forms = [
+        (adverb.as_str(), false, false),
+        (number.as_str(), false, false),
+        (of_all.as_str(), false, false),
+        (off, false, false),
+        (ordinal, true, false),
+        (cardinal, true, true),
+    ];
+    for (word, needs_comma, needs_count) in forms {
+        if word.is_empty() || (needs_count && !counted) {
+            continue;
+        }
+        // Compared on the text itself, so every offset is one in `body`.
+        let Some(rest) = body.get(..word.len()).filter(|p| p.eq_ignore_ascii_case(word)).map(|_| &body[word.len()..]) else {
+            continue;
+        };
+        let after = rest.trim_start_matches([',', ':']);
+        if needs_comma && after.len() == rest.len() {
+            continue;
+        }
+        if !after.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let end = body.len() - after.trim_start().len();
+        return (end < body.len()).then_some(end);
+    }
+    None
+}
+
+/// "1. A. B. 2. C." as the model sometimes writes a list on one line: each
+/// number after a sentence's end, in order, starts a line of its own.
+fn split_inline_numbers(line: &str) -> Option<String> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut next = 2;
+    let mut from = 0;
+    while let Some(at) = line[from..].find(&format!(" {next}. ")).map(|i| from + i) {
+        if line[..at].ends_with(['.', '!', '?']) {
+            items.push(line[start..at].trim());
+            start = at + 1;
+            next += 1;
+        }
+        from = at + 1;
+    }
+    if items.is_empty() {
+        return None;
+    }
+    items.push(line[start..].trim());
+    Some(items.join("\n"))
+}
+
+/// The intro on its own line, the lead-in with a colon, then the items
+/// numbered with their own punctuation.
+fn numbered(intro: &str, heading: Option<&str>, items: Vec<String>, cue: Cue) -> Option<String> {
+    // Spoken code ("cd ../api.", "git push --force.") isn't a list item.
+    let code = |i: &String| CODE.is_match(i) && i.split_whitespace().count() < 4;
+    if items.iter().any(|i| i.trim().is_empty() || (cue == Cue::Count && code(i))) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if !intro.trim().is_empty() {
+        lines.push(intro.trim().to_string());
+    }
+    if let Some(h) = heading {
+        lines.push(format!("{}:", capitalize(h.trim_end_matches(['.', ':']))));
+    }
+    for (n, item) in items.iter().enumerate() {
+        lines.push(format!("{}. {}", n + 1, capitalize(item.trim())));
+    }
+    Some(lines.join("\n"))
 }
 
 /// Each sentence of `line` with the space after it. "Dr. Patel" and "J. R."
@@ -330,6 +497,9 @@ fn parse_items_after(lead: &str, rest: &str, cue: Cue) -> Option<List> {
         if let Some(prev) = items.last_mut() {
             *prev = format!("{prev} and {last}");
         }
+        if items.len() < MIN_ITEMS {
+            return None;
+        }
     }
     if let Some(n) = count {
         if items.len() != n {
@@ -390,7 +560,7 @@ fn first_word(text: &str) -> &str {
 }
 
 fn count_of(word: &str) -> usize {
-    word.parse().unwrap_or_else(|_| COUNTS.iter().position(|c| c.eq_ignore_ascii_case(word)).map_or(0, |i| i + 3))
+    word.parse().unwrap_or_else(|_| CARDINALS.iter().position(|c| c.eq_ignore_ascii_case(word)).map_or(0, |i| i + 1))
 }
 
 /// A heading the rules would have made ("Grocery list:") over "- " lines
@@ -795,5 +965,148 @@ mod tests {
         assert_eq!(agent(commands), commands);
         let names = "Here are three things, rename user_id, fix parseConfig(), and update app.tsx.";
         assert_eq!(agent(names), names);
+    }
+
+    // Long items in coding agents: a count followed by that many sentences,
+    // and ordinals. Keep-as-is cases first.
+
+    const FEATURES: &str = "Here are three features I want. The pill should show live words while I talk. Lists should format themselves, with checkboxes in notes. And I want a capture build for my own dictations.";
+
+    #[test]
+    fn a_count_that_does_not_match_the_sentences_stays() {
+        for text in [
+            "Here are three features I want. The pill should show live words while I talk. Lists should format themselves.",
+            "I have three questions about this. Why is it slow?",
+            "Here are two things. The pill should show live words. Lists should format themselves. Also the build.",
+        ] {
+            assert_eq!(agent(text), text);
+            assert!(!notes(text).contains("\n1."), "{text}");
+        }
+    }
+
+    #[test]
+    fn ordinals_out_of_order_or_alone_stay() {
+        for text in [
+            "Second, fix the login bug in the settings page. First, write a failing test for it.",
+            "First, thanks for the quick reply.",
+            "First, thanks for the quick reply. I'll look at the logs tomorrow.",
+            "One, the pill should show live words. Two, lists should format themselves.",
+        ] {
+            assert_eq!(agent(text), text);
+        }
+    }
+
+    #[test]
+    fn long_items_stay_prose_in_editors_terminals_and_code() {
+        assert_eq!(editor(FEATURES), FEATURES);
+        assert_eq!(apply_with(FEATURES, Style::Code, &ctx("com.apple.Terminal", "zsh", ""), true), FEATURES);
+        let ordinals = "First, fix the login bug in the settings page. Second, update the readme with the new flags.";
+        assert_eq!(editor(ordinals), ordinals);
+        let commands = "Here are three steps. cd ../api. npm test. git push --force.";
+        assert_eq!(agent(commands), commands);
+    }
+
+    #[test]
+    fn long_items_are_off_with_the_setting() {
+        let c = ctx("com.mitchellh.ghostty", "✳ Claude Code", "");
+        assert_eq!(apply_with(FEATURES, Style::Code, &c, false), FEATURES);
+    }
+
+    #[test]
+    fn professional_and_email_keep_long_items_as_prose() {
+        let ordinals = "First, thanks for the quick reply. Second, the invoice will follow on Monday.";
+        assert_eq!(professional(FEATURES), FEATURES);
+        assert_eq!(professional(ordinals), ordinals);
+        assert_eq!(email(ordinals, "Hi Jo,\n\n"), ordinals);
+    }
+
+    #[test]
+    fn coding_agent_numbers_a_count_of_sentences() {
+        assert_eq!(
+            agent(FEATURES),
+            "Here are three features I want:\n1. The pill should show live words while I talk.\n2. Lists should format themselves, with checkboxes in notes.\n3. I want a capture build for my own dictations."
+        );
+        assert_eq!(
+            agent("I want three changes: the pill should show live words. Lists should format themselves. Add a capture build for my own dictations."),
+            "I want three changes:\n1. The pill should show live words.\n2. Lists should format themselves.\n3. Add a capture build for my own dictations."
+        );
+        assert_eq!(
+            agent("Okay, this is a big one. There are two things I need. Fix the crash on launch when the model is missing. Make the settings window remember its size!"),
+            "Okay, this is a big one.\nThere are two things I need:\n1. Fix the crash on launch when the model is missing.\n2. Make the settings window remember its size!"
+        );
+    }
+
+    #[test]
+    fn coding_agent_numbers_long_ordinals() {
+        assert_eq!(
+            agent("A few things. First, the pill should show live words while I talk, even in long dictations. Second, lists should format themselves. That includes notes. Third, add a capture build."),
+            "A few things.\n1. The pill should show live words while I talk, even in long dictations.\n2. Lists should format themselves. That includes notes.\n3. Add a capture build."
+        );
+        assert_eq!(
+            agent("Firstly, fix the login bug in the settings page. Secondly, update the readme with the new flags."),
+            "1. Fix the login bug in the settings page.\n2. Update the readme with the new flags."
+        );
+        assert_eq!(
+            agent("Number one, the pill flickers when I pause. Number two, the overlay covers the dock."),
+            "1. The pill flickers when I pause.\n2. The overlay covers the dock."
+        );
+        assert_eq!(
+            agent("Here are three things. One, faster startup when the app opens. Two, a darker theme for the pill. Three, fewer permission prompts."),
+            "Here are three things:\n1. Faster startup when the app opens.\n2. A darker theme for the pill.\n3. Fewer permission prompts."
+        );
+        assert_eq!(
+            agent("First of all, the pill flickers when I pause. Second of all, the overlay covers the dock."),
+            "1. The pill flickers when I pause.\n2. The overlay covers the dock."
+        );
+        // A plain ordinal needs a comma: "First off", "First time" are words.
+        for text in [
+            "First time I ran it, the build failed. Second time, it passed.",
+            "First thing tomorrow I'll check the logs. Second thing after that, the build.",
+        ] {
+            assert_eq!(agent(text), text);
+        }
+        assert_eq!(
+            agent("First off, the build is broken. Second, the tests are flaky."),
+            "1. The build is broken.\n2. The tests are flaky."
+        );
+        // Letters that change length when lowercased stay whole.
+        assert_eq!(agent("First, ẞig change. Second, more."), "1. ẞig change.\n2. More.");
+        assert_eq!(agent("First, fly to İstanbul and İzmir. Second, book the hotel."), "1. Fly to İstanbul and İzmir.\n2. Book the hotel.");
+        // A count that the ordinals don't reach is not a list.
+        let short = "Here are three things. First, faster startup when the app opens. Second, a darker theme for the pill.";
+        assert_eq!(agent(short), short);
+    }
+
+    #[test]
+    fn a_numbered_list_the_model_ran_into_one_line_is_split() {
+        assert_eq!(
+            notes("1. Call the landlord about the leak. He said Tuesday works. 2. Book flights for the Denver trip."),
+            "1. Call the landlord about the leak. He said Tuesday works.\n2. Book flights for the Denver trip"
+        );
+        assert_eq!(
+            agent("1. The pill should show live words. 2. Lists should format themselves."),
+            "1. The pill should show live words.\n2. Lists should format themselves."
+        );
+        // Numbers that aren't the next item stay put.
+        let text = "1. Bump the version to 2. Then tag it.";
+        assert_eq!(agent(text), text);
+    }
+
+    #[test]
+    fn two_counted_comma_items_are_not_a_list() {
+        let text = "I want two things, peace, quiet and a coffee.";
+        assert_eq!(professional(text), text);
+    }
+
+    #[test]
+    fn notes_takes_long_items_too() {
+        assert_eq!(
+            notes(FEATURES),
+            "Here are three features I want:\n1. The pill should show live words while I talk\n2. Lists should format themselves, with checkboxes in notes\n3. I want a capture build for my own dictations"
+        );
+        assert_eq!(
+            notes("First, call the landlord about the leak. He said Tuesday works. Second, book flights for the Denver trip."),
+            "1. Call the landlord about the leak. He said Tuesday works.\n2. Book flights for the Denver trip"
+        );
     }
 }
