@@ -371,6 +371,7 @@ impl Pipeline {
             quiet_from: None,
             committed: String::new(),
             ahead: None,
+            last_heard: String::new(),
             tried_ahead: false,
             watch: Arc::default(),
             force_after: 0,
@@ -720,6 +721,9 @@ pub struct DictationSession {
     /// A transcript of the audio from `cut` to the current pause. Dropped as
     /// soon as the speaker says more.
     ahead: Option<Ahead>,
+    /// The last early transcript, kept for showing after `ahead` is dropped
+    /// because the speaker carried on. Cleared once its words are settled.
+    last_heard: String,
     /// The current pause has had its go at `ahead`, whether or not it worked.
     tried_ahead: bool,
     /// No forced split before this far into the audio (after one failed).
@@ -936,7 +940,10 @@ impl DictationSession {
     /// The words heard so far, for showing while the speaker talks.
     pub fn live_text(&self) -> LiveText {
         let shown = |text: &str| if text.trim().is_empty() { String::new() } else { filter(&drop_pause_ellipses(text)) };
-        LiveText { settled: self.settled_text(&shown), pending: self.ahead.as_ref().map(|a| shown(&a.text)).unwrap_or_default() }
+        // With `ahead` dropped (more was said), the last early transcript is
+        // still what was heard; showing nothing would blank the pill.
+        let heard = self.ahead.as_ref().map(|a| a.text.as_str()).filter(|t| !t.trim().is_empty()).unwrap_or(&self.last_heard);
+        LiveText { settled: self.settled_text(&shown), pending: shown(heard) }
     }
 
     /// Settled text for showing: parts already cleaned as the model wrote
@@ -1055,6 +1062,9 @@ impl DictationSession {
         self.note_no_speech(pipeline);
         // On failure nothing is kept, and `finish` tries the audio again.
         let text = without_echo(&sanitize(&text?, &sound), &self.committed);
+        if !text.trim().is_empty() {
+            self.last_heard.clone_from(&text);
+        }
         self.ahead = Some(Ahead { end, text });
         Ok(())
     }
@@ -1069,6 +1079,7 @@ impl DictationSession {
     /// Returns the piece that was added.
     fn commit(&mut self) -> Option<String> {
         let ahead = self.ahead.take()?;
+        self.last_heard.clear();
         join(&mut self.committed, &ahead.text);
         self.cut = ahead.end;
         self.speech_from = None;
@@ -1952,6 +1963,22 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(s.live_text().pending, "Ship it.");
         assert_eq!(s.finish(&mut p).unwrap().raw, "Ship it.");
+    }
+
+    #[test]
+    fn live_words_stay_up_when_the_speaker_carries_on() {
+        // The early transcript is out of date once more is said, but it is
+        // still what was heard: the pill keeps it until a fresh one replaces
+        // it, and never drops back to nothing mid-dictation.
+        let (mut p, _) = chunked(vec!["Ship the build today.", "Ship the build today and tell Sam."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.5), quiet(0.5)].concat());
+        assert_eq!(s.live_text().pending, "Ship the build today.");
+        feed(&mut p, &mut s, &tone(0.5));
+        assert_eq!(s.live_text().pending, "Ship the build today.");
+        feed(&mut p, &mut s, &[tone(1.0), quiet(0.5)].concat());
+        assert_eq!(s.live_text().pending, "Ship the build today and tell Sam.");
+        assert_eq!(s.finish(&mut p).unwrap().raw, "Ship the build today and tell Sam.");
     }
 
     #[test]
