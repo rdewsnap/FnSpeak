@@ -80,6 +80,84 @@ impl Token {
     }
 }
 
+static ELLIPSIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.{3,}|…").unwrap());
+
+/// Words a sentence doesn't end on. A capital after a pause following one
+/// of these is a name, not a new sentence.
+const DANGLING: &[&str] = &[
+    "a", "an", "the", "and", "but", "or", "nor", "to", "of", "for", "with", "from", "in", "on", "at", "by", "into", "about", "my", "your",
+    "our", "their", "his", "her", "its",
+];
+
+/// Whisper writes "..." (or "…") wherever the speaker paused, and the longer
+/// the clip the more of them; nobody means to type them. An ellipsis right
+/// after a word and followed by a space or the end of the text goes: before
+/// a lowercase word it's dropped ("so... then" → "so then"), before a capital
+/// or a digit it becomes a full stop ("so... Then" → "so. Then"), and at the
+/// end it becomes a full stop unless a "?" or "!" is already there. Right
+/// before a "?" or "!" it's dropped ("or...?" → "or?"). Before "I" there's
+/// no telling, and it's most often the speaker starting over ("And she...
+/// I'm sure"), so it's dropped too and the cleanup model sees the restart
+/// as one run. One that isn't placed like any of that is left, so code like
+/// `0...5`, `...args` or `foo(...)` comes through.
+pub fn drop_pause_ellipses(text: &str) -> String {
+    if !text.contains("...") && !text.contains('…') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for m in ELLIPSIS.find_iter(text) {
+        if let Some(stop) = pause_stop(&text[..m.start()], &text[m.end()..]) {
+            out.push_str(&text[from..m.start()]);
+            out.push_str(stop);
+            from = m.end();
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// `text` is about to have `next` put after it with a space between: an
+/// ellipsis it ends in follows [`drop_pause_ellipses`] as it would in the
+/// joined text. For stitching separately transcribed pieces, each of which
+/// the recognizer may end on the pause it was cut at.
+pub fn settle_pause_before(text: &mut String, next: &str) {
+    let before = text.strip_suffix("...").map(|t| t.trim_end_matches('.')).or_else(|| text.strip_suffix('…'));
+    if let Some((at, stop)) = before.and_then(|b| Some((b.len(), pause_stop(b, &format!(" {next}"))?))) {
+        text.truncate(at);
+        text.push_str(stop);
+    }
+}
+
+/// What an ellipsis between `before` and `after` turns into if it marks a
+/// pause (see [`drop_pause_ellipses`]): "" or ".". `None` if it doesn't.
+fn pause_stop(before: &str, after: &str) -> Option<&'static str> {
+    // "or...?": the question mark already ends it.
+    let marked = after.starts_with(['?', '!']);
+    if !after.is_empty() && !marked && !after.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut back = before.chars().rev();
+    let prev = back.next()?;
+    if matches!(prev, '?' | '!') {
+        return back.next().filter(|c| c.is_alphanumeric()).map(|_| "");
+    }
+    if !prev.is_alphanumeric() {
+        return None;
+    }
+    if marked {
+        return Some("");
+    }
+    let word = before.rsplit(char::is_whitespace).next().unwrap_or("").trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let next = after.split_whitespace().next();
+    let is_i = next.is_some_and(|w| matches!(w.trim_end_matches(|c: char| !c.is_alphanumeric()), "I" | "I'm" | "I'll" | "I've" | "I'd"));
+    match next.and_then(|w| w.chars().next()) {
+        None => Some("."),
+        Some(c) if (c.is_uppercase() || c.is_ascii_digit()) && !is_i && !DANGLING.contains(&word.as_str()) => Some("."),
+        Some(_) => Some(""),
+    }
+}
+
 /// A sentence this short or shorter takes the next one onto it.
 const JOIN_BEFORE_WORDS: usize = 15;
 /// A joined sentence never grows past this, so a chain of "and"s can't
@@ -309,7 +387,67 @@ fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use super::{filter, join_conjunction_sentences};
+    use super::{drop_pause_ellipses, filter, join_conjunction_sentences, settle_pause_before};
+
+    #[test]
+    fn a_pause_inside_a_sentence_becomes_a_space() {
+        assert_eq!(drop_pause_ellipses("so... then we left"), "so then we left");
+        assert_eq!(drop_pause_ellipses("I built a… unofficial mod."), "I built a unofficial mod.");
+        assert_eq!(drop_pause_ellipses("we went to.... the shop"), "we went to the shop");
+    }
+
+    #[test]
+    fn a_pause_before_a_new_sentence_becomes_a_stop() {
+        assert_eq!(drop_pause_ellipses("I think so... Then we left."), "I think so. Then we left.");
+        assert_eq!(drop_pause_ellipses("That's all… 3 more to go."), "That's all. 3 more to go.");
+        // A word that can't end a sentence: the capital is a name, or "I".
+        assert_eq!(drop_pause_ellipses("I talked to... Sarah about it."), "I talked to Sarah about it.");
+        assert_eq!(drop_pause_ellipses("He said (to... Sarah) it was fine."), "He said (to Sarah) it was fine.");
+        // Before "I" it's mostly the speaker starting over.
+        assert_eq!(drop_pause_ellipses("And she... I'm sure she's fine."), "And she I'm sure she's fine.");
+        assert_eq!(drop_pause_ellipses("I have... I can get it."), "I have I can get it.");
+        assert_eq!(drop_pause_ellipses("so... It works."), "so. It works.");
+    }
+
+    #[test]
+    fn a_pause_at_the_end_becomes_a_stop() {
+        assert_eq!(drop_pause_ellipses("and then we left..."), "and then we left.");
+        assert_eq!(drop_pause_ellipses("and then we left… "), "and then we left. ");
+        assert_eq!(drop_pause_ellipses("Did we leave?..."), "Did we leave?");
+        assert_eq!(drop_pause_ellipses("Wow!... Then it rained."), "Wow! Then it rained.");
+        assert_eq!(drop_pause_ellipses("Is it in Maryland or...? Because"), "Is it in Maryland or? Because");
+    }
+
+    #[test]
+    fn a_piece_ending_in_a_pause_follows_the_rule_when_joined() {
+        let settled = |text: &str, next: &str| {
+            let mut text = text.to_string();
+            settle_pause_before(&mut text, next);
+            text
+        };
+        assert_eq!(settled("We waited...", "then left."), "We waited");
+        assert_eq!(settled("We waited…", "Then left."), "We waited.");
+        assert_eq!(settled("Did we?...", "Then left."), "Did we?");
+        assert_eq!(settled("call foo(...", "bar"), "call foo(...");
+        assert_eq!(settled("No pause.", "Next."), "No pause.");
+    }
+
+    #[test]
+    fn leaves_ellipses_that_are_not_pauses() {
+        for text in [
+            "for i in 0...5 {",
+            "call it with ...args",
+            "foo(...)",
+            "Wait...what",
+            "... and then",
+            "\"Well\"... then",
+            "x = [1, 2, ...]",
+            "no ellipsis here.",
+            "",
+        ] {
+            assert_eq!(drop_pause_ellipses(text), text);
+        }
+    }
 
     #[test]
     fn collapses_a_sentence_the_model_looped() {

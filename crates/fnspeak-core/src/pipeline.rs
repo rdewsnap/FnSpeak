@@ -12,7 +12,7 @@ use crate::apps::{self, AppKnowledge};
 use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
-use crate::filter::{filter, join_conjunction_sentences};
+use crate::filter::{drop_pause_ellipses, filter, join_conjunction_sentences, settle_pause_before};
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
@@ -456,6 +456,11 @@ impl Pipeline {
             return Ok(result);
         }
 
+        // Whisper's pause marks aren't meant to be typed. In code an
+        // ellipsis may well be meant.
+        let style = Some(ctx.style());
+        let tidy = |text: &str| if style == Some(Style::Code) { text.to_string() } else { drop_pause_ellipses(text) };
+        let raw = &tidy(raw);
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
         let (spoken, trailing) = split_trailing(raw, self.send_command);
@@ -474,7 +479,6 @@ impl Pipeline {
         let applied = apps::rules::apply(&apply_corrections(&plain, &profile.heard), &profile, ctx);
         let filtered = applied.text;
         let corrections = self.vocab.corrections()?;
-        let style = Some(ctx.style());
         // Known names first, so the sound-alike matcher and the model see
         // "DoorDash", not "door dash". A command is left as the rules wrote it.
         let user = self.user_vocab(&corrections)?;
@@ -547,7 +551,7 @@ impl Pipeline {
                     Ok(text) => {
                         // Again on the model's output: it works from the
                         // unfixed transcript and may keep what was misheard.
-                        let text = trim_expanded_terms(&packed, &text, &vocabulary);
+                        let text = trim_expanded_terms(&packed, &tidy(&text), &vocabulary);
                         let text = apply_corrections(&pack_fix(&self.word_packs, &text, style, &user), &corrections);
                         if snippets::find(&text, &active).len() < said.len() {
                             // The filtered text still has every trigger.
@@ -860,6 +864,9 @@ fn join(text: &mut String, piece: &str) {
         return;
     }
     if !text.is_empty() {
+        // A piece that trails off in an ellipsis is the recognizer marking
+        // the pause it was cut at.
+        settle_pause_before(text, piece);
         // The recognizer ends every piece with a full stop, and starts the
         // next in lower case when it heard the sentence carry on: "for
         // customers. that have agreed to sign." The lower case is the truer
@@ -1472,10 +1479,41 @@ mod tests {
         ] {
             join(&mut text, piece);
         }
-        assert_eq!(
-            text,
-            "Drafting proposals for customers that have agreed to sign. Once they drop it... a document is sent. Then payment."
-        );
+        assert_eq!(text, "Drafting proposals for customers that have agreed to sign. Once they drop it a document is sent. Then payment.");
+    }
+
+    #[test]
+    fn a_pause_at_the_end_of_a_piece_follows_the_ellipsis_rule() {
+        let mut text = String::new();
+        for piece in ["We waited...", "Then it rained…", "and stopped...", "0...5", "next..."] {
+            join(&mut text, piece);
+        }
+        // The last piece's own ellipsis is left for `clean`.
+        assert_eq!(text, "We waited. Then it rained and stopped. 0...5 next...");
+    }
+
+    #[test]
+    fn pause_ellipses_never_reach_the_text() {
+        let said = "We waited... then we went home... Then it rained...";
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "We waited then we went home. Then it rained.");
+        assert_eq!(r.raw, said);
+        // Nor from a cleanup model that kept them.
+        let mut p = pipeline("we waited... then we went home... Then it rained...", CleanupMode::Cloud)
+            .with_cleaner(Box::new(Echo("We waited... then we went home... Then it rained...")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "We waited then we went home. Then it rained.");
+        assert_eq!(r.cleaner.as_deref(), Some("echo"));
+    }
+
+    #[test]
+    fn pause_ellipses_stay_in_code_and_raw_mode() {
+        let code = DictationContext { style: Some(Style::Code), ..Default::default() };
+        let mut p = pipeline("pass the rest as args... then return", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &code).unwrap().text, "pass the rest as args... then return");
+        let mut p = pipeline("We waited... then left...", CleanupMode::Raw);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().text, "We waited... then left...");
     }
 
     // FnSpeak Cloud, against a stand-in for the server and the speech host.
