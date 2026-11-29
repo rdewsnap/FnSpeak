@@ -39,12 +39,19 @@ sites = ["replit.com", "codesandbox.io"]
 
 include = ["terminal"]
 
+# Code said symbol by symbol: "def main open paren close paren colon".
+rules = ["spoken_code"]
+
 vocabulary = [
   "TypeScript", "JavaScript", "SwiftUI", "PostgreSQL", "SQLite", "JSON", "YAML", "TOML", "OAuth", "GraphQL",
   "gRPC", "useState", "useEffect", "Node.js", "Next.js", "ESLint", "webpack", "Vite", "Tauri", "UIKit",
   "Xcode", "regex", "enum", "struct", "tuple", "boolean", "async", "CocoaPods", "Kotlin", "Gradle", "Redis",
   "monorepo", "middleware", "linter",
 ]
+
+# Whisper hears "def main" as "Deaf Maine" without these. They go to the
+# recognizer only, never to sound matching or the cleanup model.
+speech = ["def", "const", "let", "fn", "func", "return", "import", "async", "await", "self", "elif", "print"]
 
 hints = [
   "Identifiers keep their code spelling: useState, parse_config, MyViewController.",

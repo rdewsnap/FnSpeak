@@ -21,11 +21,15 @@ use crate::context::DictationContext;
 use crate::vocab::learn::{is_common_phrase, looks_like_name};
 use std::ops::Range;
 
+mod spoken_code;
+use spoken_code::spoken_code;
+
 /// Rules a `[[symbol]]` entry can name.
 pub const SYMBOL_RULES: &[&str] =
     &["long_flag", "short_flag", "command_line", "join", "mention", "prefix", "tag", "channel", "number", "hex", "wrap"];
 /// Rules a family switches on in `rules`.
-pub const PLAIN_RULES: &[&str] = &["command_line", "files", "domain", "email", "cell", "formula", "units", "issue_key", "naming"];
+pub const PLAIN_RULES: &[&str] =
+    &["command_line", "files", "domain", "email", "cell", "formula", "units", "issue_key", "naming", "spoken_code"];
 
 /// The text after the rules, and what they wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -190,8 +194,16 @@ pub fn apply(text: &str, profile: &Profile, ctx: &DictationContext) -> Applied {
     if toks.is_empty() || profile.ids.is_empty() {
         return untouched();
     }
-    if let Some(command) = slash_command(&toks, profile, ctx).or_else(|| command_line(&toks, profile)).or_else(|| formula(&toks, profile)) {
+    if let Some(command) = slash_command(&toks, profile, ctx)
+        .or_else(|| command_line(&toks, profile))
+        .or_else(|| formula(&toks, profile))
+        .or_else(|| spoken_code(&toks, profile))
+    {
         return whole(command);
+    }
+    // Nothing but a naming style and its words: the identifier alone.
+    if let Some((_, name)) = naming(&toks, 0, profile).filter(|(used, _)| *used == toks.len()) {
+        return whole(name);
     }
     inline(&toks, profile).unwrap_or_else(untouched)
 }
@@ -309,6 +321,34 @@ const NAMING: &[(&[&str], Naming)] = &[
     (&["constant", "case"], Naming::Constant),
 ];
 
+/// A naming style said at `i`, as words ("camel case") or as Whisper often
+/// writes it, one word ("CamelCase", "snake_case"). A comma may follow it.
+/// Returns how many tokens it takes.
+fn naming_style(toks: &[Tok], i: usize) -> Option<(usize, Naming)> {
+    let ends_ok = |t: &Tok| t.trail.is_empty() || t.trail == ",";
+    let first = toks.get(i).filter(|t| t.lead.is_empty())?;
+    let squashed: String = first.low().chars().filter(|c| !matches!(c, '_' | '-')).collect();
+    let one_word = match squashed.as_str() {
+        "camelcase" => Some(Naming::Camel),
+        "pascalcase" => Some(Naming::Pascal),
+        "snakecase" => Some(Naming::Snake),
+        "kebabcase" => Some(Naming::Kebab),
+        "constantcase" | "screamingsnakecase" => Some(Naming::Constant),
+        _ => None,
+    };
+    if let Some(style) = one_word.filter(|_| ends_ok(first)) {
+        return Some((1, style));
+    }
+    NAMING
+        .iter()
+        .find(|(words, _)| {
+            words.iter().enumerate().all(|(k, w)| {
+                toks.get(i + k).is_some_and(|t| t.low() == *w && if k + 1 == words.len() { ends_ok(t) } else { t.trail.is_empty() })
+            })
+        })
+        .map(|(words, style)| (words.len(), *style))
+}
+
 /// Most words a naming style takes after it.
 const NAMING_WORDS: usize = 6;
 
@@ -321,15 +361,22 @@ fn naming(toks: &[Tok], i: usize, p: &Profile) -> Option<(usize, String)> {
     if !p.has("naming") {
         return None;
     }
-    let (style_words, style) = NAMING
-        .iter()
-        .find(|(words, _)| words.iter().enumerate().all(|(k, w)| toks.get(i + k).is_some_and(|t| t.low() == *w && t.trail.is_empty())))?;
+    let (style_len, style) = naming_style(toks, i)?;
     let symbols: Vec<_> = ["long_flag", "short_flag", "join", "wrap"].iter().flat_map(|rule| p.spoken(rule)).collect();
-    let start = i + style_words.len();
+    let start = i + style_len;
     let mut words: Vec<String> = Vec::new();
     let mut j = start;
     while words.len() < NAMING_WORDS {
         let Some(t) = toks.get(j) else { break };
+        // Whisper hears "user" as "use your".
+        if t.low() == "use" && t.trail.is_empty() && toks.get(j + 1).is_some_and(|n| n.low() == "your" && n.lead.is_empty()) {
+            words.push("user".into());
+            j += 2;
+            if !toks[j - 1].trail.is_empty() {
+                break;
+            }
+            continue;
+        }
         if !t.lead.is_empty() || !t.is_alphanumeric() || t.is_stop() || t.low() == "dot" || said_any(toks, j, &symbols).is_some() {
             break;
         }

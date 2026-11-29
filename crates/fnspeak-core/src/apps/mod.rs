@@ -73,6 +73,10 @@ pub struct Family {
     pub include: Vec<String>,
     /// Terms the speech model should expect here, most important first.
     pub vocabulary: Vec<String>,
+    /// Words only the speech model is told to expect, such as code
+    /// keywords. Unlike `vocabulary` they're never matched by sound or
+    /// shown to the cleanup model, so prose can't be respelled to them.
+    pub speech: Vec<String>,
     /// Conventions that need judgment, for the cleanup model.
     pub hints: Vec<String>,
     /// What gets transcribed, lowercase, and what was meant.
@@ -146,6 +150,7 @@ pub struct Profile {
     /// The most specific family's name.
     pub name: String,
     pub vocabulary: Vec<String>,
+    pub speech: Vec<String>,
     pub hints: Vec<String>,
     pub heard: Vec<LearnedCorrection>,
     pub slash: Vec<SlashCommand>,
@@ -211,6 +216,7 @@ const LIST_KEYS: &[&str] = &[
     "inside",
     "include",
     "vocabulary",
+    "speech",
     "hints",
     "flags",
     "quote_after",
@@ -379,6 +385,7 @@ impl AppKnowledge {
         for f in order {
             p.ids.push(f.id.clone());
             extend_unique(&mut p.vocabulary, &f.vocabulary);
+            extend_unique(&mut p.speech, &f.speech);
             extend_unique(&mut p.hints, &f.hints);
             for (heard, corrected) in &f.heard {
                 let heard = heard_key(heard);
@@ -483,6 +490,7 @@ impl Family {
             (&mut self.inside, other.inside),
             (&mut self.include, other.include),
             (&mut self.vocabulary, other.vocabulary),
+            (&mut self.speech, other.speech),
             (&mut self.hints, other.hints),
             (&mut self.flags, other.flags),
             (&mut self.quote_after, other.quote_after),

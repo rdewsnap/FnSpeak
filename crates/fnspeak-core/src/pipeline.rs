@@ -199,12 +199,17 @@ impl Pipeline {
     }
 
     /// What the speech engine should expect for a dictation: `speech_hints`
-    /// for what's on screen, and the first few terms from the family of the
-    /// app being dictated into.
+    /// for what's on screen, then the family's words for the recognizer
+    /// alone (code keywords in an editor, not in a coding agent's pane),
+    /// then the first few terms from the family of the app.
     fn dictation_hints(&self, ctx: &DictationContext) -> Result<SttHints, PipelineError> {
         let mut vocabulary = self.speech_hints(&ctx.searchable())?.vocabulary;
-        let family = self.apps.resolve(ctx).vocabulary;
-        let family: Vec<String> = family.into_iter().filter(|t| !vocabulary.contains(t)).take(FAMILY_TERMS_FOR_SPEECH).collect();
+        let profile = self.apps.resolve(ctx);
+        let in_agent = profile.ids.first().is_some_and(|id| id == "agents");
+        let speech = if in_agent { Vec::new() } else { profile.speech };
+        let speech = speech.into_iter().filter(|t| !vocabulary.contains(t)).take(FAMILY_TERMS_FOR_SPEECH);
+        let terms = profile.vocabulary.into_iter().filter(|t| !vocabulary.contains(t)).take(FAMILY_TERMS_FOR_SPEECH);
+        let family: Vec<String> = speech.chain(terms).collect();
         vocabulary.truncate(VOCAB_PER_DICTATION - family.len());
         vocabulary.extend(family);
         Ok(SttHints { vocabulary })
@@ -1422,6 +1427,21 @@ mod tests {
         let mut p = pipeline("Slash goal clear.", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Slash goal clear.")));
         let r = p.dictate(&speech(), &in_app("com.apple.mail")).unwrap();
         assert_eq!((r.insert.as_str(), r.skipped_cleanup), ("Slash goal clear.", true));
+    }
+
+    #[test]
+    fn whisper_expects_code_keywords_in_an_editor_only() {
+        let p = pipeline("", CleanupMode::FilterOnly);
+        let editor = p.dictation_hints(&in_app("com.microsoft.VSCode")).unwrap().vocabulary;
+        // The user's own terms first, then the keywords.
+        assert_eq!(&editor[..4], ["Corvane", "def", "const", "let"], "{editor:?}");
+        // The family's own terms still follow.
+        assert!(editor.contains(&"TypeScript".to_string()), "{editor:?}");
+        let mail = p.dictation_hints(&in_app("com.apple.mail")).unwrap().vocabulary;
+        assert!(!mail.contains(&"def".to_string()), "{mail:?}");
+        // A coding agent's pane is prose: no keywords there.
+        let agent = p.dictation_hints(&in_app("com.anthropic.claudefordesktop")).unwrap().vocabulary;
+        assert!(!agent.contains(&"def".to_string()), "{agent:?}");
     }
 
     #[test]

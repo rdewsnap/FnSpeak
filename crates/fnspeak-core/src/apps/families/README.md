@@ -46,6 +46,7 @@ happened.
 | `titles`, `inside` | Parts of a window title, and the families whose windows to look at (browsers unless you say otherwise). This is how a coding agent in a terminal is told apart from the terminal. |
 | `include` | Other families whose entries these apps use too. |
 | `vocabulary` | Terms the speech model should expect, most important first. |
+| `speech` | Words only the speech model is told to expect, such as code keywords. Never matched by sound or shown to the cleanup model. |
 | `hints` | Short sentences for the cleanup model about conventions that need judgment. |
 | `[heard]` | What gets written, lowercase, and what was meant: `"cube control" = "kubectl"`. |
 | `[slash]` | `commands`: the app's slash commands. `position`: `dictation` (first words you say), `field` (and the box is empty) or `line` (and the line is empty). `any = true`: one unlisted word after "slash" is a command too. |
