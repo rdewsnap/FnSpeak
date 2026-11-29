@@ -333,7 +333,7 @@ fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
 /// It also may not add, drop or spell out a command or symbol; see
 /// [`check_marks`].
 pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(), CleanupError> {
-    guardrail_with(input, output, vocabulary, &[])
+    guardrail_with(input, output, vocabulary, &[], false)
 }
 
 /// [`guardrail`], with the user's own sound-alike pairs.
@@ -343,7 +343,17 @@ pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(),
 /// the sentence says which was meant. Only pairs from the built-in list
 /// and the ones in `sound_alikes` (lowercase, either order) count; anything
 /// looser would let a model change words.
-pub fn guardrail_with(input: &str, output: &str, vocabulary: &[String], sound_alikes: &[(String, String)]) -> Result<(), CleanupError> {
+///
+/// `restarted`: the speaker paused and carried on mid-dictation, so a false
+/// start may be in there ("Do I have to... how am I supposed to") and the
+/// words of one may go, as they may after "scratch that".
+pub fn guardrail_with(
+    input: &str,
+    output: &str,
+    vocabulary: &[String],
+    sound_alikes: &[(String, String)],
+    restarted: bool,
+) -> Result<(), CleanupError> {
     let alike = |a: &str, b: &str| alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a));
     let output = output.trim();
     let input_words = words(input);
@@ -395,7 +405,7 @@ pub fn guardrail_with(input: &str, output: &str, vocabulary: &[String], sound_al
 
     // Spoken punctuation and symbols ("new line", "underscore") turn into
     // characters, so their words are expected to go.
-    let may_cut = needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
+    let may_cut = restarted || needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
     if !may_cut {
         let mut dropped = dropped_words(&input_words, &output_words, &alike);
         // A word that became its symbol ("number 42" → "#42") was written,
@@ -524,7 +534,7 @@ mod tests {
         let input = "the kernel signed off on the plan this morning";
         let fixed = "The colonel signed off on the plan this morning.";
         assert!(guardrail(input, fixed, &[]).is_err());
-        assert!(guardrail_with(input, fixed, &[], &[("kernel".into(), "colonel".into())]).is_ok());
+        assert!(guardrail_with(input, fixed, &[], &[("kernel".into(), "colonel".into())], false).is_ok());
     }
 
     #[test]

@@ -111,6 +111,17 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
     drop_pauses(text, "")
 }
 
+/// Whether the speaker paused before carrying on: a pause mark that
+/// [`drop_pause_ellipses`] takes out with more words after it. That's where
+/// a false start sits ("Do I have to... how am I supposed to"), which reads
+/// as clean text once the mark is gone.
+pub fn has_pause_mid_text(text: &str) -> bool {
+    ELLIPSIS.find_iter(text).any(|m| {
+        let after = &text[m.end()..];
+        after.chars().any(char::is_alphanumeric) && pause_stop(&text[..m.start()], after).is_some()
+    })
+}
+
 fn drop_pauses(text: &str, end: &'static str) -> String {
     if !text.contains("...") && !text.contains('…') {
         return text.to_string();

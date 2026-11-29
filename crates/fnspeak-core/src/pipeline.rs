@@ -12,7 +12,9 @@ use crate::apps::{self, AppKnowledge};
 use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
-use crate::filter::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before};
+use crate::filter::{
+    drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text, join_conjunction_sentences, settle_pause_before,
+};
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
@@ -467,6 +469,9 @@ impl Pipeline {
         // `...args`, `foo(...)`) alone. A chat message needs no stop at the end.
         let style = Some(ctx.style());
         let tidy = |text: &str| if style == Some(Style::Casual) { drop_pause_ellipses_casual(text) } else { drop_pause_ellipses(text) };
+        // A pause with more said after it is where a false start sits, and
+        // without the mark nothing else shows it: the model has to look.
+        let paused = has_pause_mid_text(raw);
         let raw = &tidy(raw);
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
@@ -521,7 +526,8 @@ impl Pipeline {
         // gets to say which one this sentence means.
         let sound_alikes = if wants_model && !applied.verbatim { self.vocab.sound_alikes_in(&packed)? } else { Vec::new() };
         let nothing_to_do = wants_model
-            && (applied.verbatim || (untouched && sound_alikes.is_empty() && !needs_model(&result.filtered, ctx.style(), &suggestions)));
+            && (applied.verbatim
+                || (untouched && !paused && sound_alikes.is_empty() && !needs_model(&result.filtered, ctx.style(), &suggestions)));
         match self.cleaner.as_mut() {
             Some(_) if nothing_to_do => result.skipped_cleanup = true,
             Some(cleaner) if wants_model && !filtered.is_empty() => {
@@ -553,7 +559,7 @@ impl Pipeline {
                     sound_alikes: &sound_alikes,
                 };
                 let swaps: Vec<(String, String)> = sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
-                let cleaned = cleaner.clean(&req).and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps).map(|_| out));
+                let cleaned = cleaner.clean(&req).and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps, paused).map(|_| out));
                 match cleaned {
                     Ok(text) => {
                         // Again on the model's output: it works from the
@@ -1625,6 +1631,23 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.text, "We waited then we went home. Then it rained.");
         assert_eq!(r.cleaner.as_deref(), Some("echo"));
+    }
+
+    #[test]
+    fn a_dictation_with_a_pause_mid_sentence_goes_to_the_model() {
+        // The pause is where the speaker started over; with the marks gone
+        // the text looks clean, but only the model can take the false start out.
+        let said = "Do I have to... how am I supposed to use a vault? Am I supposed to... Do I need to pull every time?";
+        let mut p = pipeline(said, CleanupMode::Local)
+            .with_cleaner(Box::new(Echo("How am I supposed to use a vault? Do I need to pull every time?")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(!r.skipped_cleanup);
+        assert_eq!(r.text, "How am I supposed to use a vault? Do I need to pull every time?");
+        // A pause only at the end is no false start.
+        let mut p = pipeline("That sounds good to me...", CleanupMode::Local).with_cleaner(Box::new(Echo("never asked")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(r.skipped_cleanup);
+        assert_eq!(r.text, "That sounds good to me.");
     }
 
     #[test]
