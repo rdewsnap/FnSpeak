@@ -111,6 +111,40 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
     drop_pauses(text, "")
 }
 
+/// A sentence shorter than this may well be said twice ("Yes.", "It works.").
+const ECHO_MIN_WORDS: usize = 5;
+/// How alike two sentences are before one counts as a copy of the other.
+const ECHO_ALIKE: f64 = 0.8;
+
+/// `piece` without the sentences that say again what `before` already says.
+/// A recognizer given the earlier text as context sometimes writes one of
+/// its sentences out again over the next stretch of audio, word for word or
+/// nearly ("I'm not really sure how to..." comes back as "I'm not sure how
+/// to..."). Nobody dictates a whole sentence twice a few seconds apart.
+pub fn without_echo(piece: &str, before: &str) -> String {
+    let said: Vec<String> = sentences(before).map(plain_words).filter(|s| s.split(' ').count() >= ECHO_MIN_WORDS).collect();
+    if said.is_empty() {
+        return piece.to_string();
+    }
+    let kept: Vec<&str> = sentences(piece)
+        .filter(|sentence| {
+            let words = plain_words(sentence);
+            words.split(' ').count() < ECHO_MIN_WORDS || !said.iter().any(|s| strsim::normalized_levenshtein(s, &words) >= ECHO_ALIKE)
+        })
+        .collect();
+    kept.join(" ")
+}
+
+/// The sentences of `text`, each with the mark that ends it.
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    text.split_inclusive(['.', '?', '!']).map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric))
+}
+
+/// Lowercase words with one space between, for comparing what was said.
+fn plain_words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
 /// Whether the speaker paused before carrying on: a pause mark that
 /// [`drop_pause_ellipses`] takes out with more words after it. That's where
 /// a false start sits ("Do I have to... how am I supposed to"), which reads
@@ -411,7 +445,21 @@ fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before};
+    use super::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before, without_echo};
+
+    #[test]
+    fn a_piece_that_says_an_earlier_sentence_again_loses_it() {
+        let before = "I have the GetSync app on my phone. I'm not really sure how to refresh it on a regular interval.";
+        let piece = "But I don't understand how this is a shortfalling. I'm not sure how to refresh it on a regular interval.";
+        assert_eq!(without_echo(piece, before), "But I don't understand how this is a shortfalling.");
+        // All of it an echo: nothing is left.
+        assert_eq!(without_echo("I'm not really sure how to refresh it on a regular interval.", before), "");
+        // Short answers get said twice, and a new sentence that shares words stays.
+        assert_eq!(without_echo("It works. Yes.", "Yes. It works."), "It works. Yes.");
+        let other = "I'm not sure how to refresh the page on my laptop.";
+        assert_eq!(without_echo(other, before), other);
+        assert_eq!(without_echo("Then tell Sam.", ""), "Then tell Sam.");
+    }
 
     #[test]
     fn a_pause_inside_a_sentence_becomes_a_space() {

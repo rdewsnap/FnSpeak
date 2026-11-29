@@ -14,6 +14,7 @@ use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{
     drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text, join_conjunction_sentences, settle_pause_before,
+    without_echo,
 };
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
@@ -750,7 +751,8 @@ impl DictationSession {
         if !done_ahead && !tail_sound.silent() {
             let text = pipeline.stt.transcribe_continuing(tail, &self.hints, &raw)?;
             self.note_no_speech(pipeline);
-            join(&mut raw, &sanitize(&text, &tail_sound));
+            let heard = without_echo(&sanitize(&text, &tail_sound), &raw);
+            join(&mut raw, &heard);
         }
         let stt_ms = started.elapsed().as_millis() as u64;
 
@@ -779,7 +781,7 @@ impl DictationSession {
         self.live_stt += started.elapsed();
         self.note_no_speech(pipeline);
         // On failure nothing is kept, and `finish` tries the audio again.
-        let text = sanitize(&text?, &sound);
+        let text = without_echo(&sanitize(&text?, &sound), &self.committed);
         self.ahead = Some(Ahead { end, text });
         Ok(())
     }
@@ -1200,6 +1202,21 @@ mod tests {
         let r = s.finish(&mut p).unwrap();
         assert_eq!(r.raw, "Ship the build today. Then tell Sam.");
         assert_eq!(*preceding.lock().unwrap(), ["", "Ship the build today."]);
+    }
+
+    #[test]
+    fn session_drops_a_sentence_the_recognizer_echoed_from_earlier() {
+        // Given what came before as context, the recognizer sometimes writes
+        // one of its sentences out again over the next piece.
+        let (mut p, _) = chunked(vec![
+            "I have the app. I'm not really sure how to refresh it on a regular interval.",
+            "But I don't get it. I'm not sure how to refresh it on a regular interval.",
+        ]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8)].concat());
+        feed(&mut p, &mut s, &tone(4.0));
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.raw, "I have the app. I'm not really sure how to refresh it on a regular interval. But I don't get it.");
     }
 
     #[test]
