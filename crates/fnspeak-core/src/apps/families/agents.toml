@@ -16,7 +16,7 @@ inside = ["terminal", "editors"]
 
 include = ["terminal"]
 
-vocabulary = ["Claude Code", "CLAUDE.md", "AGENTS.md", "Codex", "Gemini CLI", "MCP", "subagent", "worktree"]
+vocabulary = ["Claude", "Claude Code", "CLAUDE.md", "AGENTS.md", "Codex", "Gemini CLI", "MCP", "subagent", "worktree"]
 
 hints = [
   "A message that starts with a slash command keeps it exactly as written, such as /goal clear.",
@@ -31,6 +31,12 @@ hints = [
 "use reducer" = "useReducer"
 "cloud code" = "Claude Code"
 "clawed code" = "Claude Code"
+"clod code" = "Claude Code"
+"clawd code" = "Claude Code"
+# Said on its own, Whisper has nothing to go on and writes the sound.
+"clawd" = "Claude"
+"clod" = "Claude"
+"clawed" = "Claude"
 "claude md" = "CLAUDE.md"
 "agents md" = "AGENTS.md"
 "m c p" = "MCP"

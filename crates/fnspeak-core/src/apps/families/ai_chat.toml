@@ -24,6 +24,9 @@ vocabulary = [
 
 [heard]
 "chat gpt" = "ChatGPT"
+"clawd" = "Claude"
+"clod" = "Claude"
+"clawed" = "Claude"
 "chat g p t" = "ChatGPT"
 "g p t" = "GPT"
 "deep seek" = "DeepSeek"
