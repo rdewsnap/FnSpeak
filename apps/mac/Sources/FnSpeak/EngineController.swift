@@ -169,8 +169,14 @@ final class EngineController: ObservableObject {
     /// words heard so far on the main thread whenever they change.
     func beginDictation(context: Context, onLive: ((LiveText) -> Void)? = nil) -> (([Float]) -> Void)? {
         guard let engine else { return nil }
+        // Read per dictation so the setting applies without a reload.
+        let inParts = prefs.cleanWhileTalking
+        let send = prefs.allowSendCommand
         queue.async {
             self.lastLive = nil
+            engine.setCleanWhileTalking(enabled: inParts)
+            // Parts cleaned along the way need to know what "send it" means.
+            engine.setSendCommand(enabled: send)
             do {
                 try engine.beginDictation(context: context)
                 self.sessionRunning = true

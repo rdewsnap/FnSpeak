@@ -329,6 +329,9 @@ pub struct Dictation {
     pub stt_live_ms: u64,
     pub cleanup_ms: u64,
     pub total_ms: u64,
+    /// Sentences cleaned while the user talked and used as they were; 0 when
+    /// the whole dictation was cleaned at release.
+    pub parts_reused: u32,
     /// How the clip measured against the silence check, for the log: levels
     /// only, never what was said. Empty when it wasn't measured.
     pub sound_check: String,
@@ -356,6 +359,7 @@ impl From<DictationResult> for Dictation {
             stt_live_ms: r.timings.stt_live_ms,
             cleanup_ms: r.timings.cleanup_ms,
             total_ms: r.timings.total_ms,
+            parts_reused: r.timings.parts_reused,
             sound_check: r.sound.map(|s| s.to_string()).unwrap_or_default(),
             prompt_terms: r.prompt_terms.map_or(-1, |n| n as i32),
             no_speech: r.no_speech.unwrap_or(-1.0),
@@ -873,6 +877,13 @@ impl FnSpeakEngine {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let (insert, snippet_triggers) = p.expand_and_fit(&text, &context.into());
         FittedText { insert, snippet_triggers }
+    }
+
+    /// With the local cleanup model, clean each finished sentence of a
+    /// dictation in the background while the speaker talks, so release only
+    /// has the rest to clean. Takes effect from the next `begin_dictation`.
+    pub fn set_clean_while_talking(&self, enabled: bool) {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).clean_while_talking = enabled;
     }
 
     /// Let "send it" / "send that" at the end of a dictation set

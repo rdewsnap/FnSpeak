@@ -28,7 +28,7 @@ pub fn needs_repair(text: &str) -> bool {
 }
 
 /// "The build is failing because. The build is failing because the cache…"
-fn has_repeated_sentence(text: &str) -> bool {
+pub(crate) fn has_repeated_sentence(text: &str) -> bool {
     const LEAD_INS: &[&str] = &["so", "and", "but", "well", "okay", "ok", "um", "uh", "like"];
     let sentences: Vec<String> = text
         .split(['.', '?', '!', ','])
@@ -66,6 +66,10 @@ impl Cleaner for RoutedCleaner {
 
     fn llm(&self) -> Option<Box<dyn Llm>> {
         self.heavy.llm()
+    }
+
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
+        Some(Box::new(RoutedCleaner { light: self.light.fork()?, heavy: self.heavy.fork()? }))
     }
 }
 

@@ -58,6 +58,10 @@ struct CleanupTab: View {
                             LabeledContent("Model", value: models.first?.lastPathComponent ?? "None found")
                         }
                         LabeledContent("llama-server", value: ModelLocator.llamaServer?.path ?? "Not found")
+                        Toggle("Clean up while I talk", isOn: $prefs.cleanWhileTalking)
+                        Text("Each finished sentence is cleaned while you keep talking, so long dictations are ready sooner when you let go. A correction like \u{201C}no, I meant Tuesday\u{201D} still gets the whole dictation cleaned together.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }

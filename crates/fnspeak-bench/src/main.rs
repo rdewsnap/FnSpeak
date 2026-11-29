@@ -81,6 +81,10 @@ struct Args {
     /// Only the --live rows: skip transcribing whole clips.
     #[arg(long, requires = "live")]
     live_only: bool,
+    /// With --live and a local model: clean each finished sentence while
+    /// the clip is still coming in, as the app's "Clean up while I talk".
+    #[arg(long, requires = "live")]
+    clean_while_talking: bool,
     /// Leave out what FnSpeak knows about each app (its commands, symbols
     /// and vocabulary), to see what that layer adds.
     #[arg(long)]
@@ -333,12 +337,14 @@ fn main() -> Result<()> {
                 }
             };
             let pace = if args.realtime { " (realtime)" } else { "" };
-            let label = format!("{} live{pace} → {}", engine.name(), spec.label());
+            let parts = if args.clean_while_talking { ", cleaned while talking" } else { "" };
+            let label = format!("{} live{pace} → {}{parts}", engine.name(), spec.label());
             let mut vocab = VocabIndex::in_memory()?;
             vocab.add_terms(Source::User, &vocab_terms)?;
             let mut pipeline = Pipeline::new(engine, vocab, spec.mode());
             pipeline.apps.enabled = !args.no_app_knowledge;
             pipeline.set_cleaner(cleaner);
+            pipeline.clean_while_talking = args.clean_while_talking;
 
             let mut score = Score::default();
             for clip in clips.iter() {
@@ -363,7 +369,7 @@ fn main() -> Result<()> {
                     "after_release_ms": r.timings.total_ms, "while_talking_ms": r.timings.stt_live_ms,
                     "release_to_text_ms": release_ms, "stt_ms": r.timings.stt_ms, "cleanup_ms": r.timings.cleanup_ms,
                     "audio_ms": samples.len() as u64 * 1000 / SAMPLE_RATE as u64,
-                    "skipped_cleanup": r.skipped_cleanup, "cleaner": r.cleaner,
+                    "skipped_cleanup": r.skipped_cleanup, "cleaner": r.cleaner, "parts_reused": r.timings.parts_reused,
                 }));
             }
             if score.clips > 0 {

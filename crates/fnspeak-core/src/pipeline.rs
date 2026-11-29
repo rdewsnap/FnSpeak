@@ -9,7 +9,7 @@
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
 use crate::apps::{self, AppKnowledge};
-use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
+use crate::cleanup::{guardrail_with, has_repeated_sentence, needs_model, needs_repair, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{
@@ -21,10 +21,10 @@ use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::style_rules;
-use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
+use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Terms passed to the speech engine and the cleanup model per dictation.
@@ -70,6 +70,12 @@ const CHUNK_SAMPLES: usize = SAMPLE_RATE as usize * 10;
 /// Past this a chunk ends at the next pause of any length, to stay inside
 /// the window Whisper handles quickly.
 const MAX_CHUNK_SAMPLES: usize = SAMPLE_RATE as usize * 18;
+/// Cleaning up while the speaker talks: past this much audio with no pause
+/// to cut at, it's cut anyway, at the quietest moment since
+/// `FORCE_SEARCH_FROM`. Otherwise a long run of speech is all left for
+/// release, speech-to-text and cleanup both.
+const FORCE_SAMPLES: usize = SAMPLE_RATE as usize * 19;
+const FORCE_SEARCH_FROM: usize = SAMPLE_RATE as usize * 15;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PipelineError {
@@ -89,6 +95,10 @@ pub struct Timings {
     pub stt_live_ms: u64,
     pub cleanup_ms: u64,
     pub total_ms: u64,
+    /// Parts of a session cleaned while the speaker talked and used as
+    /// they were; 0 when the whole was cleaned at release.
+    #[serde(default)]
+    pub parts_reused: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -156,6 +166,12 @@ pub struct Pipeline {
     /// only for the rules, snippets and fitting to the cursor. The cleaner
     /// is then only used for meeting summaries.
     pub hosted: Option<HostedSpeech>,
+    /// With the local cleanup model, clean each finished sentence of a
+    /// dictation session in the background while the speaker carries on,
+    /// so release only has the rest to clean. The model still sees the
+    /// whole dictation whenever a correction could reach back across the
+    /// parts. Off, sessions clean everything at release.
+    pub clean_while_talking: bool,
 }
 
 impl Pipeline {
@@ -171,6 +187,7 @@ impl Pipeline {
             send_command: false,
             word_packs: WordPacks::default(),
             hosted: None,
+            clean_while_talking: false,
         }
     }
 
@@ -335,8 +352,14 @@ impl Pipeline {
             // Known in full at key down: the end frame carries the same.
             stream = Some(host.stream(&HostedRequest::new(ctx, &hints.vocabulary)));
         }
+        // Only a cleaner that can be shared runs beside the session.
+        let in_parts = self.clean_while_talking
+            && !hosted
+            && self.mode == CleanupMode::Local
+            && self.cleaner.as_ref().is_some_and(|c| c.fork().is_some());
         Ok(DictationSession {
             hosted,
+            stitch: in_parts.then(Stitch::default),
             stream,
             ctx: ctx.clone(),
             hints,
@@ -350,6 +373,7 @@ impl Pipeline {
             ahead: None,
             tried_ahead: false,
             watch: Arc::default(),
+            force_after: 0,
             live_stt: Duration::ZERO,
             no_speech: None,
         })
@@ -481,8 +505,8 @@ impl Pipeline {
         let tidy = |text: &str| if style == Some(Style::Casual) { drop_pause_ellipses_casual(text) } else { drop_pause_ellipses(text) };
         // A pause with more said after it is where a false start sits, and
         // without the mark nothing else shows it: the model has to look.
+        let paused = paused_mid_text(raw, ctx);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
-        let paused = has_pause_mid_text(raw);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_false_starts(raw) };
         let raw = &tidy(raw);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_restarted_phrases(raw) };
@@ -633,6 +657,22 @@ impl Pipeline {
         (fit(&expanded, ctx, !starts_with_snippet), triggers)
     }
 
+    /// What `clean` would ask the cleanup model for this text, without
+    /// asking it: the request, or the text as it stands when the model
+    /// would be left out.
+    fn capture(&mut self, raw: &str, ctx: &DictationContext) -> Result<Captured, PipelineError> {
+        let slot = Arc::new(Mutex::new(None));
+        let previous = self.cleaner.replace(Box::new(Capture(Arc::clone(&slot))));
+        let result = self.clean(raw, ctx);
+        self.cleaner = previous;
+        let result = result?;
+        let asked = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(match asked {
+            Some(request) => Captured::Model(Box::new(OwnedRequest { restarted: paused_mid_text(raw, ctx), ..request })),
+            None => Captured::Plain(result.filtered),
+        })
+    }
+
     fn record(&mut self, result: &DictationResult, ctx: &DictationContext, duration_ms: i64) {
         if result.text.is_empty() {
             return;
@@ -650,12 +690,15 @@ impl Pipeline {
 /// so far is transcribed ahead of time, so if the speaker lets go there the
 /// text is already done. A long dictation is also split at its longer pauses,
 /// so on release only the last stretch is left. Audio is only ever cut inside
-/// a pause, never mid-word.
+/// a pause, never mid-word; with cleaning while talking on, a long run with
+/// no pause at all is cut at a gap between words.
 pub struct DictationSession {
     /// Going to FnSpeak Cloud: the audio is only collected, and streamed
     /// to the host as it comes if the host takes that; otherwise sent as
     /// one clip when the dictation finishes.
     hosted: bool,
+    /// Cleaning up finished sentences while the speaker talks, when on.
+    stitch: Option<Stitch>,
     /// The stream to the host. Dropped unfinished, it cancels the
     /// dictation there.
     stream: Option<HostedStream>,
@@ -679,6 +722,8 @@ pub struct DictationSession {
     ahead: Option<Ahead>,
     /// The current pause has had its go at `ahead`, whether or not it worked.
     tried_ahead: bool,
+    /// No forced split before this far into the audio (after one failed).
+    force_after: usize,
     /// Listens to the audio as it's recorded, ahead of `push`, so a pass
     /// can stop when the speaker carries on.
     watch: Arc<SpeechWatch>,
@@ -774,26 +819,112 @@ impl DictationSession {
                 self.tried_ahead = true;
                 pass_to = Some(quiet_from);
             }
-            self.commit_if_long_enough();
+            self.commit_if_long_enough(pipeline);
         }
         self.watch.peak.store(self.peak.to_bits(), Ordering::SeqCst);
         if let Some(quiet_from) = pass_to {
             // Still the same pause: anything loud since would have cleared it.
             let end = quiet_from + (self.scanned - quiet_from).min(AHEAD_CUT_SAMPLES);
             self.transcribe_ahead(pipeline, end)?;
-            self.commit_if_long_enough();
+            self.commit_if_long_enough(pipeline);
+        } else if self.stitch.is_some() && self.ahead.is_none() && self.scanned - self.cut >= FORCE_SAMPLES && self.scanned >= self.force_after {
+            self.force_split(pipeline)?;
         }
         Ok(())
     }
 
     /// Settle on `ahead` once the chunk has enough speech and a long enough
     /// pause after it.
-    fn commit_if_long_enough(&mut self) {
+    fn commit_if_long_enough(&mut self, pipeline: &mut Pipeline) {
         let (Some(speech_from), Some(quiet_from)) = (self.speech_from, self.quiet_from) else { return };
         let (quiet, speech) = (self.scanned - quiet_from, quiet_from - speech_from);
         let long_enough = speech >= MAX_CHUNK_SAMPLES || (speech >= CHUNK_SAMPLES && quiet >= CHUNK_PAUSE_SAMPLES);
         if long_enough {
-            self.commit();
+            if let Some(piece) = self.commit() {
+                self.settle(pipeline, &piece, quiet >= CHUNK_PAUSE_SAMPLES);
+            }
+        }
+    }
+
+    /// Cut a long run of speech with no pause in it at its quietest moment,
+    /// and transcribe up to there now. Only a gap between words will do (a
+    /// frame near the quiet level): with none yet it waits for one. The cut
+    /// is mid-sentence as often as not, so what it gives is never cleaned on
+    /// its own.
+    fn force_split(&mut self, pipeline: &mut Pipeline) -> Result<(), PipelineError> {
+        let first = (self.cut + FORCE_SEARCH_FROM).div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES;
+        let level = |at: &usize| rms(&self.audio[*at..at + FRAME_SAMPLES]);
+        let quietest = (first..self.scanned.saturating_sub(FRAME_SAMPLES)).step_by(FRAME_SAMPLES).min_by(|a, b| level(a).total_cmp(&level(b)));
+        let gap = 2.0 * (self.peak / 10.0).clamp(PAUSE_RMS_FLOOR, PAUSE_RMS);
+        let Some(quietest) = quietest.filter(|at| level(at) < gap) else { return Ok(()) };
+        let split = quietest + FRAME_SAMPLES / 2;
+        let chunk = &self.audio[self.cut..split];
+        let sound = sound_check(chunk);
+        let mut text = String::new();
+        if !sound.silent() {
+            let started = Instant::now();
+            let heard = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
+            self.live_stt += started.elapsed();
+            self.note_no_speech(pipeline);
+            match heard {
+                Ok(heard) => text = without_echo(&sanitize(&heard, &sound), &self.committed),
+                Err(e) => {
+                    // Not again for a while; `finish` has the audio either way.
+                    self.force_after = self.scanned + FORCE_SAMPLES - FORCE_SEARCH_FROM;
+                    return Err(e.into());
+                }
+            }
+        }
+        join(&mut self.committed, &text);
+        self.cut = split;
+        // Still mid-speech, unless there was nothing to hear.
+        self.speech_from = (!sound.silent()).then_some(split);
+        self.quiet_from = None;
+        self.tried_ahead = false;
+        self.settle(pipeline, &text, false);
+        Ok(())
+    }
+
+    /// A piece of the dictation was just settled. With cleaning up while
+    /// talking on, close the sentences it finished and start cleaning them.
+    fn settle(&mut self, pipeline: &mut Pipeline, piece: &str, paused: bool) {
+        let Some(stitch) = self.stitch.as_mut() else { return };
+        if stitch.whole || piece.trim().is_empty() {
+            return;
+        }
+        let open_after = |stitch: &Stitch, committed: &str| -> Option<usize> {
+            let closed = stitch.parts.last().map_or("", |p| p.upto.as_str());
+            committed.starts_with(closed).then_some(closed.len())
+        };
+        // A piece in lower case carries on the sentence before it, which
+        // wasn't finished after all: it's cleaned again with this one.
+        if carries_on(piece) {
+            let reopen = match open_after(stitch, &self.committed) {
+                Some(at) => self.committed[at..].trim() == piece.trim(),
+                None => true,
+            };
+            if reopen {
+                stitch.parts.pop();
+            }
+        }
+        let Some(at) = open_after(stitch, &self.committed) else {
+            stitch.whole = true;
+            return;
+        };
+        let (closed, open) = (&self.committed[..at], self.committed[at..].trim());
+        // A correction may reach back into a part already cleaned: only a
+        // model that sees all of it can make it.
+        if !stitch.parts.is_empty() && reaches_back(closed, open) {
+            stitch.whole = true;
+            return;
+        }
+        if !(paused && ends_sentence(piece)) {
+            return;
+        }
+        let ctx = with_text_before(&self.ctx, &filter(closed));
+        match start_part(pipeline, open, &ctx) {
+            Some(job) => stitch.parts.push(Part { upto: self.committed.clone(), job }),
+            None => stitch.whole = true,
         }
     }
 
@@ -805,7 +936,26 @@ impl DictationSession {
     /// The words heard so far, for showing while the speaker talks.
     pub fn live_text(&self) -> LiveText {
         let shown = |text: &str| if text.trim().is_empty() { String::new() } else { filter(&drop_pause_ellipses(text)) };
-        LiveText { settled: shown(&self.committed), pending: self.ahead.as_ref().map(|a| shown(&a.text)).unwrap_or_default() }
+        LiveText { settled: self.settled_text(&shown), pending: self.ahead.as_ref().map(|a| shown(&a.text)).unwrap_or_default() }
+    }
+
+    /// Settled text for showing: parts already cleaned as the model wrote
+    /// them, the rest filtered.
+    fn settled_text(&self, shown: &dyn Fn(&str) -> String) -> String {
+        let Some(stitch) = self.stitch.as_ref().filter(|s| !s.parts.is_empty()) else { return shown(&self.committed) };
+        let mut pieces = Vec::new();
+        let mut from = 0;
+        for part in &stitch.parts {
+            let Some(raw) = part.upto.get(from..).filter(|_| self.committed.starts_with(&part.upto)) else { return shown(&self.committed) };
+            pieces.push(match part.job.peek() {
+                Some(Ok(text)) => text,
+                _ => shown(raw),
+            });
+            from = part.upto.len();
+        }
+        pieces.push(shown(&self.committed[from..]));
+        pieces.retain(|p| !p.trim().is_empty());
+        pieces.join(" ")
     }
 
     /// Text transcribed and settled so far, before cleanup.
@@ -847,7 +997,14 @@ impl DictationSession {
         }
         let stt_ms = started.elapsed().as_millis() as u64;
 
-        let mut result = pipeline.clean(&raw, &self.ctx)?;
+        let in_parts = match self.stitch.take() {
+            Some(stitch) if !stitch.whole && !stitch.parts.is_empty() => clean_in_parts(pipeline, stitch, &raw, &self.ctx)?,
+            _ => None,
+        };
+        let mut result = match in_parts {
+            Some(result) => result,
+            None => pipeline.clean(&raw, &self.ctx)?,
+        };
         result.sound = Some(sound_check(&self.audio));
         result.prompt_terms = Some(self.hints.vocabulary.len());
         result.no_speech = self.no_speech;
@@ -909,13 +1066,302 @@ impl DictationSession {
     }
 
     /// Settle on what was transcribed ahead: the next chunk starts after it.
-    fn commit(&mut self) {
-        let Some(ahead) = self.ahead.take() else { return };
+    /// Returns the piece that was added.
+    fn commit(&mut self) -> Option<String> {
+        let ahead = self.ahead.take()?;
         join(&mut self.committed, &ahead.text);
         self.cut = ahead.end;
         self.speech_from = None;
         self.quiet_from = None;
         self.tried_ahead = false;
+        Some(ahead.text)
+    }
+}
+
+/// A dictation being cleaned up in parts while it's spoken.
+#[derive(Default)]
+struct Stitch {
+    /// Finished sentences, closed at long pauses, in order.
+    parts: Vec<Part>,
+    /// Release has to clean the whole dictation at once, as with this off:
+    /// a correction came after the first part, or a part couldn't be
+    /// started.
+    whole: bool,
+}
+
+struct Part {
+    /// The session's `committed` text when this part was closed: every
+    /// part so far, this one last.
+    upto: String,
+    /// The cleanup model's text for this part alone.
+    job: Job,
+}
+
+/// A part's cleaned text once it's ready, and the signal that it is.
+type JobSlot = (Mutex<Option<Result<String, String>>>, Condvar);
+
+/// A part being cleaned on another thread.
+#[derive(Clone, Default)]
+struct Job(Arc<JobSlot>);
+
+impl Job {
+    fn ready(result: Result<String, String>) -> Job {
+        let job = Job::default();
+        job.set(result);
+        job
+    }
+
+    fn spawn(mut cleaner: Box<dyn Cleaner>, request: OwnedRequest) -> Job {
+        let job = Job::default();
+        let slot = job.clone();
+        std::thread::spawn(move || {
+            // Whatever happens the slot is filled, or release would wait forever.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_model(cleaner.as_mut(), &request)))
+                .unwrap_or_else(|_| Err(CleanupError::Request("cleanup stopped".into())));
+            slot.set(result.map_err(|e| e.to_string()));
+        });
+        job
+    }
+
+    fn set(&self, result: Result<String, String>) {
+        let (slot, ready) = &*self.0;
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        ready.notify_all();
+    }
+
+    fn peek(&self) -> Option<Result<String, String>> {
+        self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn wait(&self) -> Result<String, String> {
+        let (slot, ready) = &*self.0;
+        let mut done = slot.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(result) = done.as_ref() {
+                return result.clone();
+            }
+            done = ready.wait(done).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// A `CleanupRequest` that owns its parts, to send to another thread.
+struct OwnedRequest {
+    transcript: String,
+    context: DictationContext,
+    vocabulary: Vec<String>,
+    suggestions: Vec<Suggestion>,
+    hints: Vec<String>,
+    sound_alikes: Vec<(String, String)>,
+    /// A pause mid-text: the guardrail lets a false start go.
+    restarted: bool,
+}
+
+impl OwnedRequest {
+    fn of(req: &CleanupRequest<'_>) -> Self {
+        OwnedRequest {
+            transcript: req.transcript.to_string(),
+            context: req.context.clone(),
+            vocabulary: req.vocabulary.to_vec(),
+            suggestions: req.suggestions.to_vec(),
+            hints: req.hints.to_vec(),
+            sound_alikes: req.sound_alikes.to_vec(),
+            restarted: false,
+        }
+    }
+
+    fn request(&self) -> CleanupRequest<'_> {
+        CleanupRequest {
+            transcript: &self.transcript,
+            context: &self.context,
+            vocabulary: &self.vocabulary,
+            suggestions: &self.suggestions,
+            hints: &self.hints,
+            sound_alikes: &self.sound_alikes,
+        }
+    }
+}
+
+enum Captured {
+    /// What the cleanup model would be asked.
+    Model(Box<OwnedRequest>),
+    /// The model would be left out; this is the text as it stands.
+    Plain(String),
+}
+
+/// Stands in for the cleanup model to see what `clean` asks it.
+struct Capture(Arc<Mutex<Option<OwnedRequest>>>);
+
+impl Cleaner for Capture {
+    fn name(&self) -> String {
+        "capture".into()
+    }
+
+    fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(OwnedRequest::of(req));
+        Err(CleanupError::Request("only looking".into()))
+    }
+}
+
+/// The parts cleaned while the speaker talked, joined, handed to `clean`
+/// for the whole dictation as if the model had written them in one go.
+/// They pass the same guardrail, against the whole transcript.
+struct Stitched {
+    text: String,
+    name: String,
+}
+
+impl Cleaner for Stitched {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn clean(&mut self, _req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        Ok(self.text.clone())
+    }
+}
+
+/// The model step of `clean`: ask, then check the answer against what was asked.
+fn run_model(cleaner: &mut dyn Cleaner, request: &OwnedRequest) -> Result<String, CleanupError> {
+    let swaps: Vec<(String, String)> = request.sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
+    cleaner
+        .clean(&request.request())
+        .and_then(|out| guardrail_with(&request.transcript, &out, &request.vocabulary, &swaps, request.restarted).map(|_| out))
+}
+
+/// Start cleaning a finished part of a dictation. None when it can't be
+/// cleaned on its own: it ends in a spoken command (which only counts at
+/// the very end), or there's no model to share.
+fn start_part(pipeline: &mut Pipeline, raw: &str, ctx: &DictationContext) -> Option<Job> {
+    let tidied = drop_pause_ellipses(raw);
+    let (spoken, trailing) = split_trailing(&tidied, pipeline.send_command);
+    if trailing.press_enter || !trailing.breaks.is_empty() || spoken.split_whitespace().ne(tidied.split_whitespace()) {
+        return None;
+    }
+    match pipeline.capture(raw, ctx).ok()? {
+        Captured::Plain(text) => Some(Job::ready(Ok(text))),
+        Captured::Model(request) => Some(Job::spawn(pipeline.cleaner.as_ref()?.fork()?, *request)),
+    }
+}
+
+/// Clean a dictation whose finished parts were cleaned while it was spoken:
+/// the parts as the model wrote them, then the rest, cleaned now, then the
+/// whole through `clean`'s checks and finishing. None when the whole has
+/// to be cleaned at once instead (a correction could reach back across the
+/// parts, a part failed, or the guardrail turned down the joined text).
+fn clean_in_parts(
+    pipeline: &mut Pipeline,
+    mut stitch: Stitch,
+    raw: &str,
+    ctx: &DictationContext,
+) -> Result<Option<DictationResult>, PipelineError> {
+    // What came after the last part may carry its sentence on.
+    let at = loop {
+        let Some(last) = stitch.parts.last() else { return Ok(None) };
+        if raw.starts_with(&last.upto) && !carries_on(raw[last.upto.len()..].trim_start()) {
+            break last.upto.len();
+        }
+        stitch.parts.pop();
+    };
+    let rest = raw[at..].trim();
+    if reaches_back(&raw[..at], rest) {
+        return Ok(None);
+    }
+    let mut pieces = Vec::new();
+    for part in &stitch.parts {
+        match part.job.wait() {
+            Ok(text) => pieces.push(text),
+            Err(_) => return Ok(None),
+        }
+    }
+    if !rest.is_empty() {
+        let before = with_text_before(ctx, &pieces.join(" "));
+        match pipeline.capture(rest, &before)? {
+            Captured::Plain(text) => pieces.push(text),
+            Captured::Model(request) => {
+                let Some(cleaner) = pipeline.cleaner.as_mut() else { return Ok(None) };
+                match run_model(cleaner.as_mut(), &request) {
+                    Ok(text) => pieces.push(text),
+                    Err(_) => return Ok(None),
+                }
+            }
+        }
+    }
+    pieces.retain(|p| !p.trim().is_empty());
+    let name = pipeline.cleaner.as_ref().map(|c| c.name()).unwrap_or_default();
+    let previous = pipeline.cleaner.replace(Box::new(Stitched { text: pieces.join(" "), name }));
+    let result = pipeline.clean(raw, ctx);
+    pipeline.cleaner = previous;
+    let mut result = result?;
+    result.timings.parts_reused = stitch.parts.len() as u32;
+    Ok(result.fallback_reason.is_none().then_some(result))
+}
+
+/// `ctx` with `text` added to what's before the cursor, so the model sees
+/// the dictation so far the way it sees text already in the field.
+fn with_text_before(ctx: &DictationContext, text: &str) -> DictationContext {
+    let mut ctx = ctx.clone();
+    let text = text.trim();
+    if !text.is_empty() {
+        if !ctx.text_before.is_empty() && !ctx.text_before.ends_with(char::is_whitespace) {
+            ctx.text_before.push(' ');
+        }
+        ctx.text_before.push_str(text);
+    }
+    ctx
+}
+
+/// `after` may change something in `before`: it has a correction in it
+/// ("actually", "scratch that", "no, I meant"), or it starts over a
+/// sentence `before` ended with.
+fn reaches_back(before: &str, after: &str) -> bool {
+    needs_repair(after) || REACHES_BACK.is_match(after) || has_repeated_sentence(&format!("{} {after}", last_sentence(before)))
+}
+
+/// Words that can point back at something already said, beyond the
+/// correction cues that route a dictation to the heavier model. Wider on
+/// purpose: a false alarm only costs cleaning the whole dictation at
+/// release, as with cleaning while talking off. "No" and "wait" only count
+/// opening a clause ("No, I meant", "Monday, no, Tuesday"); in the middle of
+/// one they're usually just words ("no one", "can't wait").
+static REACHES_BACK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?ix)
+        (?: ^ | [.!?,;:] ) \s* (?: no | nope | wait | oops ) \b
+        | \b (?:
+            meant | undo | forget | ignore | delete | remove | cancel |
+            (?:make|change|switch|move) \s+ (?:it|that|this|them) |
+            the \s+ (?:first|last|previous|other|earlier) \s+ one | not \s+ that
+        ) \b",
+    )
+    .unwrap()
+});
+
+/// Whether `clean` takes `raw` to have a pause mid-text, where a false
+/// start may sit (see `guardrail_with`'s `restarted`).
+fn paused_mid_text(raw: &str, ctx: &DictationContext) -> bool {
+    let raw = if ctx.style() == Style::Code { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
+    has_pause_mid_text(&raw)
+}
+
+/// A piece in lower case carries on the sentence before it.
+fn carries_on(piece: &str) -> bool {
+    piece.starts_with(|c: char| c.is_lowercase())
+}
+
+/// Ends like a sentence, not trailing off.
+fn ends_sentence(piece: &str) -> bool {
+    let piece = piece.trim_end();
+    piece.ends_with(['.', '?', '!']) && !piece.ends_with("..")
+}
+
+/// The last sentence of `text`.
+fn last_sentence(text: &str) -> &str {
+    let text = text.trim_end();
+    let body = text.trim_end_matches(['.', '?', '!']);
+    match body.rfind(['.', '?', '!']) {
+        Some(at) => text[at + 1..].trim_start(),
+        None => text,
     }
 }
 
@@ -1438,10 +1884,10 @@ mod tests {
         let (mut p, _) = chunked(vec!["Um, ship the build today.", "Then tell Sam."]);
         let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
         assert_eq!(s.live_text(), LiveText::default());
-        feed(&mut p, &mut s, &[tone(10.5), quiet(0.2)].concat());
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.35)].concat());
         // Heard at the pause, but more could follow: still being worked on.
         assert_eq!(s.live_text(), LiveText { settled: String::new(), pending: "Ship the build today.".into() });
-        feed(&mut p, &mut s, &quiet(0.6));
+        feed(&mut p, &mut s, &quiet(0.45));
         // A long pause after ten seconds settles it.
         assert_eq!(s.live_text(), LiveText { settled: "Ship the build today.".into(), pending: String::new() });
         feed(&mut p, &mut s, &[tone(1.2), quiet(0.2)].concat());
@@ -1541,6 +1987,285 @@ mod tests {
         assert!(preceding.lock().unwrap().is_empty(), "no pass for a pause the recorder already heard end");
         s.push(&mut p, &audio[28_000..]).unwrap();
         assert_eq!(s.finish(&mut p).unwrap().raw, "Ship it now please.");
+    }
+
+    // Cleaning up while the speaker talks.
+
+    /// A cleanup model that notes every transcript it's handed, and can be
+    /// forked like a local model so pieces are cleaned in the background.
+    #[derive(Clone)]
+    struct Noted {
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        answer: fn(&str) -> Result<String, CleanupError>,
+    }
+    impl Cleaner for Noted {
+        fn name(&self) -> String {
+            "noted".into()
+        }
+        fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+            self.asked.lock().unwrap().push(req.transcript.to_string());
+            (self.answer)(req.transcript)
+        }
+        fn fork(&self) -> Option<Box<dyn Cleaner>> {
+            Some(Box::new(self.clone()))
+        }
+    }
+
+    fn same(text: &str) -> Result<String, CleanupError> {
+        Ok(text.to_string())
+    }
+
+    fn talking(
+        texts: Vec<&'static str>,
+        on: bool,
+        answer: fn(&str) -> Result<String, CleanupError>,
+    ) -> (Pipeline, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = std::sync::Arc::default();
+        let stt = Chunks { texts, preceding: std::sync::Arc::default() };
+        let mut p = Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Local)
+            .with_cleaner(Box::new(Noted { asked: std::sync::Arc::clone(&asked), answer }));
+        p.clean_while_talking = on;
+        (p, asked)
+    }
+
+    /// What the model has been asked so far, waiting a moment for work
+    /// that runs in the background.
+    fn asked_by_now(asked: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while asked.lock().unwrap().len() < count && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        asked.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_finished_sentence_is_cleaned_while_the_speaker_carries_on() {
+        let (mut p, asked) = talking(vec!["Um, ship the build today.", "Then, um, tell Sam."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8)].concat());
+        assert_eq!(asked_by_now(&asked, 1), ["Ship the build today."], "cleaned before release");
+        feed(&mut p, &mut s, &tone(1.5));
+        let r = s.finish(&mut p).unwrap();
+        // Only the rest is left at release: the whole is never redone.
+        assert_eq!(*asked.lock().unwrap(), ["Ship the build today.", "Then, tell Sam."]);
+        assert_eq!(r.raw, "Um, ship the build today. Then, um, tell Sam.");
+        assert_eq!(r.text, "Ship the build today. Then, tell Sam.");
+        assert_eq!(r.cleaner.as_deref(), Some("noted"));
+        assert_eq!(r.timings.parts_reused, 1);
+    }
+
+    #[test]
+    fn off_it_cleans_the_whole_dictation_at_release() {
+        let (mut p, asked) = talking(vec!["Um, ship the build today.", "Then, um, tell Sam."], false, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8)].concat());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(asked.lock().unwrap().is_empty());
+        feed(&mut p, &mut s, &tone(1.5));
+        assert_eq!(s.finish(&mut p).unwrap().timings.parts_reused, 0);
+        assert_eq!(*asked.lock().unwrap(), ["Ship the build today. Then, tell Sam."]);
+    }
+
+    #[test]
+    fn a_correction_after_a_cleaned_sentence_gets_the_whole_dictation() {
+        let (mut p, asked) = talking(vec!["Let's meet on Tuesday.", "Actually, no, make it Wednesday."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        // The model sees the mistake and its correction together, as it
+        // does with the setting off.
+        assert!(asked.lock().unwrap().contains(&"Let's meet on Tuesday. Actually, no, make it Wednesday.".to_string()));
+        assert_eq!(r.text, "Let's meet on Tuesday. Actually, no, make it Wednesday.");
+    }
+
+    /// Everything the model was asked, with cleaning while talking on or
+    /// off. A part may still be on its way in the background.
+    fn all_asked(texts: Vec<&'static str>, on: bool) -> Vec<String> {
+        let (mut p, asked) = talking(texts, on, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        s.finish(&mut p).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let all = asked.lock().unwrap().clone();
+        all
+    }
+
+    #[test]
+    fn corrections_that_reach_back_get_the_whole_dictation() {
+        for (first, second) in [
+            ("Um, let's meet on Monday.", "No, I meant Tuesday."),
+            ("Um, book the big room.", "Wait, the small one."),
+            ("Um, the build is failing because.", "The build is failing because the cache key is wrong."),
+            ("Um, send the draft to Sam.", "Make that Brian, sorry."),
+            ("Um, call the vendor today.", "Oops, tomorrow."),
+            ("Um, the demo is at three.", "Change it to four."),
+        ] {
+            let off = all_asked(vec![first, second], false);
+            assert_eq!(off.len(), 1);
+            assert!(off[0].contains(&second[..6]), "{off:?}");
+            assert!(all_asked(vec![first, second], true).contains(&off[0]), "{first} / {second}");
+        }
+    }
+
+    #[test]
+    fn only_words_that_point_back_count_as_reaching_back() {
+        let before = "We booked the hotel for Monday.";
+        for after in [
+            "No, I meant Tuesday.",
+            "Monday, no, Tuesday.",
+            "Wait, the other hotel.",
+            "Actually make it the Hilton.",
+            "Make that two rooms.",
+            "Change it to Friday.",
+            "Oops, I meant Friday.",
+            "Scratch that.",
+            "Not that one, the bigger one.",
+            "The previous one was better.",
+            "Forget the hotel.",
+            "We booked the hotel for Monday and the car too.",
+        ] {
+            assert!(reaches_back(before, after), "{after}");
+        }
+        for after in [
+            "There was no one at the desk.",
+            "It had no doubt been raining.",
+            "The room above the lobby was quiet.",
+            "I would rather walk than drive.",
+            "She had been there earlier that year.",
+            "The previous owner left a note.",
+        ] {
+            assert!(!reaches_back(before, after), "{after}");
+        }
+    }
+
+    #[test]
+    fn scratch_that_after_a_cleaned_sentence_still_takes_it_back() {
+        let (mut p, _) = talking(vec!["Ship it Friday.", "Scratch that."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.insert, "");
+    }
+
+    #[test]
+    fn a_correction_inside_the_first_sentence_keeps_the_fast_path() {
+        let (mut p, asked) = talking(vec!["Send it to Sam, actually Brian.", "Then, um, book the room."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        s.finish(&mut p).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["Send it to Sam, actually Brian.", "Then, book the room."]);
+    }
+
+    #[test]
+    fn a_sentence_that_carries_on_is_cleaned_with_what_follows() {
+        let (mut p, asked) = talking(vec!["We shipped the build.", "and then, um, told Sam."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert!(asked.lock().unwrap().contains(&"We shipped the build and then, told Sam.".to_string()));
+        assert_eq!(r.text, "We shipped the build and then, told Sam.");
+    }
+
+    fn invents_at_the_end(text: &str) -> Result<String, CleanupError> {
+        Ok(if text.starts_with("Then") { "Then tell Sam all about the weather in Paris this week.".into() } else { text.into() })
+    }
+
+    #[test]
+    fn a_piece_the_guardrail_rejects_means_the_whole_is_cleaned_again() {
+        let (mut p, asked) = talking(vec!["Um, ship the build today.", "Then, um, tell Sam."], true, invents_at_the_end);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "Ship the build today. Then, tell Sam.");
+        assert_eq!(r.text, "Ship the build today. Then, tell Sam.");
+    }
+
+    /// Fails on anything about shipping, the whole dictation included.
+    fn fails_on_shipping(text: &str) -> Result<String, CleanupError> {
+        if text.contains("hip") {
+            Err(CleanupError::Request("busy".into()))
+        } else {
+            Ok(text.into())
+        }
+    }
+
+    #[test]
+    fn a_piece_that_failed_in_the_background_means_the_whole_is_cleaned() {
+        let (mut p, asked) = talking(vec!["Um, ship the build today.", "Then, um, tell Sam."], true, fails_on_shipping);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(asked.lock().unwrap().last().unwrap(), "Ship the build today. Then, tell Sam.");
+        // The whole failed too, as it would have with the setting off.
+        assert_eq!(r.fallback_reason.as_deref().map(|r| r.contains("busy")), Some(true));
+    }
+
+    /// Drops the word before the pause, as a model taking out a false start does.
+    fn drops_the_false_start(text: &str) -> Result<String, CleanupError> {
+        Ok(text.replace("send the invoice to Brian", "send it to Brian"))
+    }
+
+    #[test]
+    fn a_false_start_at_a_pause_inside_a_part_can_go() {
+        // The pause marks where the speaker may have started over, so the
+        // part's guardrail lets the model take words out there, as the
+        // whole's does.
+        let (mut p, asked) =
+            talking(vec!["Um, can you send the invoice... to Brian today?", "Then, um, tell Sam."], true, drops_the_false_start);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(1.5)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.timings.parts_reused, 1, "{:?}", asked.lock().unwrap());
+        assert!(!r.text.contains("invoice"), "{}", r.text);
+    }
+
+    #[test]
+    fn a_forced_piece_loses_a_sentence_echoed_from_earlier() {
+        let (mut p, _) = talking(
+            vec!["I have the app working on my laptop now.", "And then I tried it again. I have the app working on my laptop now."],
+            true,
+            same,
+        );
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8), tone(17.0), quiet(0.04), tone(4.0)].concat());
+        assert_eq!(s.committed(), "I have the app working on my laptop now. And then I tried it again.");
+    }
+
+    #[test]
+    fn talking_without_a_pause_is_split_once_it_runs_long() {
+        let (mut p, _) = talking(vec!["First part of a long run", "and the rest of it."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        // Only a gap between two words to cut at.
+        feed(&mut p, &mut s, &[tone(17.0), quiet(0.04), tone(4.0)].concat());
+        assert_eq!(s.committed(), "First part of a long run", "split by force, around 18 s in");
+        feed(&mut p, &mut s, &quiet(0.3));
+        assert_eq!(s.finish(&mut p).unwrap().raw, "First part of a long run and the rest of it.");
+
+        // With the setting off it's left as it is today.
+        let (mut p, _) = talking(vec!["All of it in one go."], false, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(17.0), quiet(0.04), tone(4.0)].concat());
+        assert_eq!(s.committed(), "");
+
+        // Never inside a word: with no gap at all, nothing is cut.
+        let (mut p, _) = talking(vec!["All of it in one go."], true, same);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(21.0));
+        assert_eq!(s.committed(), "");
+    }
+
+    fn exclaims(text: &str) -> Result<String, CleanupError> {
+        Ok(text.replace('.', "!"))
+    }
+
+    #[test]
+    fn the_pill_shows_cleaned_sentences_once_they_are_ready() {
+        let (mut p, asked) = talking(vec!["Um, ship the build today.", "Then tell Sam."], true, exclaims);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.8)].concat());
+        asked_by_now(&asked, 1);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(s.live_text().settled, "Ship the build today!");
     }
 
     #[test]

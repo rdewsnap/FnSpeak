@@ -19,6 +19,7 @@ pub use fnspeak::FnSpeakCleaner;
 pub use local::{LlamaServer, LocalCleaner, LocalConfig};
 pub use prompt::{build_user_message, SYSTEM_PROMPT};
 pub use route::{needs_repair, RoutedCleaner};
+pub(crate) use route::has_repeated_sentence;
 pub use skip::needs_model;
 
 use crate::context::DictationContext;
@@ -76,6 +77,14 @@ pub trait Cleaner: Send {
     /// The model behind this cleaner, for longer free-form jobs like meeting
     /// summaries. None for cleaners that can't take arbitrary prompts.
     fn llm(&self) -> Option<Box<dyn Llm>> {
+        None
+    }
+
+    /// A second cleaner on the same model, to clean part of a dictation on
+    /// another thread while the speaker is still talking. None for cleaners
+    /// that can't be shared; those only ever clean whole dictations. If this
+    /// cleaner is replaced meanwhile, the fork's requests just fail.
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
         None
     }
 }

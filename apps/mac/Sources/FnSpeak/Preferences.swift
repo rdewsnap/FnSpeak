@@ -106,6 +106,9 @@ final class Preferences: ObservableObject {
     /// The pill shows the words heard so far while the key is held. Only the
     /// finished dictation is ever typed.
     @Published var showLiveWords: Bool { didSet { defaults.set(showLiveWords, forKey: "showLiveWords") } }
+    /// With the local cleanup model, finished sentences are cleaned while the
+    /// user is still talking, so letting go has less left to do.
+    @Published var cleanWhileTalking: Bool { didSet { defaults.set(cleanWhileTalking, forKey: "cleanWhileTalking") } }
     /// Seconds of silence, after speech, before a recording ends by itself.
     @Published var autoStopSeconds: Double { didSet { defaults.set(autoStopSeconds, forKey: "autoStopSeconds") } }
     /// An `AudioInput` id; empty is the system default.
@@ -154,6 +157,7 @@ final class Preferences: ObservableObject {
         escapeCancels = defaults.object(forKey: "escapeCancels") as? Bool ?? true
         autoStopEnabled = defaults.object(forKey: "autoStopEnabled") as? Bool ?? false
         showLiveWords = defaults.object(forKey: "showLiveWords") as? Bool ?? true
+        cleanWhileTalking = defaults.object(forKey: "cleanWhileTalking") as? Bool ?? true
         autoStopSeconds = defaults.object(forKey: "autoStopSeconds") as? Double ?? 3
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false

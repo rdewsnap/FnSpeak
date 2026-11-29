@@ -287,6 +287,47 @@ impl Cleaner for LocalCleaner {
     fn llm(&self) -> Option<Box<dyn Llm>> {
         self.inner.llm()
     }
+
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
+        Some(Box::new(LocalFork {
+            inner: self.inner.clone(),
+            model_name: self.model_name.clone(),
+            last_used: Arc::clone(&self.last_used),
+            timeout: self.timeout,
+        }))
+    }
+}
+
+/// Another client of a `LocalCleaner`'s server. It doesn't own the server:
+/// once the cleaner is dropped its requests fail. The server has one slot,
+/// so a fork's request and the cleaner's run one after the other.
+struct LocalFork {
+    inner: OpenAiCompatCleaner,
+    model_name: String,
+    last_used: Arc<Mutex<Instant>>,
+    timeout: Duration,
+}
+
+impl Cleaner for LocalFork {
+    fn name(&self) -> String {
+        format!("local:{}", self.model_name)
+    }
+
+    fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        let result = self.inner.clone().with_timeout(timeout_for(self.timeout, req.transcript)).and_then(|mut inner| inner.clean(req));
+        *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        result
+    }
+
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
+        Some(Box::new(LocalFork {
+            inner: self.inner.clone(),
+            model_name: self.model_name.clone(),
+            last_used: Arc::clone(&self.last_used),
+            timeout: self.timeout,
+        }))
+    }
 }
 
 fn file_name(path: &Path) -> String {
