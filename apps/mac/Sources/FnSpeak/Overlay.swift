@@ -113,6 +113,39 @@ final class Overlay {
             }
         }
 
+        private init(shownSettled: String, shownPending: String) {
+            (settled, pending) = (shownSettled, shownPending)
+        }
+
+        /// How many lines `text` takes at `width` in the pill's font.
+        static func lines(of text: String, width: CGFloat, fontSize: CGFloat) -> Int {
+            let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+            let box = (text as NSString).boundingRect(
+                with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+            return Int((box.height / NSLayoutManager().defaultLineHeight(for: font)).rounded())
+        }
+
+        /// These words cut from the front, a word at a time, until they sit
+        /// on two lines of `width`. SwiftUI's own head truncation cuts each
+        /// line separately and mid-word, which drops words from the middle.
+        func fitting(width: CGFloat, fontSize: CGFloat) -> LiveWords {
+            let gap = settled.isEmpty || pending.isEmpty ? "" : " "
+            let whole = settled + gap + pending
+            guard Self.lines(of: whole, width: width, fontSize: fontSize) > 2 else { return self }
+            var words = whole.drop { $0 == "…" }.split(separator: " ", omittingEmptySubsequences: true)
+            var shown = whole
+            while words.count > 1 {
+                words.removeFirst()
+                shown = "…" + words.joined(separator: " ")
+                if Self.lines(of: shown, width: width, fontSize: fontSize) <= 2 { break }
+            }
+            // The dimmed words are the end of it, as many as are still there.
+            let dimmed = min(pending.count, shown.count - 1)
+            let solid = shown.dropLast(dimmed).trimmingCharacters(in: .whitespaces)
+            return LiveWords(shownSettled: solid == "…" ? "" : solid, shownPending: (solid == "…" ? "…" : "") + shown.suffix(dimmed))
+        }
+
         /// The last words of `text` that fit in `count` characters.
         private static func end(of text: String, keeping count: Int) -> String {
             guard count > 0 else { return "" }
@@ -1080,7 +1113,8 @@ extension PillView {
     /// The words heard so far: settled ones in white, the rest dimmed until
     /// they settle. Two lines at most, ending at the latest word.
     fileprivate var liveWords: some View {
-        let live = model.live
+        let width = min(330 * model.scale, 360)
+        let live = model.live.fitting(width: width, fontSize: 12 * model.scale)
         let gap = live.settled.isEmpty || live.pending.isEmpty ? "" : " "
         return (Text(live.settled + gap) + Text(live.pending).foregroundColor(.white.opacity(0.5)))
             .lineLimit(2)
@@ -1088,7 +1122,7 @@ extension PillView {
             .multilineTextAlignment(.leading)
             // One width from the first word, so the pill doesn't jitter as
             // words arrive; room for the bars and padding at every size.
-            .frame(width: min(330 * model.scale, 360), alignment: .leading)
+            .frame(width: width, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
     }
