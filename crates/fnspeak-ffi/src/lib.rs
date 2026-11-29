@@ -26,6 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 uniffi::setup_scaffolding!();
 
+pub mod lists;
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FnSpeakError {
     #[error("{0}")]

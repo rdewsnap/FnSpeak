@@ -6,15 +6,39 @@
 
 use crate::context::{DictationContext, Style};
 use regex::Regex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
+
+mod lists;
+
+/// Spoken lists laid out as lists. On unless the user turns it off.
+static AUTOMATIC_LISTS: AtomicBool = AtomicBool::new(true);
+
+/// The "Automatic lists" setting, for the whole process.
+pub fn set_automatic_lists(enabled: bool) {
+    AUTOMATIC_LISTS.store(enabled, Ordering::Relaxed);
+}
+
+pub fn automatic_lists() -> bool {
+    AUTOMATIC_LISTS.load(Ordering::Relaxed)
+}
 
 /// `text` laid out the way `style` writes.
 pub fn apply(text: &str, style: Style, ctx: &DictationContext) -> String {
+    apply_with(text, style, ctx, automatic_lists())
+}
+
+/// `apply`, with automatic lists on or off.
+pub fn apply_with(text: &str, style: Style, ctx: &DictationContext, lists: bool) -> String {
+    let with_lists = |text: &str| if lists { lists::apply(text, style, ctx) } else { text.to_string() };
     match style {
-        Style::Casual => casual(text),
-        Style::Email => email(text, ctx),
-        Style::Notes => notes(text),
-        Style::Professional | Style::Code => text.to_string(),
+        // Lists first: the chat rule leaves a message with lines alone.
+        Style::Casual => casual(&with_lists(text)),
+        // After the greeting and sign-off have their own lines.
+        Style::Email => with_lists(&email(text, ctx)),
+        // Notes lays out lists before it drops the stop after short lines.
+        Style::Notes => notes(text, lists.then_some(ctx)),
+        Style::Professional | Style::Code => with_lists(text),
     }
 }
 
@@ -138,11 +162,16 @@ static SENTENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^.!?]+[.!?]*\s
 const SHORT_LINE_WORDS: usize = 12;
 
 /// Spoken bullets as "- " lines, every bullet as "- ", and no full stop
-/// after a line that's a single short sentence.
-fn notes(text: &str) -> String {
+/// after a line that's a single short sentence. With `lists`, spoken lists
+/// are laid out too.
+fn notes(text: &str, lists: Option<&DictationContext>) -> String {
     let text = spoken_ordinals(text);
     let text = spoken_bullets(&text);
     let text = OTHER_BULLET.replace_all(&text, "${1}- ");
+    let text = match lists {
+        Some(ctx) => lists::apply(&text, Style::Notes, ctx),
+        None => text.into_owned(),
+    };
     text.split('\n').map(drop_lone_stop).collect::<Vec<_>>().join("\n")
 }
 
