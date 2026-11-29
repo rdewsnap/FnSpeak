@@ -12,8 +12,8 @@ import Combine
 /// - toggle: press to start, press again to finish.
 /// - both: hold to talk, or double-tap for hands-free and press again to finish.
 ///
-/// A lone modifier key used as a modifier (Fn+arrow, Right ⌘+C) cancels
-/// instead of dictating. Esc cancels a recording.
+/// A lone modifier key used as a modifier (Fn+arrow, Right ⌘+C) right after
+/// it goes down cancels instead of dictating. Esc cancels a recording.
 ///
 /// Events come from an event tap when Accessibility is granted, which lets
 /// the hotkey and Esc be consumed instead of reaching the frontmost app.
@@ -62,6 +62,16 @@ final class HotkeyMonitor {
     /// The current press was refused or cancelled; ignore it until released.
     private var ignoreUntilRelease = false
     private var tapTimer: Timer?
+
+    /// How long after the dictation key goes down another key still makes
+    /// the press a shortcut. Fn+arrow lands within a few hundred milliseconds.
+    static let shortcutWindow: TimeInterval = 0.7
+
+    /// Whether a key pressed at `keyAt` while the dictation key (down since
+    /// `pressedAt`) is held makes that press a shortcut, not a dictation.
+    static func isShortcut(keyAt: TimeInterval, pressedAt: TimeInterval) -> Bool {
+        keyAt - pressedAt < shortcutWindow
+    }
 
     private enum Style: String { case hold, toggle, both }
     private var style: Style { Style(rawValue: prefs.triggerStyle) ?? .both }
@@ -291,7 +301,15 @@ final class HotkeyMonitor {
 
         let hotkey = prefs.hotkey
         if hotkey.isModifierOnly {
-            if triggerDown && !handsFree { usedAsModifier = true }
+            // Fn+arrow and the like: the key was a modifier, not a dictation.
+            // Only right after the press, though. A key tapped well into a
+            // dictation (space, to move off the last sentence) is typing,
+            // and the dictation carries on. The recording stops at once, so
+            // the pill never says Listening over a press that will be dropped.
+            if triggerDown && !handsFree && active && style != .toggle && Self.isShortcut(keyAt: key.time, pressedAt: pressedAt) {
+                usedAsModifier = true
+                cancel()
+            }
             return
         }
         guard key.keyCode == hotkey.keyCode, mods == hotkey.modifiers else { return }
