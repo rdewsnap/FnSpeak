@@ -66,3 +66,35 @@ fn false_starts_stay_in_code() {
     let heard = "I think we should... let's ship it on Friday.";
     assert!(typed_in(Style::Code, heard).contains("should"), "{}", typed_in(Style::Code, heard));
 }
+
+#[test]
+fn a_phrase_said_again_to_fix_it_is_typed_once() {
+    assert_eq!(
+        typed("There's been cases where many cases where there's no input box and this card doesn't show up."),
+        "There's been many cases where there's no input box and this card doesn't show up."
+    );
+    assert_eq!(typed("We need to send the, we need to email the report."), "We need to email the report.");
+    // After a pause mark, which goes first.
+    assert_eq!(typed("We need to send the... we need to email the report."), "We need to email the report.");
+}
+
+#[test]
+fn deliberate_repetition_is_typed_as_said() {
+    for said in [
+        "It's not what you know, it's who you know.",
+        "I said what I said.",
+        "The more you practise, the more you improve.",
+        "We took it step by step.",
+        "It went on and on.",
+        "Apples, pears, apples, plums.",
+        "I need to talk to you and I need to talk to her today.",
+    ] {
+        assert_eq!(typed(said), said);
+    }
+}
+
+#[test]
+fn restarts_stay_in_code() {
+    let heard = "We need to send the, we need to email the report.";
+    assert!(typed_in(Style::Code, heard).contains("send the"), "{}", typed_in(Style::Code, heard));
+}

@@ -476,6 +476,7 @@ impl Pipeline {
         let paused = has_pause_mid_text(raw);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_false_starts(raw) };
         let raw = &tidy(raw);
+        let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_restarted_phrases(raw) };
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
         let (spoken, trailing) = split_trailing(raw, self.send_command);

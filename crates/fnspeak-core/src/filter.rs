@@ -222,6 +222,120 @@ fn false_start(text: &str) -> Option<(usize, usize)> {
     })
 }
 
+/// The longest phrase, in words, looked for twice by
+/// [`drop_restarted_phrases`]; the shortest is two.
+const RESTART_MAX_PHRASE: usize = 6;
+/// The most words between the two copies.
+const RESTART_MAX_GAP: usize = 3;
+/// Words a phrase the speaker gave up on ends with: it was going somewhere
+/// ("send the, we need to email"). Not "and" or "or", which join two
+/// things said on purpose ("talk to you and I need to talk to her").
+const RESTART_ENDS: &[&str] = &[
+    "a", "an", "the", "to", "of", "for", "with", "from", "in", "on", "at", "by", "into", "about", "my", "your", "our", "their", "his",
+    "her", "its", "should", "would", "could", "can", "will", "must", "might", "shall",
+];
+/// Of those, the ones that can't end a phrase even without a comma after
+/// them to show the break: "the minute marks but the minute marks are
+/// done". A preposition can ("tiny little buttons with tiny little words").
+const RESTART_OPEN_ENDS: &[&str] = &[
+    "a", "an", "the", "my", "your", "our", "their", "his", "her", "its", "should", "would", "could", "can", "will", "must", "might",
+    "shall",
+];
+/// Words that join two things said on purpose. Between two copies they
+/// make a parallel, not a restart: "the whisper model tuned or the whisper
+/// model".
+const RESTART_JOINERS: &[&str] =
+    &["and", "or", "but", "nor", "so", "because", "then", "than", "that", "which", "who", "if", "when", "while"];
+/// Words a speaker slips in front of a phrase said again to add to it:
+/// "cases where many cases where".
+const RESTART_ADDED: &[&str] = &["many", "more", "most", "some", "few", "several", "all", "both", "other", "these", "those", "every"];
+
+/// A phrase the speaker started, broke off and said again with the fix in
+/// it: "We need to send the, we need to email the report." → "We need to
+/// email the report."
+///
+/// Within one sentence, the same two to `RESTART_MAX_PHRASE` words come
+/// twice with one to `RESTART_MAX_GAP` words between, no punctuation
+/// inside either copy, and more of the sentence after the second. Then,
+/// either:
+///
+/// - what's between ends on a word that leads somewhere (`RESTART_ENDS`:
+///   "the", "to", "my", "should"...) and isn't just a little word between
+///   two short copies ("the best of the best"): the first copy and what's
+///   between go; or
+/// - what's between is a word or two like "many" or "some", added in
+///   front of the phrase the second time: only the first copy goes
+///   ("cases where many cases where" → "many cases where").
+///
+/// Anything else is left: a repeat with "and" or "or" between, or an
+/// ending ("I said what I said", "it's who you know"), or a comma after a
+/// whole word ("the more you practise, the more you improve") is meant.
+pub fn drop_restarted_phrases(text: &str) -> String {
+    let mut tokens: Vec<Token> = text.split_whitespace().map(Token::new).collect();
+    let mut changed = false;
+    while let Some((from, to)) = restarted_phrase(&tokens) {
+        // The copy that stays takes the capital of a sentence start.
+        let opens = from == 0 || tokens[from - 1].ends_sentence();
+        let capital = tokens[from].word.chars().next().is_some_and(char::is_uppercase);
+        tokens.drain(from..to);
+        if opens && capital {
+            tokens[from].word = capitalize(&tokens[from].word);
+        }
+        changed = true;
+    }
+    if changed {
+        join(&tokens)
+    } else {
+        text.to_string()
+    }
+}
+
+/// The tokens to drop for the first restarted phrase in `tokens`.
+fn restarted_phrase(tokens: &[Token]) -> Option<(usize, usize)> {
+    let key = |t: &Token| t.word.trim_end_matches('-').to_lowercase().replace('’', "'");
+    let keys: Vec<String> = tokens.iter().map(key).collect();
+    let mut start = 0;
+    for end in (0..tokens.len()).filter(|&i| tokens[i].ends_sentence() || i + 1 == tokens.len()).map(|i| i + 1) {
+        for i in start..end {
+            for n in (2..=RESTART_MAX_PHRASE).rev() {
+                for gap in 1..=RESTART_MAX_GAP {
+                    let j = i + n + gap;
+                    // The second copy has more of the sentence after it.
+                    if j + n >= end || keys[i..i + n] != keys[j..j + n] {
+                        continue;
+                    }
+                    let quiet = |r: std::ops::Range<usize>| tokens[r].iter().all(|t| t.punct.is_empty());
+                    let between = &tokens[i + n..j];
+                    let last = between.last()?;
+                    if !quiet(i..i + n) || !quiet(j..j + n) || !quiet(i + n..j - 1) || !matches!(last.punct.as_str(), "" | ",") {
+                        continue;
+                    }
+                    let between_keys = &keys[i + n..j];
+                    // "it takes some it takes some": a longer phrase said
+                    // twice in a row, not one with words between.
+                    let longer_repeat = keys.get(j + n..j + n + gap) == Some(between_keys);
+                    let all_little = keys[i..i + n].iter().all(|k| RESTART_ENDS.contains(&k.as_str()));
+                    if all_little || longer_repeat || between_keys.iter().any(|k| RESTART_JOINERS.contains(&k.as_str())) {
+                        continue;
+                    }
+                    let end = between_keys[gap - 1].as_str();
+                    let broken_off = (RESTART_ENDS.contains(&end) && (last.punct == "," || n >= 3)) || RESTART_OPEN_ENDS.contains(&end);
+                    let leads_on = broken_off && (n >= 3 || gap >= 2 || between_keys.iter().any(|k| !RESTART_ENDS.contains(&k.as_str())));
+                    if leads_on {
+                        return Some((i, j));
+                    }
+                    let added = gap <= 2 && last.punct.is_empty() && between_keys.iter().all(|k| RESTART_ADDED.contains(&k.as_str()));
+                    if added {
+                        return Some((i, i + n));
+                    }
+                }
+            }
+        }
+        start = end;
+    }
+    None
+}
+
 /// A sentence shorter than this may well be said twice ("Yes.", "It works.").
 const ECHO_MIN_WORDS: usize = 5;
 /// How alike two sentences are before one counts as a copy of the other.
@@ -666,8 +780,8 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before,
-        without_echo, without_stuck_tail,
+        drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases, filter, join_conjunction_sentences,
+        settle_pause_before, without_echo, without_stuck_tail,
     };
 
     #[test]
@@ -730,6 +844,71 @@ mod tests {
             "",
         ] {
             assert_eq!(drop_false_starts(text), text);
+        }
+    }
+
+    #[test]
+    fn a_phrase_said_again_to_correct_it_keeps_the_correction() {
+        // From the history (19.0 s).
+        assert_eq!(
+            drop_restarted_phrases("This is actually the first time I've seen this box. There's been cases where many cases where there's no input box and this card doesn't show up."),
+            "This is actually the first time I've seen this box. There's been many cases where there's no input box and this card doesn't show up."
+        );
+        assert_eq!(drop_restarted_phrases("We need to send the, we need to email the report."), "We need to email the report.");
+        assert_eq!(
+            drop_restarted_phrases("Can you move the meeting to, can you move the call to Friday?"),
+            "Can you move the call to Friday?"
+        );
+        assert_eq!(drop_restarted_phrases("So I put the files in my, I put the files on the drive."), "So I put the files on the drive.");
+        assert_eq!(
+            drop_restarted_phrases("I talked to the team about a, I talked to the team about the launch."),
+            "I talked to the team about the launch."
+        );
+        assert_eq!(drop_restarted_phrases("Send it to the team at the, send it to the team."), "Send it to the team.");
+    }
+
+    #[test]
+    fn deliberate_repetition_is_left_alone() {
+        for text in [
+            "It's not what you know, it's who you know.",
+            "I said what I said.",
+            "The more you practise, the more you improve.",
+            "We took it step by step.",
+            "It went on and on.",
+            "Apples, pears, apples, plums.",
+            "He's the best of the best at chess.",
+            "A friend of a friend told me.",
+            "I need to talk to you and I need to talk to her today.",
+            "We can do it if we can find the time.",
+            "Let me know if you want me to call you or want me to email you.",
+            "From time to time we meet face to face.",
+            "I want to go with you, I want to go with him.",
+            "It's going to be good, it's going to be great.",
+            "We need to go to the store to the left of the bank.",
+            "Do you want to come or do you want to stay?",
+            "If you build it, if you really build it, they will come.",
+            "The red one, the blue one, the green one.",
+            "We need to, we need to fix this today.",
+            "I think that, I think that's right.",
+            "Day after day after day.",
+            "You win some, you lose some.",
+            "It is what it is.",
+            "Like I said, like I said before, it works.",
+            "Some of them stayed and some of them left.",
+            "We met in the morning and in the evening.",
+            "One for you and one for me.",
+            "Either we go now or we go tomorrow.",
+            "The first one is fine and the first two are better.",
+            // From the history and the bench: the same words on purpose.
+            "Seeing a million tiny little buttons with tiny little words saying what they all do.",
+            "We need to do to the integrated circuit so that the integrated circuit can send the signals.",
+            "Basically the same machine with the same buttons but maybe several different shapes?",
+            "Would you put our whisper model tuned or the whisper model and the cleanup separate?",
+            "We talked about all of that, the different types of parties and the different types of foods.",
+            "Um it takes some it takes some dedication to do it.",
+            "",
+        ] {
+            assert_eq!(drop_restarted_phrases(text), text);
         }
     }
 
