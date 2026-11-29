@@ -23,6 +23,8 @@ use crate::stt::{sanitize, sound_check, words_match, SoundCheck, SttEngine, SttE
 use crate::style_rules;
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Terms passed to the speech engine and the cleanup model per dictation.
@@ -46,8 +48,14 @@ const PAUSE_RMS_FLOOR: f32 = 0.002;
 /// This long a quiet run after speech and the speaker may be done, so what's
 /// been said so far is transcribed ahead of time. If they let go without
 /// saying more, that transcript is the answer and nothing is left to wait
-/// for; if they carry on, it's thrown away.
-const AHEAD_SAMPLES: usize = SAMPLE_RATE as usize * 300 / 1000;
+/// for; if they carry on, it's thrown away (and stopped, if it's still
+/// running). At 300 ms half of short dictations were let go before it
+/// started, and paid a whole pass after release.
+const AHEAD_SAMPLES: usize = SAMPLE_RATE as usize * 150 / 1000;
+/// How far into the pause that transcript goes, when that much has arrived:
+/// the end of a soft last word reads as quiet before it's over, and has to
+/// stay whole.
+const AHEAD_CUT_SAMPLES: usize = SAMPLE_RATE as usize * 200 / 1000;
 /// Least speech (from its first loud frame to the pause) worth transcribing
 /// on its own. Shorter chunks give Whisper too little to go on, and it
 /// invents text from them.
@@ -341,6 +349,7 @@ impl Pipeline {
             committed: String::new(),
             ahead: None,
             tried_ahead: false,
+            watch: Arc::default(),
             live_stt: Duration::ZERO,
             no_speech: None,
         })
@@ -670,6 +679,9 @@ pub struct DictationSession {
     ahead: Option<Ahead>,
     /// The current pause has had its go at `ahead`, whether or not it worked.
     tried_ahead: bool,
+    /// Listens to the audio as it's recorded, ahead of `push`, so a pass
+    /// can stop when the speaker carries on.
+    watch: Arc<SpeechWatch>,
     live_stt: Duration,
     /// The highest no-speech reading from the speech engine so far.
     no_speech: Option<f32>,
@@ -679,6 +691,48 @@ struct Ahead {
     /// Where in the audio the transcript stops, inside the pause.
     end: usize,
     text: String,
+}
+
+/// What a dictation has heard so far, for showing while the speaker talks.
+/// Rule-filtered, never cleaned by a model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveText {
+    /// Settled: these words won't be transcribed again.
+    pub settled: String,
+    /// Transcribed at the latest pause, and redone if the speaker carries on.
+    pub pending: String,
+}
+
+/// Hears a dictation's audio on the thread that records it, before `push`
+/// does on the engine's. `push` blocks while a pass runs, and the audio
+/// that arrives meanwhile is what says whether the pass is still wanted.
+#[derive(Default)]
+pub struct SpeechWatch {
+    /// End of the last loud frame heard, in samples from the start of the
+    /// recording: the same place in the audio `push` gets.
+    loud_until: AtomicUsize,
+    /// `push`'s loudest frame so far (f32 bits), which sets what's loud.
+    peak: AtomicU32,
+}
+
+impl SpeechWatch {
+    /// Listen to a piece of the recording that starts `at` samples in.
+    /// Cheap; call it from any thread, before the piece goes to `push`. A
+    /// piece it never hears only means a pass that isn't stopped early.
+    pub fn hear(&self, at: usize, audio: &[f32]) {
+        let start = at;
+        let peak = f32::from_bits(self.peak.load(Ordering::SeqCst));
+        let loud = (peak / 10.0).clamp(PAUSE_RMS_FLOOR, PAUSE_RMS);
+        let last = audio.chunks(FRAME_SAMPLES).enumerate().rev().find(|(_, f)| rms(f) >= loud).map(|(i, f)| i * FRAME_SAMPLES + f.len());
+        if let Some(end) = last {
+            self.loud_until.fetch_max(start + end, Ordering::SeqCst);
+        }
+    }
+
+    /// Speech was heard past the first `upto` samples.
+    fn spoke_after(&self, upto: usize) -> bool {
+        self.loud_until.load(Ordering::SeqCst) > upto
+    }
 }
 
 impl DictationSession {
@@ -692,6 +746,10 @@ impl DictationSession {
             }
             return Ok(());
         }
+        // A pass is only started once everything already here has been
+        // looked at: if the speaker carries on later in the same piece,
+        // the pause is over and the pass would be thrown away.
+        let mut pass_to = None;
         while self.scanned + FRAME_SAMPLES <= self.audio.len() {
             let at = self.scanned;
             self.scanned += FRAME_SAMPLES;
@@ -703,6 +761,7 @@ impl DictationSession {
                 // More speech: whatever was transcribed ahead is out of date.
                 self.ahead = None;
                 self.tried_ahead = false;
+                pass_to = None;
                 continue;
             }
             let Some(speech_from) = self.speech_from else { continue };
@@ -712,17 +771,41 @@ impl DictationSession {
                 continue;
             }
             if !self.tried_ahead && quiet >= AHEAD_SAMPLES {
-                // Stop most of the way into the pause: the end of a word
-                // fades out below the quiet level, and it has to stay whole.
                 self.tried_ahead = true;
-                self.transcribe_ahead(pipeline, quiet_from + quiet * 2 / 3)?;
+                pass_to = Some(quiet_from);
             }
-            let long_enough = speech >= MAX_CHUNK_SAMPLES || (speech >= CHUNK_SAMPLES && quiet >= CHUNK_PAUSE_SAMPLES);
-            if long_enough {
-                self.commit();
-            }
+            self.commit_if_long_enough();
+        }
+        self.watch.peak.store(self.peak.to_bits(), Ordering::SeqCst);
+        if let Some(quiet_from) = pass_to {
+            // Still the same pause: anything loud since would have cleared it.
+            let end = quiet_from + (self.scanned - quiet_from).min(AHEAD_CUT_SAMPLES);
+            self.transcribe_ahead(pipeline, end)?;
+            self.commit_if_long_enough();
         }
         Ok(())
+    }
+
+    /// Settle on `ahead` once the chunk has enough speech and a long enough
+    /// pause after it.
+    fn commit_if_long_enough(&mut self) {
+        let (Some(speech_from), Some(quiet_from)) = (self.speech_from, self.quiet_from) else { return };
+        let (quiet, speech) = (self.scanned - quiet_from, quiet_from - speech_from);
+        let long_enough = speech >= MAX_CHUNK_SAMPLES || (speech >= CHUNK_SAMPLES && quiet >= CHUNK_PAUSE_SAMPLES);
+        if long_enough {
+            self.commit();
+        }
+    }
+
+    /// Hears the recording ahead of `push`; see [`SpeechWatch`].
+    pub fn watch(&self) -> Arc<SpeechWatch> {
+        Arc::clone(&self.watch)
+    }
+
+    /// The words heard so far, for showing while the speaker talks.
+    pub fn live_text(&self) -> LiveText {
+        let shown = |text: &str| if text.trim().is_empty() { String::new() } else { filter(&drop_pause_ellipses(text)) };
+        LiveText { settled: shown(&self.committed), pending: self.ahead.as_ref().map(|a| shown(&a.text)).unwrap_or_default() }
     }
 
     /// Text transcribed and settled so far, before cleanup.
@@ -746,6 +829,11 @@ impl DictationSession {
         let started = Instant::now();
         // Nothing was said after the pause `ahead` was made in, so it covers
         // everything; otherwise the rest still has to be transcribed.
+        // Whispered words can sit under the pause line and still be speech:
+        // only if nothing audible came after it does `ahead` cover it all.
+        if self.ahead.as_ref().is_some_and(|a| !sound_check(&self.audio[a.end..]).silent()) {
+            self.ahead = None;
+        }
         let done_ahead = self.ahead.is_some();
         self.commit();
         let tail = &self.audio[self.cut..];
@@ -780,8 +868,33 @@ impl DictationSession {
             return Ok(());
         }
         let started = Instant::now();
+        // Everything pushed so far has been looked at and ends in quiet.
+        // Speech the watch hears past it means the pass is out of date.
+        // Under ten seconds of speech the pass is only any use if the
+        // speaker stops here, so it's dropped the moment they carry on.
+        // Past that it's what settles the chunk once the pause is long
+        // enough, and speech after that pause doesn't make it stale.
+        let speech = self.quiet_from.zip(self.speech_from).map_or(0, |(q, s)| q - s);
+        let may_stop = speech < CHUNK_SAMPLES;
+        let (watch, upto) = (Arc::clone(&self.watch), self.audio.len());
+        if may_stop && watch.spoke_after(upto) {
+            // The recorder has already heard the speaker carry on, in audio
+            // still on its way here.
+            self.tried_ahead = false;
+            return Ok(());
+        }
+        if may_stop {
+            pipeline.stt.set_abort(Some(Arc::new(move || watch.spoke_after(upto))));
+        }
         let text = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
+        pipeline.stt.set_abort(None);
         self.live_stt += started.elapsed();
+        if may_stop && self.watch.spoke_after(upto) {
+            // Stopped, or finished too late to matter: the pause can have
+            // another go once `push` has caught up with the audio.
+            self.tried_ahead = false;
+            return Ok(());
+        }
         self.note_no_speech(pipeline);
         // On failure nothing is kept, and `finish` tries the audio again.
         let text = without_echo(&sanitize(&text?, &sound), &self.committed);
@@ -1270,6 +1383,164 @@ mod tests {
         assert_eq!(s.committed(), "");
         assert_eq!(s.finish(&mut p).unwrap().raw, "Yes, ship it.");
         assert_eq!(preceding.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_transcribes_ahead_after_a_short_pause() {
+        let (mut p, preceding) = chunked(vec!["Ship the build today."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.5), quiet(0.2)].concat());
+        assert_eq!(preceding.lock().unwrap().len(), 1, "a fifth of a second of quiet is enough to start");
+        assert_eq!(s.finish(&mut p).unwrap().raw, "Ship the build today.");
+        assert_eq!(preceding.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn session_hears_soft_words_after_its_pass() {
+        // Whispered words sit under the pause line but are still sound: the
+        // transcript made at the "pause" isn't the whole dictation.
+        let soft: Vec<f32> = tone(0.4).iter().map(|s| s * 0.03).collect();
+        let (mut p, preceding) = chunked(vec!["Who touches me?", "Who touches me? Am I in bed?"]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &[tone(1.5), quiet(0.2), soft, quiet(0.2)].concat());
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.raw, "Who touches me? Am I in bed?");
+        assert_eq!(preceding.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn session_keeps_a_fading_last_word_whole() {
+        // A soft ending reads as quiet before the word is over, so the pass
+        // takes as much of the pause as has arrived, up to a fifth of a second.
+        let (mut p, _) = chunked(vec!["Ship the build today."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        s.push(&mut p, &[tone(1.5), quiet(0.3)].concat()).unwrap();
+        assert_eq!(s.ahead.as_ref().unwrap().end, 24_000 + 3_200);
+        // With only 0.16 s of the pause here yet, it takes all of it.
+        let (mut p, _) = chunked(vec!["Ship the build today."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        s.push(&mut p, &[tone(1.5), quiet(0.16)].concat()).unwrap();
+        assert_eq!(s.ahead.as_ref().unwrap().end, 24_000 + 2_560);
+    }
+
+    #[test]
+    fn session_skips_a_pass_when_speech_carries_on_in_audio_it_already_has() {
+        let (mut p, preceding) = chunked(vec!["It works, but it hasn't been tested."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        // One big piece: the breath and the words after it arrive together.
+        s.push(&mut p, &[tone(1.5), quiet(0.2), tone(1.0)].concat()).unwrap();
+        assert!(preceding.lock().unwrap().is_empty(), "no pass for a pause that's already over");
+        assert_eq!(s.finish(&mut p).unwrap().raw, "It works, but it hasn't been tested.");
+    }
+
+    #[test]
+    fn session_shows_the_words_heard_so_far() {
+        let (mut p, _) = chunked(vec!["Um, ship the build today.", "Then tell Sam."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        assert_eq!(s.live_text(), LiveText::default());
+        feed(&mut p, &mut s, &[tone(10.5), quiet(0.2)].concat());
+        // Heard at the pause, but more could follow: still being worked on.
+        assert_eq!(s.live_text(), LiveText { settled: String::new(), pending: "Ship the build today.".into() });
+        feed(&mut p, &mut s, &quiet(0.6));
+        // A long pause after ten seconds settles it.
+        assert_eq!(s.live_text(), LiveText { settled: "Ship the build today.".into(), pending: String::new() });
+        feed(&mut p, &mut s, &[tone(1.2), quiet(0.2)].concat());
+        assert_eq!(s.live_text(), LiveText { settled: "Ship the build today.".into(), pending: "Then tell Sam.".into() });
+    }
+
+    /// Like `Chunks`, but while it transcribes the speaker carries on: it
+    /// hears more speech on the session's watch, as the app's microphone
+    /// would from another thread, and stops if it's told to.
+    struct Interrupted {
+        watch: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<SpeechWatch>>>>,
+        abort: Option<crate::stt::Abort>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stopped: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// Where in the recording the speech it hears starts.
+        hear_at: usize,
+    }
+    impl crate::stt::SttEngine for Interrupted {
+        fn name(&self) -> &'static str {
+            "interrupted"
+        }
+        fn transcribe(&mut self, _audio: &[f32], _hints: &SttHints) -> Result<String, SttError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                if let Some(watch) = self.watch.lock().unwrap().as_ref() {
+                    watch.hear(self.hear_at, &tone(0.25));
+                }
+            }
+            if self.abort.as_ref().is_some_and(|a| a()) {
+                self.stopped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(SttError::Transcribe("aborted".into()));
+            }
+            Ok("Ship it.".into())
+        }
+        fn set_abort(&mut self, abort: Option<crate::stt::Abort>) {
+            self.abort = abort;
+        }
+    }
+
+    #[test]
+    fn session_stops_a_pass_when_the_speaker_carries_on() {
+        let watch = std::sync::Arc::default();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stt = Interrupted { watch: std::sync::Arc::clone(&watch), abort: None, calls: calls.clone(), stopped: stopped.clone(), hear_at: 28_000 };
+        let mut p = Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Raw);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        *watch.lock().unwrap() = Some(s.watch());
+        let first = [tone(1.5), quiet(0.25)].concat();
+        for (i, piece) in first.chunks(4_000).enumerate() {
+            s.watch().hear(i * 4_000, piece);
+            s.push(&mut p, piece).unwrap();
+        }
+        // The pass was stopped, and stopping it is not a failure.
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(s.live_text(), LiveText::default());
+        // The speech it heard arrives (the watch already has it), then a
+        // real pause: a fresh pass.
+        s.push(&mut p, &tone(0.25)).unwrap();
+        s.watch().hear(32_000, &quiet(0.25));
+        s.push(&mut p, &quiet(0.25)).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(s.live_text().pending, "Ship it.");
+        assert_eq!(s.finish(&mut p).unwrap().raw, "Ship it.");
+    }
+
+    #[test]
+    fn session_keeps_a_pass_that_can_settle_a_long_chunk() {
+        // Ten seconds in, the pass is what settles the chunk once the pause
+        // is long enough, so speech after it doesn't stop it.
+        let watch = std::sync::Arc::default();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stt = Interrupted { watch: std::sync::Arc::clone(&watch), abort: None, calls: calls.clone(), stopped: stopped.clone(), hear_at: 200_000 };
+        let mut p = Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Raw);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        *watch.lock().unwrap() = Some(s.watch());
+        s.push(&mut p, &[tone(10.5), quiet(0.35)].concat()).unwrap();
+        assert_eq!(stopped.load(std::sync::atomic::Ordering::SeqCst), 0);
+        s.push(&mut p, &quiet(0.5)).unwrap();
+        assert_eq!(s.committed(), "Ship it.");
+    }
+
+    #[test]
+    fn session_never_starts_a_pass_the_watch_knows_is_stale() {
+        let (mut p, preceding) = chunked(vec!["Ship it now please."]);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        let audio = [tone(1.5), quiet(0.25), tone(0.5)].concat();
+        // The recorder is a piece ahead of the engine: it has heard the
+        // speaker carry on before `push` reaches the pause.
+        for (i, piece) in audio.chunks(4_000).enumerate() {
+            s.watch().hear(i * 4_000, piece);
+        }
+        for piece in audio[..28_000].chunks(4_000) {
+            s.push(&mut p, piece).unwrap();
+        }
+        assert!(preceding.lock().unwrap().is_empty(), "no pass for a pause the recorder already heard end");
+        s.push(&mut p, &audio[28_000..]).unwrap();
+        assert_eq!(s.finish(&mut p).unwrap().raw, "Ship it now please.");
     }
 
     #[test]

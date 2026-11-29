@@ -103,6 +103,9 @@ final class Preferences: ObservableObject {
     @Published var triggerStyle: String { didSet { defaults.set(triggerStyle, forKey: "triggerStyle") } }
     @Published var escapeCancels: Bool { didSet { defaults.set(escapeCancels, forKey: "escapeCancels") } }
     @Published var autoStopEnabled: Bool { didSet { defaults.set(autoStopEnabled, forKey: "autoStopEnabled") } }
+    /// The pill shows the words heard so far while the key is held. Only the
+    /// finished dictation is ever typed.
+    @Published var showLiveWords: Bool { didSet { defaults.set(showLiveWords, forKey: "showLiveWords") } }
     /// Seconds of silence, after speech, before a recording ends by itself.
     @Published var autoStopSeconds: Double { didSet { defaults.set(autoStopSeconds, forKey: "autoStopSeconds") } }
     /// An `AudioInput` id; empty is the system default.
@@ -150,6 +153,7 @@ final class Preferences: ObservableObject {
         triggerStyle = defaults.string(forKey: "triggerStyle") ?? "both"
         escapeCancels = defaults.object(forKey: "escapeCancels") as? Bool ?? true
         autoStopEnabled = defaults.object(forKey: "autoStopEnabled") as? Bool ?? false
+        showLiveWords = defaults.object(forKey: "showLiveWords") as? Bool ?? true
         autoStopSeconds = defaults.object(forKey: "autoStopSeconds") as? Double ?? 3
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false

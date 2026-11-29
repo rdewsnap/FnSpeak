@@ -48,6 +48,10 @@ pub fn words_match(text: &str, words: &[TimedWord]) -> bool {
     text.split_whitespace().eq(words.iter().map(|w| w.word.as_str()))
 }
 
+/// Asked now and then during a transcription; true means its result is no
+/// longer wanted and it should stop early. Called from the engine's thread.
+pub type Abort = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub trait SttEngine: Send {
     fn name(&self) -> &'static str;
     fn transcribe(&mut self, audio: &[f32], hints: &SttHints) -> Result<String, SttError>;
@@ -70,6 +74,13 @@ pub trait SttEngine: Send {
     /// held no speech (0 to 1). For the log; `None` if it can't tell.
     fn last_no_speech(&self) -> Option<f32> {
         None
+    }
+
+    /// Check `abort` during the transcriptions that follow, until it's set
+    /// back to `None`, and give up early (with an error) when it says so.
+    /// Engines that can't stop part way ignore it.
+    fn set_abort(&mut self, abort: Option<Abort>) {
+        let _ = abort;
     }
 }
 

@@ -82,6 +82,50 @@ final class Overlay {
         }
     }
 
+    /// The words a dictation has heard so far, cut to the end of what was
+    /// said so the pill stays a line or two however long it runs.
+    struct LiveWords: Equatable {
+        /// About two lines of the pill at its widest.
+        static let limit = 120
+        static let none = LiveWords(settled: "", pending: "")
+        /// Won't change.
+        let settled: String
+        /// Still being worked on: drawn dimmed.
+        let pending: String
+
+        var isEmpty: Bool { settled.isEmpty && pending.isEmpty }
+
+        init(settled: String, pending: String) {
+            let settled = settled.trimmingCharacters(in: .whitespaces), pending = pending.trimmingCharacters(in: .whitespaces)
+            let gap = settled.isEmpty || pending.isEmpty ? 0 : 1
+            guard settled.count + gap + pending.count > Self.limit else {
+                (self.settled, self.pending) = (settled, pending)
+                return
+            }
+            // One character goes on the ellipsis.
+            let budget = Self.limit - 1
+            if pending.count + 1 >= budget {
+                (self.settled, self.pending) = ("", "…" + Self.end(of: pending, keeping: budget))
+            } else {
+                let room = budget - pending.count - 1
+                let kept = Self.end(of: settled, keeping: room)
+                (self.settled, self.pending) = (kept.isEmpty ? "" : "…" + kept, pending)
+            }
+        }
+
+        /// The last words of `text` that fit in `count` characters.
+        private static func end(of text: String, keeping count: Int) -> String {
+            guard count > 0 else { return "" }
+            guard text.count > count else { return text }
+            var tail = Substring(text.suffix(count))
+            // Cut inside a word: start at the next one.
+            if text.dropLast(count).last?.isWhitespace == false {
+                tail = tail.drop { !$0.isWhitespace }
+            }
+            return String(tail.drop { $0.isWhitespace })
+        }
+    }
+
     /// A question the idle pill asks before doing something a stray click
     /// shouldn't do on its own, like recording when no call is on.
     struct Confirmation: Equatable {
@@ -104,6 +148,8 @@ final class Overlay {
         var confirmAction: (() -> Void)?
         var cancelConfirmation: (() -> Void)?
         @Published var level: Float = 0
+        /// What the dictation has heard so far, while listening.
+        @Published var live = LiveWords.none
         @Published var scale: CGFloat = 1
         @Published var alignment: Alignment = .bottom
         /// Degrees the pill is turned from upright, while it swings round to
@@ -365,11 +411,13 @@ final class Overlay {
 
     /// For DevTools: the pill in one of its working states, on nothing, so it
     /// can be laid over other artwork.
-    static func previewView(state: State, level: Float = 0, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
+    static func previewView(state: State, level: Float = 0, live: LiveWords = .none, alignment: Alignment = .bottom,
+                            scale: CGFloat = 1) -> NSView {
         let model = Model()
         model.alignment = alignment
         model.state = state
         model.level = level
+        model.live = live
         model.scale = scale
         let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
         host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: renderSize.height * scale))
@@ -492,6 +540,8 @@ final class Overlay {
         let wasIdle = model.state == .idle
         hideToken += 1
         let token = hideToken
+        // A new dictation starts with nothing heard; leaving listening clears it.
+        if case .listening = state, case .listening = model.state {} else if !model.live.isEmpty { model.live = .none }
         model.state = state
         switch state {
         case .learned:
@@ -545,6 +595,12 @@ final class Overlay {
 
     func setLevel(_ level: Float) {
         model.level = level
+    }
+
+    /// The words heard so far. Ignored unless the pill is listening.
+    func setLive(_ words: LiveWords) {
+        guard case .listening = model.state, model.live != words else { return }
+        model.live = words
     }
 
     private func place(_ position: String) {
@@ -972,7 +1028,11 @@ private struct PillView: View {
             switch model.state {
             case .listening(let handsFree):
                 LevelBars(level: model.level, scale: model.scale)
-                Text(handsFree ? "Listening — press \(Preferences.shared.hotkey.displayName) to finish" : "Listening")
+                if model.live.isEmpty {
+                    Text(handsFree ? "Listening — press \(Preferences.shared.hotkey.displayName) to finish" : "Listening")
+                } else {
+                    liveWords
+                }
             case .working:
                 PillSpinner(scale: model.scale)
                 Text("Cleaning up")
@@ -999,13 +1059,38 @@ private struct PillView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 14 * model.scale)
         .padding(.vertical, 8 * model.scale)
-        .background(Capsule().fill(Color.black))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
-        .contentShape(Capsule())
+        .background(pillBackground.fill(Color.black))
+        .overlay(pillBackground.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .contentShape(pillBackground)
         .reportsPillFrame()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
         .padding(Overlay.edgeInset)
         .animation(.easeOut(duration: 0.12), value: model.state)
+    }
+}
+
+extension PillView {
+    /// A capsule, or a rounded card once there are words on two lines.
+    fileprivate var pillBackground: RoundedRectangle {
+        let words: Bool
+        if case .listening = model.state { words = !model.live.isEmpty } else { words = false }
+        return RoundedRectangle(cornerRadius: (words ? 14 : 100) * model.scale, style: .continuous)
+    }
+
+    /// The words heard so far: settled ones in white, the rest dimmed until
+    /// they settle. Two lines at most, ending at the latest word.
+    fileprivate var liveWords: some View {
+        let live = model.live
+        let gap = live.settled.isEmpty || live.pending.isEmpty ? "" : " "
+        return (Text(live.settled + gap) + Text(live.pending).foregroundColor(.white.opacity(0.5)))
+            .lineLimit(2)
+            .truncationMode(.head)
+            .multilineTextAlignment(.leading)
+            // One width from the first word, so the pill doesn't jitter as
+            // words arrive; room for the bars and padding at every size.
+            .frame(width: min(330 * model.scale, 360), alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(true)
     }
 }
 

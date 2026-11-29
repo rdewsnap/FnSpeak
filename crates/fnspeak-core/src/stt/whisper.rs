@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::{sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord};
+use super::{sound_check, words_match, Abort, SoundCheck, SttEngine, SttError, SttHints, TimedWord};
 use std::path::PathBuf;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
@@ -55,6 +55,17 @@ pub struct WhisperEngine {
     state: WhisperState,
     /// The highest no-speech probability among the last run's segments.
     last_no_speech: Option<f32>,
+    /// Asked during each run whether to stop; see `SttEngine::set_abort`.
+    abort: Option<Abort>,
+}
+
+/// whisper.cpp's abort callback. `data` points at the engine's `Abort`,
+/// which outlives the run it's passed to.
+unsafe extern "C" fn should_abort(data: *mut std::ffi::c_void) -> bool {
+    // SAFETY: `run` passes a pointer to `self.abort`'s Arc and holds `self`
+    // mutably for the whole of `state.full`, so it can't move or drop.
+    let abort = unsafe { &*(data as *const Abort) };
+    abort()
 }
 
 impl WhisperEngine {
@@ -65,7 +76,7 @@ impl WhisperEngine {
         let ctx = WhisperContext::new_with_params(&config.model_path, params)
             .map_err(|e| SttError::Load(format!("{}: {e}", config.model_path.display())))?;
         let state = ctx.create_state().map_err(|e| SttError::Load(e.to_string()))?;
-        let mut engine = WhisperEngine { config, _ctx: ctx, state, last_no_speech: None };
+        let mut engine = WhisperEngine { config, _ctx: ctx, state, last_no_speech: None, abort: None };
         // The first run compiles the Metal pipelines, which costs a few
         // hundred ms. Pay that now, on a second of silence, rather than on
         // the first thing the user says.
@@ -207,6 +218,10 @@ impl SttEngine for WhisperEngine {
     fn last_no_speech(&self) -> Option<f32> {
         self.last_no_speech
     }
+
+    fn set_abort(&mut self, abort: Option<Abort>) {
+        self.abort = abort;
+    }
 }
 
 impl WhisperEngine {
@@ -259,6 +274,13 @@ impl WhisperEngine {
             params.set_initial_prompt(prompt);
         }
 
+        if let Some(abort) = &self.abort {
+            // SAFETY: see `should_abort`.
+            unsafe {
+                params.set_abort_callback(Some(should_abort));
+                params.set_abort_callback_user_data(abort as *const Abort as *mut std::ffi::c_void);
+            }
+        }
         self.state.full(params, audio).map_err(|e| SttError::Transcribe(e.to_string()))?;
 
         let mut text = String::new();

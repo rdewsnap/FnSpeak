@@ -283,7 +283,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingContext = context
         pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
         // Transcribe while the user talks, so release has little left to do.
-        let sink = engine.beginDictation(context: context)
+        let onLive: ((LiveText) -> Void)? = prefs.showLiveWords ? { [weak self] live in
+            guard let self, self.phase == .listening else { return }
+            self.overlay.setLive(.init(settled: live.settled, pending: live.pending))
+        } : nil
+        let sink = engine.beginDictation(context: context, onLive: onLive)
         liveDictation = sink != nil
         do {
             try recorder.start(onChunk: sink)

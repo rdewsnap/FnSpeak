@@ -160,6 +160,12 @@ enum DevTools {
         let overlays: [(String, () -> NSView)] = [
             ("pill-listening", { Overlay.previewView(state: .listening(handsFree: false), level: 0.62, scale: 4) }),
             ("pill-listening-quiet", { Overlay.previewView(state: .listening(handsFree: false), level: 0.2, scale: 4) }),
+            ("pill-live-words", { Overlay.previewView(state: .listening(handsFree: false), level: 0.55, live: Overlay.LiveWords(
+                settled: "Can you ask Brian to review the pgvector migration and book it for Tuesday?",
+                pending: "I'll send the notes over once the benchmarks finish"), scale: 4) }),
+            ("pill-live-words-long", { Overlay.previewView(state: .listening(handsFree: false), level: 0.4, live: Overlay.LiveWords(
+                settled: String(repeating: "We went through the launch checklist and the pricing page copy. ", count: 4),
+                pending: "Next we should look at onboarding"), scale: 2) }),
             ("pill-handsfree", { Overlay.previewView(state: .listening(handsFree: true), level: 0.8, scale: 4) }),
             ("pill-working", { Overlay.previewView(state: .working, scale: 4) }),
             ("pill-pasted", { Overlay.previewView(state: .pasted, scale: 4) }),

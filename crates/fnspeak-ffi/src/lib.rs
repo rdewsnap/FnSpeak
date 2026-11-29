@@ -12,7 +12,7 @@ use fnspeak_core::history::History;
 use fnspeak_core::hosted::{HostedConfig, HostedSpeech};
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
 use fnspeak_core::notes::{self, NotesStore};
-use fnspeak_core::pipeline::DictationSession;
+use fnspeak_core::pipeline::{DictationSession, SpeechWatch};
 use fnspeak_core::snippets::{self, SnippetError, SnippetSource, SnippetStore};
 use fnspeak_core::stt::{FixedTranscript, SttEngine};
 use fnspeak_core::summary;
@@ -363,6 +363,22 @@ impl From<DictationResult> for Dictation {
     }
 }
 
+/// The words a dictation has heard so far, for showing while the speaker
+/// talks. Never typed anywhere: only the finished dictation is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct LiveText {
+    /// Settled: these won't change.
+    pub settled: String,
+    /// Still being worked on: redone if the speaker carries on. Show dimmed.
+    pub pending: String,
+}
+
+impl From<fnspeak_core::pipeline::LiveText> for LiveText {
+    fn from(t: fnspeak_core::pipeline::LiveText) -> Self {
+        LiveText { settled: t.settled, pending: t.pending }
+    }
+}
+
 fn dictation_err(e: impl std::fmt::Display) -> FnSpeakError {
     FnSpeakError::Dictation(e.to_string())
 }
@@ -655,6 +671,9 @@ pub struct FnSpeakEngine {
     data_dir: PathBuf,
     /// The dictation being recorded, if it's transcribed as it goes.
     dictation: Mutex<Option<DictationSession>>,
+    /// Its ear on the recording, kept apart so it can be reached while
+    /// `push_audio` holds the dictation.
+    watch: Mutex<Option<Arc<SpeechWatch>>>,
     listener: Arc<RwLock<Option<Arc<dyn MeetingListener>>>>,
     /// In local mode, the server binary and the model summaries are written
     /// with, when that isn't the cleanup model.
@@ -702,6 +721,7 @@ impl FnSpeakEngine {
             speaker_model: config.speaker_model.filter(|p| !p.is_empty()).map(PathBuf::from),
             data_dir: dir,
             dictation: Mutex::new(None),
+            watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(mode, config.local.as_ref())),
         }))
@@ -734,6 +754,7 @@ impl FnSpeakEngine {
             speaker_model: None,
             data_dir: dir,
             dictation: Mutex::new(None),
+            watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(CleanupMode::FilterOnly, None)),
         }))
@@ -770,8 +791,28 @@ impl FnSpeakEngine {
     /// Replaces a dictation that was never finished.
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
         let session = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).begin_dictation(&context.into()).map_err(dictation_err)?;
+        *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.watch());
         *self.dictation.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
         Ok(())
+    }
+
+    /// Let the running dictation hear a piece of audio as soon as it's
+    /// recorded, before `push_audio` gets it. `offset` is where the piece
+    /// starts, in samples from the start of the recording. Never blocks on
+    /// transcription: call it from the recording thread. It's how a pass at
+    /// a pause stops early when the speaker carries on.
+    pub fn hear_audio(&self, offset: u64, samples: Vec<f32>) {
+        let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(watch) = watch {
+            watch.hear(offset as usize, &samples);
+        }
+    }
+
+    /// What the running dictation has heard so far, or nil when none is
+    /// running (or it goes to FnSpeak Cloud, which sends nothing back
+    /// until the end).
+    pub fn live_text(&self) -> Option<LiveText> {
+        self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.live_text().into())
     }
 
     /// Add 16 kHz mono samples to the running dictation. Blocks while a
@@ -788,6 +829,7 @@ impl FnSpeakEngine {
     /// Transcribe the rest of the running dictation and clean it up.
     pub fn finish_dictation(&self) -> Result<Dictation, FnSpeakError> {
         let session = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
         let session = session.ok_or_else(|| FnSpeakError::Dictation("no dictation is running".into()))?;
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         session.finish(&mut p).map(Dictation::from).map_err(dictation_err)
@@ -795,6 +837,7 @@ impl FnSpeakEngine {
 
     /// Throw away the running dictation, if any.
     pub fn cancel_dictation(&self) {
+        self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
@@ -1924,6 +1967,34 @@ impl FnSpeakEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context() -> Context {
+        Context {
+            app_id: String::new(),
+            app_name: String::new(),
+            window_title: String::new(),
+            text_before: String::new(),
+            url: None,
+            style: None,
+        }
+    }
+
+    #[test]
+    fn live_text_follows_the_running_dictation() {
+        let dir = std::env::temp_dir().join(format!("fnspeak-ffi-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = FnSpeakEngine::text_only(dir.display().to_string()).unwrap();
+        assert_eq!(engine.live_text(), None);
+        // Heard with nothing running: nothing happens.
+        engine.hear_audio(0, vec![0.1; 4_000]);
+        engine.begin_dictation(context()).unwrap();
+        engine.hear_audio(0, vec![0.0; 4_000]);
+        engine.push_audio(vec![0.0; 4_000]).unwrap();
+        assert_eq!(engine.live_text(), Some(LiveText::default()));
+        engine.cancel_dictation();
+        assert_eq!(engine.live_text(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn word_pack_matrix_round_trip() {

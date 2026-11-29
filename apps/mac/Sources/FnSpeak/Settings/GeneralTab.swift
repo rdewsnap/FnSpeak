@@ -59,6 +59,12 @@ struct GeneralTab: View {
                     Text("Medium").tag("medium")
                     Text("Large").tag("large")
                 }
+                Toggle("Show words as I speak", isOn: $prefs.showLiveWords)
+                    .disabled(prefs.overlayPosition == "hidden")
+                if prefs.overlayPosition != "hidden", prefs.showLiveWords {
+                    Text("While you hold the key, the pill shows what it has heard, dimmed until it's sure. Your app gets the finished text once, when you let go.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 Toggle("Show pill when idle", isOn: $prefs.showPillWhenIdle)
                     .disabled(prefs.overlayPosition == "hidden")
                 if prefs.overlayPosition == "hidden" {

@@ -17,11 +17,13 @@ use clap::Parser;
 use fnspeak_core::cleanup::{AnthropicCleaner, Cleaner, LocalCleaner, LocalConfig, OpenAiCompatCleaner};
 use fnspeak_core::stt::{FixedTranscript, SttEngine, SttHints, SAMPLE_RATE};
 use fnspeak_core::vocab::{projects::index_projects, Source, VocabIndex};
-use fnspeak_core::{CleanupMode, DictationContext, Pipeline};
+use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[derive(Parser)]
 #[command(about = "Score dictation systems on your vocabulary, filler removal and repairs")]
@@ -65,6 +67,20 @@ struct Args {
     /// to do once the speaker stops. Uses the last cleanup model given.
     #[arg(long)]
     live: bool,
+    /// With --live: feed the audio at real speed on a worker thread, in
+    /// the quarter-second pieces the Mac app records in, and time each clip
+    /// from handing over the last piece (the key coming up) to the text.
+    /// Work still running from before release is then waited for, as in
+    /// the app.
+    #[arg(long, requires = "live")]
+    realtime: bool,
+    /// Cut each clip's trailing quiet to this many ms after its last loud
+    /// 20 ms frame, as if the key came up that soon after the last word.
+    #[arg(long)]
+    release_tail_ms: Option<u64>,
+    /// Only the --live rows: skip transcribing whole clips.
+    #[arg(long, requires = "live")]
+    live_only: bool,
     /// Leave out what FnSpeak knows about each app (its commands, symbols
     /// and vocabulary), to see what that layer adds.
     #[arg(long)]
@@ -237,6 +253,7 @@ fn main() -> Result<()> {
     }
 
     let cleaners = cleaner_specs(&args);
+    let sources = if args.live_only { Vec::new() } else { sources };
     for (source_name, mut engine) in sources {
         let usable: Vec<&Clip> =
             clips.iter().filter(|c| if engine.is_some() { c.audio.is_some() } else { c.transcript.is_some() }).collect();
@@ -252,7 +269,7 @@ fn main() -> Result<()> {
         for clip in &usable {
             match (&mut engine, &clip.audio, &clip.transcript) {
                 (Some(stt), Some(audio), _) => {
-                    let samples = load_wav(&base.join(audio))?;
+                    let samples = trim_tail(load_wav(&base.join(audio))?, args.release_tail_ms);
                     let started = std::time::Instant::now();
                     let raw = stt.transcribe(&samples, &hints)?;
                     raws.push((raw, started.elapsed().as_millis() as u64));
@@ -315,7 +332,8 @@ fn main() -> Result<()> {
                     continue;
                 }
             };
-            let label = format!("{} live → {}", engine.name(), spec.label());
+            let pace = if args.realtime { " (realtime)" } else { "" };
+            let label = format!("{} live{pace} → {}", engine.name(), spec.label());
             let mut vocab = VocabIndex::in_memory()?;
             vocab.add_terms(Source::User, &vocab_terms)?;
             let mut pipeline = Pipeline::new(engine, vocab, spec.mode());
@@ -325,18 +343,27 @@ fn main() -> Result<()> {
             let mut score = Score::default();
             for clip in clips.iter() {
                 let Some(audio) = &clip.audio else { continue };
-                let samples = load_wav(&base.join(audio))?;
-                let mut session = pipeline.begin_dictation(&clip.context)?;
-                // A tenth of a second at a time, like the microphone tap.
-                for chunk in samples.chunks(SAMPLE_RATE as usize / 10) {
-                    session.push(&mut pipeline, chunk)?;
-                }
-                let r = session.finish(&mut pipeline)?;
+                let samples = trim_tail(load_wav(&base.join(audio))?, args.release_tail_ms);
+                let (r, release_ms) = if args.realtime {
+                    run_realtime(&mut pipeline, &clip.context, &samples)?
+                } else {
+                    let mut session = pipeline.begin_dictation(&clip.context)?;
+                    // A tenth of a second at a time, like the microphone tap.
+                    for chunk in samples.chunks(SAMPLE_RATE as usize / 10) {
+                        session.push(&mut pipeline, chunk)?;
+                    }
+                    let started = Instant::now();
+                    let r = session.finish(&mut pipeline)?;
+                    (r, started.elapsed().as_secs_f64() * 1000.0)
+                };
                 score.add(clip, &r.text, r.timings.stt_ms, r.timings.cleanup_ms, r.fallback_reason.is_some());
                 details.push(serde_json::json!({
                     "system": label, "id": clip.id, "raw": r.raw, "output": r.text,
                     "reference": clip.reference, "fallback": r.fallback_reason,
                     "after_release_ms": r.timings.total_ms, "while_talking_ms": r.timings.stt_live_ms,
+                    "release_to_text_ms": release_ms, "stt_ms": r.timings.stt_ms, "cleanup_ms": r.timings.cleanup_ms,
+                    "audio_ms": samples.len() as u64 * 1000 / SAMPLE_RATE as u64,
+                    "skipped_cleanup": r.skipped_cleanup, "cleaner": r.cleaner,
                 }));
             }
             if score.clips > 0 {
@@ -359,6 +386,71 @@ fn main() -> Result<()> {
         eprintln!("per-clip output written to {}", path.display());
     }
     Ok(())
+}
+
+/// The Mac app's recorder hands audio on in pieces this long (250 ms).
+const APP_PIECE: usize = 4_000;
+
+/// Feed `samples` to a live session on a worker thread at real speed, the
+/// way the app's engine queue gets them, then finish it. The milliseconds
+/// run from handing over the last piece (the key coming up) to the text,
+/// so a pass still running when the speaker stops is counted.
+fn run_realtime(pipeline: &mut Pipeline, ctx: &DictationContext, samples: &[f32]) -> Result<(DictationResult, f64)> {
+    enum Msg {
+        Piece(Vec<f32>),
+        Finish,
+    }
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let (done_tx, done_rx) = mpsc::channel::<Result<DictationResult>>();
+    let (watch_tx, watch_rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let run = || -> Result<DictationResult> {
+                let mut session = pipeline.begin_dictation(ctx)?;
+                let _ = watch_tx.send(session.watch());
+                for msg in rx {
+                    match msg {
+                        Msg::Piece(piece) => session.push(pipeline, &piece)?,
+                        Msg::Finish => return Ok(session.finish(pipeline)?),
+                    }
+                }
+                bail!("the feeder stopped without finishing")
+            };
+            let _ = done_tx.send(run());
+        });
+        // The recorder's thread hears each piece as it queues it, like the app.
+        let watch = watch_rx.recv().ok();
+        let start = Instant::now();
+        let mut sent = 0;
+        for piece in samples.chunks(APP_PIECE) {
+            sent += piece.len();
+            let due = start + Duration::from_secs_f64(sent as f64 / SAMPLE_RATE as f64);
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            if let Some(watch) = &watch {
+                watch.hear(sent - piece.len(), piece);
+            }
+            let _ = tx.send(Msg::Piece(piece.to_vec()));
+        }
+        let released = Instant::now();
+        let _ = tx.send(Msg::Finish);
+        let result = done_rx.recv()??;
+        Ok((result, released.elapsed().as_secs_f64() * 1000.0))
+    })
+}
+
+/// Where the last loud 20 ms frame ends, judged the way a dictation session
+/// listens for pauses: a tenth of the loudest frame, kept within 0.002..0.008.
+fn last_loud_sample(samples: &[f32]) -> usize {
+    let frame = SAMPLE_RATE as usize / 50;
+    let rms = |a: &[f32]| (a.iter().map(|s| s * s).sum::<f32>() / a.len().max(1) as f32).sqrt();
+    let line = (samples.chunks(frame).map(rms).fold(0.0f32, f32::max) / 10.0).clamp(0.002, 0.008);
+    samples.chunks(frame).enumerate().rev().find(|(_, f)| rms(f) >= line).map(|(i, _)| ((i + 1) * frame).min(samples.len())).unwrap_or(0)
+}
+
+fn trim_tail(samples: Vec<f32>, tail_ms: Option<u64>) -> Vec<f32> {
+    let Some(ms) = tail_ms else { return samples };
+    let end = (last_loud_sample(&samples) + ms as usize * SAMPLE_RATE as usize / 1000).min(samples.len());
+    samples[..end].to_vec()
 }
 
 enum CleanerSpec {

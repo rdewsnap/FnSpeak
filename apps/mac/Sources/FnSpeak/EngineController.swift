@@ -159,12 +159,18 @@ final class EngineController: ObservableObject {
     /// Whether the core has a dictation session running. Only touched on `queue`.
     private var sessionRunning = false
 
+    /// The words the running dictation had heard, last time they were sent
+    /// on. Only touched on `queue`.
+    private var lastLive: LiveText?
+
     /// Start a dictation that's transcribed while it's recorded. Returns where
-    /// to send the audio as it arrives (from any thread), or nil when the
-    /// engine isn't loaded yet.
-    func beginDictation(context: Context) -> (([Float]) -> Void)? {
+    /// to send the audio as it arrives (from the recording thread, in order),
+    /// or nil when the engine isn't loaded yet. `onLive`, if given, gets the
+    /// words heard so far on the main thread whenever they change.
+    func beginDictation(context: Context, onLive: ((LiveText) -> Void)? = nil) -> (([Float]) -> Void)? {
         guard let engine else { return nil }
         queue.async {
+            self.lastLive = nil
             do {
                 try engine.beginDictation(context: context)
                 self.sessionRunning = true
@@ -173,7 +179,14 @@ final class EngineController: ObservableObject {
                 self.sessionRunning = false
             }
         }
+        // Where each piece starts in the recording. The recorder calls the
+        // sink from one thread at a time, in order.
+        var heard: UInt64 = 0
         return { [queue] samples in
+            // Heard straight away, not behind a pass at a pause that's still
+            // running on the queue: if this is more speech, that pass stops.
+            engine.hearAudio(offset: heard, samples: samples)
+            heard += UInt64(samples.count)
             queue.async {
                 do {
                     try engine.pushAudio(samples: samples)
@@ -181,6 +194,9 @@ final class EngineController: ObservableObject {
                     // The audio stays in the session; finishing tries it again.
                     Log.error("Live transcription failed: \(error.localizedDescription)")
                 }
+                guard let onLive, let live = engine.liveText(), live != self.lastLive else { return }
+                self.lastLive = live
+                DispatchQueue.main.async { onLive(live) }
             }
         }
     }
