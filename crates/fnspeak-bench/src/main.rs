@@ -69,6 +69,9 @@ struct Args {
     /// and vocabulary), to see what that layer adds.
     #[arg(long)]
     no_app_knowledge: bool,
+    /// After the main table, break each cleaner's results down by writing style.
+    #[arg(long)]
+    by_style: bool,
     /// Write per-clip outputs here as JSONL.
     #[arg(long)]
     details: Option<PathBuf>,
@@ -84,10 +87,71 @@ struct Clip {
     transcript: Option<String>,
     #[serde(default)]
     terms: Vec<String>,
+    /// Strings that must not appear in the output.
+    #[serde(default)]
+    avoid: Vec<String>,
     #[serde(default)]
     context: DictationContext,
     #[serde(default)]
     external: BTreeMap<String, String>,
+}
+
+/// The clip's writing style as its lowercase name (works for any variant).
+fn style_name(clip: &Clip) -> String {
+    match serde_json::to_value(clip.context.style()) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => "unknown".into(),
+    }
+}
+
+#[derive(Default)]
+struct StyleScore {
+    clips: usize,
+    word_errors: usize,
+    ref_words: usize,
+    checks_passed: usize,
+    checks_total: usize,
+    exact: usize,
+}
+
+impl StyleScore {
+    fn add(&mut self, clip: &Clip, text: &str) {
+        let (errors, words) = metrics::word_errors(&clip.reference, text);
+        let (passed, total) = metrics::checks_passed(text, &clip.terms, &clip.avoid);
+        self.clips += 1;
+        self.word_errors += errors;
+        self.ref_words += words;
+        self.checks_passed += passed;
+        self.checks_total += total;
+        self.exact += usize::from(metrics::exact(&clip.reference, text));
+    }
+}
+
+const STYLE_ORDER: &[&str] = &["casual", "professional", "email", "code", "notes"];
+
+fn style_rank(name: &str) -> (usize, String) {
+    (STYLE_ORDER.iter().position(|s| *s == name).unwrap_or(STYLE_ORDER.len()), name.to_string())
+}
+
+fn print_by_style(tables: &[(String, BTreeMap<String, StyleScore>)]) {
+    let pct = |n: usize, d: usize| if d == 0 { "—".to_string() } else { format!("{:.1}%", 100.0 * n as f64 / d as f64) };
+    for (label, styles) in tables {
+        println!("\n**{label}**\n");
+        println!("| Style | Clips | WER | Checks | Exact |");
+        println!("|---|---|---|---|---|");
+        let mut names: Vec<&String> = styles.keys().collect();
+        names.sort_by_key(|n| style_rank(n));
+        for name in names {
+            let s = &styles[name];
+            println!(
+                "| {name} | {} | {} | {} | {} |",
+                s.clips,
+                pct(s.word_errors, s.ref_words),
+                pct(s.checks_passed, s.checks_total),
+                pct(s.exact, s.clips),
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -150,6 +214,7 @@ fn main() -> Result<()> {
 
     let mut rows: Vec<String> = Vec::new();
     let mut details: Vec<serde_json::Value> = Vec::new();
+    let mut style_tables: Vec<(String, BTreeMap<String, StyleScore>)> = Vec::new();
 
     // Other tools' output, scored as-is.
     let external: Vec<String> =
@@ -202,7 +267,8 @@ fn main() -> Result<()> {
         for (clip, (raw, ms)) in usable.iter().zip(&raws) {
             score.add(clip, raw, *ms, 0, false);
             details.push(serde_json::json!({
-                "system": format!("{source_name} (raw)"), "id": clip.id, "raw": raw, "output": raw, "reference": clip.reference,
+                "system": format!("{source_name} (raw)"), "id": clip.id, "style": style_name(clip), "raw": raw, "output": raw,
+                "reference": clip.reference,
             }));
         }
         rows.push(score.row(&format!("{source_name} (raw)"), engine.is_some()));
@@ -223,15 +289,19 @@ fn main() -> Result<()> {
 
             let label = format!("{source_name} → {}", spec.label());
             let mut score = Score::default();
+            let mut by_style: BTreeMap<String, StyleScore> = BTreeMap::new();
             for (clip, (raw, stt_ms)) in usable.iter().zip(&raws) {
                 let r = pipeline.clean(raw, &clip.context)?;
                 score.add(clip, &r.text, *stt_ms, r.timings.cleanup_ms, r.fallback_reason.is_some());
+                let style = style_name(clip);
+                by_style.entry(style.clone()).or_default().add(clip, &r.text);
                 details.push(serde_json::json!({
-                    "system": label, "id": clip.id, "raw": raw, "output": r.text,
-                    "reference": clip.reference, "fallback": r.fallback_reason,
+                    "system": label, "id": clip.id, "style": style, "raw": raw, "output": r.text,
+                    "reference": clip.reference, "fallback": r.fallback_reason, "skipped_cleanup": r.skipped_cleanup, "cleaner": r.cleaner,
                 }));
             }
             rows.push(score.row(&label, true));
+            style_tables.push((label, by_style));
         }
     }
 
@@ -279,6 +349,9 @@ fn main() -> Result<()> {
     println!("|---|---|---|---|---|---|---|---|---|---|");
     for row in rows {
         println!("{row}");
+    }
+    if args.by_style {
+        print_by_style(&style_tables);
     }
     if let Some(path) = &args.details {
         let lines: Vec<String> = details.iter().map(|d| d.to_string()).collect();
