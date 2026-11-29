@@ -31,7 +31,7 @@ apps = [
 # listed ones: an unknown word after "slash" is left alone in a plain shell.
 include = ["agents"]
 
-rules = ["command_line", "files"]
+rules = ["command_line", "files", "naming"]
 
 # Most important first: the speech model is told about the first few.
 vocabulary = [

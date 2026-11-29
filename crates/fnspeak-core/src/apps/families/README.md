@@ -39,7 +39,7 @@ happened.
 | Key | What it is |
 |---|---|
 | `id`, `name` | The family. `id` is short and lowercase. |
-| `style` | `casual`, `prose` or `code`: how these apps are written in when you haven't picked a style yourself. |
+| `style` | `casual`, `professional`, `email`, `code` or `notes`: how these apps are written in when you haven't picked a style yourself. |
 | `apps` | Bundle ids, such as `com.tinyspeck.slackmacgap`. |
 | `app_prefixes` | For a vendor whose apps share a prefix, such as `com.jetbrains.`. |
 | `sites` | Parts of a URL, for the web version. |

@@ -17,6 +17,7 @@ use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
 use crate::stt::{sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use crate::style_rules;
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -571,12 +572,21 @@ impl Pipeline {
 
         result.timings.cleanup_ms = started.elapsed().as_millis() as u64;
         // Last, on whatever text won: the recognizer's breath-length
-        // sentences joined. Not in code, not in a command, and not if it
-        // would touch a snippet trigger.
-        if !applied.verbatim && style != Some(Style::Code) {
+        // sentences joined. Not in code or notes, not in a command, and not
+        // if it would touch a snippet trigger.
+        if !applied.verbatim && !matches!(style, Some(Style::Code | Style::Notes)) {
             let joined = join_conjunction_sentences(&result.text);
             if snippets::find(&joined, &active).len() == snippets::find(&result.text, &active).len() {
                 result.text = joined;
+            }
+        }
+        // Then the style's layout: greetings, bullets, a chat message's
+        // stop. Same conditions. Like the app rules it's off when app
+        // knowledge is, unless the user picked the style.
+        if !applied.verbatim && (self.apps.enabled || ctx.style.is_some()) {
+            let styled = style_rules::apply(&result.text, ctx.style(), ctx);
+            if snippets::find(&styled, &active).len() == snippets::find(&result.text, &active).len() {
+                result.text = styled;
             }
         }
         let (expanded, ranges) = snippets::expand(&result.text, &active);
@@ -909,6 +919,11 @@ fn fit(text: &str, ctx: &DictationContext, may_lowercase: bool) -> String {
     }
 
     let mid_sentence = before.trim_end().chars().next_back().is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | '\n'));
+    // Chat and notes drop the stop after a line, so a new sentence after
+    // one is the next sentence, not the rest of it.
+    if mid_sentence && ends_a_styled_sentence(before, ctx.style()) && text.starts_with(|c: char| c.is_uppercase()) {
+        return format!(". {text}");
+    }
     let first_word: String = text.chars().take_while(|c| c.is_alphabetic()).collect();
     if may_lowercase && mid_sentence && LOWERCASE_MID_SENTENCE.contains(&first_word.to_lowercase().as_str()) && !text.contains('\n') {
         let mut chars = text.chars();
@@ -921,6 +936,22 @@ fn fit(text: &str, ctx: &DictationContext, may_lowercase: bool) -> String {
     }
     out.push_str(text);
     out
+}
+
+/// The line before the cursor is a finished sentence that Casual or Notes
+/// wrote without its stop: a few words, starting with a capital, not ending
+/// in a mention or tag.
+fn ends_a_styled_sentence(before: &str, style: Style) -> bool {
+    if !matches!(style, Style::Casual | Style::Notes) {
+        return false;
+    }
+    let line = before.rsplit('\n').next().unwrap_or("").trim();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let last = words.last().copied().unwrap_or("");
+    words.len() >= 3
+        && line.starts_with(|c: char| c.is_uppercase())
+        && last.chars().next_back().is_some_and(char::is_alphanumeric)
+        && !last.starts_with(['@', '#'])
 }
 
 fn now() -> i64 {
@@ -1391,6 +1422,74 @@ mod tests {
         let mut p = pipeline("Slash goal clear.", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Slash goal clear.")));
         let r = p.dictate(&speech(), &in_app("com.apple.mail")).unwrap();
         assert_eq!((r.insert.as_str(), r.skipped_cleanup), ("Slash goal clear.", true));
+    }
+
+    #[test]
+    fn mail_gets_its_greeting_and_sign_off_laid_out() {
+        let mut p = pipeline("Hi Sam, the file is attached. Thanks, Ryan.", CleanupMode::FilterOnly);
+        let r = p.dictate(&speech(), &in_app("com.apple.mail")).unwrap();
+        assert_eq!(r.text, "Hi Sam,\n\nThe file is attached.\n\nThanks,\nRyan");
+        assert_eq!(r.insert, r.text);
+
+        // The model's text gets the same layout.
+        let mut p = pipeline("Hi Sam, um, the file is attached. Thanks, Ryan.", CleanupMode::Cloud)
+            .with_cleaner(Box::new(Echo("Hi Sam, the file is attached. Thanks, Ryan.")));
+        let r = p.dictate(&speech(), &in_app("com.apple.mail")).unwrap();
+        assert_eq!((r.text.as_str(), r.cleaner.as_deref()), ("Hi Sam,\n\nThe file is attached.\n\nThanks,\nRyan", Some("echo")));
+    }
+
+    #[test]
+    fn a_chat_message_loses_its_last_full_stop() {
+        let mut p = pipeline("See you at five.", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &in_app("com.tinyspeck.slackmacgap")).unwrap().text, "See you at five");
+        // A command is typed as the rules wrote it.
+        let slash = "Slash remind me to call Sam.";
+        let mut p = pipeline(slash, CleanupMode::FilterOnly);
+        let casual = p.dictate(&speech(), &in_app("com.tinyspeck.slackmacgap")).unwrap();
+        let mut p = pipeline(slash, CleanupMode::FilterOnly);
+        let unstyled =
+            p.dictate(&speech(), &DictationContext { style: Some(Style::Professional), ..in_app("com.tinyspeck.slackmacgap") }).unwrap();
+        assert!(casual.text.starts_with("/remind"), "{}", casual.text);
+        assert_eq!(casual.text, unstyled.text);
+    }
+
+    #[test]
+    fn a_chat_message_dictated_in_two_goes_keeps_its_sentences_apart() {
+        let slack = |before: &str| DictationContext { text_before: before.into(), ..in_app("com.tinyspeck.slackmacgap") };
+        let mut p = pipeline("Can you bring snacks?", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &slack("See you at five")).unwrap().insert, ". Can you bring snacks?");
+        // A mention or a short opener isn't a finished sentence.
+        let mut p = pipeline("Can you review this?", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &slack("@Sam")).unwrap().insert, " can you review this?");
+        // Outside chat and notes, nothing changes.
+        let doc = DictationContext { text_before: "See you at five".into(), ..in_app("notion.id") };
+        let mut p = pipeline("Can you bring snacks?", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &doc).unwrap().insert, " can you bring snacks?");
+    }
+
+    #[test]
+    fn a_chosen_style_is_laid_out_with_app_knowledge_off() {
+        let mut p = pipeline("Hi Sam, the file is attached. Thanks, Ryan.", CleanupMode::FilterOnly);
+        p.apps.enabled = false;
+        let ctx = DictationContext { style: Some(Style::Email), ..in_app("com.apple.mail") };
+        assert_eq!(p.dictate(&speech(), &ctx).unwrap().text, "Hi Sam,\n\nThe file is attached.\n\nThanks,\nRyan");
+    }
+
+    #[test]
+    fn a_snippet_ending_a_chat_message_still_expands() {
+        let p = pipeline("Grab a time on my calendar link.", CleanupMode::FilterOnly);
+        let mut p = with_snippet(p, "my calendar link", "https://cal.com/rory");
+        let r = p.dictate(&speech(), &in_app("com.tinyspeck.slackmacgap")).unwrap();
+        assert_eq!((r.insert.as_str(), r.expanded_snippets), ("Grab a time on https://cal.com/rory", 1));
+    }
+
+    #[test]
+    fn notes_keep_their_lines_apart() {
+        let mut p = pipeline("Bullet point call the landlord. Bullet point renew passport.", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &in_app("com.apple.Notes")).unwrap().text, "- Call the landlord\n- Renew passport");
+        // No joining of short sentences into one.
+        let mut p = pipeline("Call mom. But not today.", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &in_app("com.apple.Notes")).unwrap().text, "Call mom. But not today.");
     }
 
     #[test]

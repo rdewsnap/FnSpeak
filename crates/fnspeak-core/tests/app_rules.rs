@@ -23,7 +23,7 @@ const CASES_JSON: &str = include_str!("cases/app_rules.json");
 /// How many cases each group must hold, in the order the groups appear.
 /// Change these on purpose when rows are added or removed, so a row can't
 /// quietly go missing.
-const EXPECTED_COUNTS: &[(&str, usize)] = &[("converts", 79), ("unchanged", 58)];
+const EXPECTED_COUNTS: &[(&str, usize)] = &[("converts", 92), ("unchanged", 63)];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

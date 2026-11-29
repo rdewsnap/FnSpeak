@@ -18,6 +18,7 @@ pub mod snippets;
 pub mod speaker_names;
 pub mod speakers;
 pub mod stt;
+pub mod style_rules;
 pub mod summary;
 pub mod tier;
 pub mod vocab;

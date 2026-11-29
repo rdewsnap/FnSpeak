@@ -52,27 +52,39 @@ impl DictationContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Style {
-    /// Chat apps: relaxed punctuation, no forced capitalization of fragments.
+    /// Chat apps: relaxed punctuation, no stop at the end of a message.
     Casual,
-    /// Email and documents: full sentences and paragraphs.
-    Prose,
+    /// Work documents: full sentences and paragraphs. Was called "prose".
+    #[serde(alias = "prose")]
+    Professional,
+    /// Mail: full sentences, with the greeting and sign-off on lines of
+    /// their own.
+    Email,
     /// Editors, terminals and coding agents: keep identifiers, paths and
     /// symbols exactly; no sentence-ifying of commands.
     Code,
+    /// Notes: terse lines and "- " bullets.
+    Notes,
 }
 
 impl Style {
-    /// The style for an app, from the built-in app families. Prose for
-    /// anything they don't list.
+    pub const ALL: [Style; 5] = [Style::Casual, Style::Professional, Style::Email, Style::Code, Style::Notes];
+
+    /// The style for an app, from the built-in app families. Professional
+    /// for anything they don't list.
     pub fn for_app(app_id: &str, url: Option<&str>) -> Style {
-        crate::apps::builtin_style(app_id, url).unwrap_or(Style::Prose)
+        crate::apps::builtin_style(app_id, url).unwrap_or(Style::Professional)
     }
 
+    /// The style line in the cleanup prompt.
     pub fn instructions(self) -> &'static str {
         match self {
+            // The cleanup model was trained on this line; keep it as is.
             Style::Casual => "casual chat message: relaxed and conversational; short messages need no trailing period",
-            Style::Prose => "written prose such as email or a document: complete sentences and paragraphs",
-            Style::Code => "coding tool or terminal: keep file names, identifiers, commands and symbols exactly as spoken terms suggest (e.g. snake_case, camelCase, dotted paths); plain sentences for instructions to a coding agent",
+            Style::Professional => "written prose for a work document: complete, clearly punctuated sentences and paragraphs",
+            Style::Email => "an email: complete sentences; a greeting such as \"Hi Sam,\" goes on its own line followed by a blank line; a sign-off such as \"Thanks,\" goes on its own line after a blank line, with the name on the line under it",
+            Style::Code => "coding tool or terminal: keep file names, identifiers, commands and symbols exactly as spoken terms suggest (e.g. snake_case, camelCase, dotted paths); plain sentences for instructions to a coding agent; spoken naming styles are applied (\"camel case user id\" → userId, \"snake case\" → user_id, \"pascal case\" → UserId); spoken symbols become symbols (dot → ., slash → /, dash dash → --); no trailing period after a command",
+            Style::Notes => "notes: terse; keep fragments as fragments, one idea per line; lists as \"- \" bullets; no period after a lone short line",
         }
     }
 }
@@ -85,23 +97,47 @@ mod tests {
     fn picks_style_by_app_and_url() {
         assert_eq!(Style::for_app("com.tinyspeck.slackmacgap", None), Style::Casual);
         assert_eq!(Style::for_app("com.jetbrains.intellij", None), Style::Code);
-        assert_eq!(Style::for_app("com.apple.mail", None), Style::Prose);
+        assert_eq!(Style::for_app("com.apple.mail", None), Style::Email);
         assert_eq!(Style::for_app("com.google.Chrome", Some("https://github.com/x/y/pull/1")), Style::Code);
-        assert_eq!(Style::for_app("com.google.Chrome", Some("https://mail.google.com/")), Style::Prose);
+        assert_eq!(Style::for_app("com.google.Chrome", Some("https://mail.google.com/")), Style::Email);
         assert_eq!(Style::for_app("Slack.exe", None), Style::Casual);
         // Windows: the foreground window's exe name.
         assert_eq!(Style::for_app("ms-teams.exe", None), Style::Casual);
         assert_eq!(Style::for_app("WindowsTerminal.exe", None), Style::Code);
         assert_eq!(Style::for_app("powershell.exe", None), Style::Code);
         assert_eq!(Style::for_app("pycharm64.exe", None), Style::Code);
-        assert_eq!(Style::for_app("notepad.exe", None), Style::Prose);
+        assert_eq!(Style::for_app("notepad.exe", None), Style::Professional);
+        assert_eq!(Style::for_app("com.apple.Notes", None), Style::Notes);
+        assert_eq!(Style::for_app("com.fnspeak.FnSpeak", None), Style::Notes);
+        assert_eq!(Style::for_app("notion.id", None), Style::Professional);
+        assert_eq!(Style::for_app("com.example.unknown", None), Style::Professional);
+    }
+
+    #[test]
+    fn stored_prose_reads_as_professional() {
+        assert_eq!(serde_json::from_str::<Style>("\"prose\"").unwrap(), Style::Professional);
+        assert_eq!(serde_json::to_string(&Style::Professional).unwrap(), "\"professional\"");
+        for style in Style::ALL {
+            let name = serde_json::to_string(&style).unwrap();
+            assert_eq!(serde_json::from_str::<Style>(&name).unwrap(), style);
+        }
+    }
+
+    #[test]
+    fn every_style_has_its_own_instructions() {
+        let lines: std::collections::HashSet<&str> = Style::ALL.iter().map(|s| s.instructions()).collect();
+        assert_eq!(lines.len(), Style::ALL.len());
+        assert!(lines.iter().all(|l| !l.is_empty()));
+        // The cleanup model was trained on this exact line.
+        assert_eq!(Style::Casual.instructions(), "casual chat message: relaxed and conversational; short messages need no trailing period");
+        assert!(!Style::Professional.instructions().contains("email"));
     }
 
     #[test]
     fn chosen_style_wins_over_the_app() {
         let slack = DictationContext { app_id: "com.tinyspeck.slackmacgap".into(), ..Default::default() };
         assert_eq!(slack.style(), Style::Casual);
-        assert_eq!(DictationContext { style: Some(Style::Prose), ..slack.clone() }.style(), Style::Prose);
+        assert_eq!(DictationContext { style: Some(Style::Professional), ..slack.clone() }.style(), Style::Professional);
         let browser = DictationContext {
             app_id: "com.google.Chrome".into(),
             url: Some("https://github.com/".into()),

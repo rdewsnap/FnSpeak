@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     fn needs(text: &str) -> bool {
-        needs_model(text, Style::Prose, &[])
+        needs_model(text, Style::Professional, &[])
     }
 
     #[test]
@@ -132,15 +132,15 @@ mod tests {
     fn spoken_symbols_matter_only_in_code() {
         let text = "Can you rename the function to parse underscore config?";
         assert!(needs_model(text, Style::Code, &[]));
-        assert!(!needs_model("Put a dash of salt in it.", Style::Prose, &[]));
+        assert!(!needs_model("Put a dash of salt in it.", Style::Professional, &[]));
     }
 
     #[test]
     fn an_unsure_vocabulary_match_goes_to_the_model() {
         let unsure = [Suggestion { start: 9, end: 15, heard: "kin ju".into(), term: "Corvane".into(), score: 0.8 }];
-        assert!(needs_model("Push the kin ju build.", Style::Prose, &unsure));
+        assert!(needs_model("Push the kin ju build.", Style::Professional, &unsure));
         let applied = [Suggestion { start: 9, end: 14, heard: "Corvane".into(), term: "Corvane".into(), score: 0.99 }];
-        assert!(!needs_model("Push the Corvane build.", Style::Prose, &applied));
+        assert!(!needs_model("Push the Corvane build.", Style::Professional, &applied));
     }
 
     #[test]

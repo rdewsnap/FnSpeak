@@ -25,7 +25,7 @@ use std::ops::Range;
 pub const SYMBOL_RULES: &[&str] =
     &["long_flag", "short_flag", "command_line", "join", "mention", "prefix", "tag", "channel", "number", "hex", "wrap"];
 /// Rules a family switches on in `rules`.
-pub const PLAIN_RULES: &[&str] = &["command_line", "files", "domain", "email", "cell", "formula", "units", "issue_key"];
+pub const PLAIN_RULES: &[&str] = &["command_line", "files", "domain", "email", "cell", "formula", "units", "issue_key", "naming"];
 
 /// The text after the rules, and what they wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -289,6 +289,86 @@ fn written_flag(tok: &Tok) -> bool {
     tok.word.starts_with('-') && tok.word.len() - name.len() <= 2 && name.chars().next().is_some_and(char::is_alphabetic)
 }
 
+#[derive(Clone, Copy)]
+enum Naming {
+    Camel,
+    Pascal,
+    Snake,
+    Kebab,
+    Constant,
+}
+
+/// Spoken naming styles, longest first so "screaming snake case" isn't
+/// read as "screaming" and then "snake case".
+const NAMING: &[(&[&str], Naming)] = &[
+    (&["screaming", "snake", "case"], Naming::Constant),
+    (&["camel", "case"], Naming::Camel),
+    (&["pascal", "case"], Naming::Pascal),
+    (&["snake", "case"], Naming::Snake),
+    (&["kebab", "case"], Naming::Kebab),
+    (&["constant", "case"], Naming::Constant),
+];
+
+/// Most words a naming style takes after it.
+const NAMING_WORDS: usize = 6;
+
+/// "camel case user profile id" → "userProfileId". The style, then up to six
+/// words, ending before a stop word or a spoken symbol and at the first word
+/// with punctuation after it. "dot" and a file extension right after carry
+/// on as the file's ending: "snake case parse config dot py" →
+/// "parse_config.py". Returns the words used, style included.
+fn naming(toks: &[Tok], i: usize, p: &Profile) -> Option<(usize, String)> {
+    if !p.has("naming") {
+        return None;
+    }
+    let (style_words, style) = NAMING
+        .iter()
+        .find(|(words, _)| words.iter().enumerate().all(|(k, w)| toks.get(i + k).is_some_and(|t| t.low() == *w && t.trail.is_empty())))?;
+    let symbols: Vec<_> = ["long_flag", "short_flag", "join", "wrap"].iter().flat_map(|rule| p.spoken(rule)).collect();
+    let start = i + style_words.len();
+    let mut words: Vec<String> = Vec::new();
+    let mut j = start;
+    while words.len() < NAMING_WORDS {
+        let Some(t) = toks.get(j) else { break };
+        if !t.lead.is_empty() || !t.is_alphanumeric() || t.is_stop() || t.low() == "dot" || said_any(toks, j, &symbols).is_some() {
+            break;
+        }
+        words.push(t.low());
+        j += 1;
+        if !t.trail.is_empty() {
+            break;
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+    let capitalized = |w: &str| {
+        let mut chars = w.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    let mut name = match style {
+        Naming::Camel => words[..1].iter().cloned().chain(words[1..].iter().map(|w| capitalized(w))).collect::<String>(),
+        Naming::Pascal => words.iter().map(|w| capitalized(w)).collect(),
+        Naming::Snake => words.join("_"),
+        Naming::Kebab => words.join("-"),
+        Naming::Constant => words.join("_").to_uppercase(),
+    };
+    let ext = toks.get(j + 1).filter(|t| {
+        toks[j - 1].trail.is_empty()
+            && toks[j].low() == "dot"
+            && toks[j].trail.is_empty()
+            && t.lead.is_empty()
+            && p.has("files")
+            && p.extensions.contains(&t.low())
+    });
+    if let Some(ext) = ext {
+        name.push('.');
+        name.push_str(&ext.low());
+        j += 2;
+    }
+    Some((j - i, name))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Tool,
@@ -321,6 +401,11 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
         if quoted_at(i) || p.quote_after.contains(&toks[i].word) {
             has_symbol = true;
             break;
+        }
+        if let Some((used, _)) = naming(toks, i, p) {
+            has_symbol = true;
+            i += used;
+            continue;
         }
         // A whole flag at once: "force with lease" has a prose word in it.
         if let Some((used, _)) = long_flag(toks, i, p) {
@@ -358,6 +443,15 @@ fn command_line(toks: &[Tok], p: &Profile) -> Option<String> {
         if i == 0 || (i == 1 && subcommand) {
             parts.push((toks[i].low(), Part::Tool));
             i += 1;
+            continue;
+        }
+        if let Some((used, name)) = naming(toks, i, p) {
+            match parts.last_mut().filter(|_| glue) {
+                Some((last, _)) => last.push_str(&name),
+                None => parts.push((name, Part::Arg)),
+            }
+            glue = false;
+            i += used;
             continue;
         }
         let mut flag = None;
@@ -579,6 +673,13 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
                 i += 2 + used;
                 continue;
             }
+        }
+
+        // "camel case user id" → "userId"
+        if let Some((used, name)) = naming(toks, i, p) {
+            out.wrote(name, tok, &toks[i + used - 1]);
+            i += used;
+            continue;
         }
 
         // ".env", ".gitignore": a dot and a known name with nothing before it.

@@ -23,6 +23,12 @@ hints = [
 ]
 
 [heard]
+# React hooks, as in editors: people ask agents about them by name.
+"use effect" = "useEffect"
+"use layout effect" = "useLayoutEffect"
+"use callback" = "useCallback"
+"use memo" = "useMemo"
+"use reducer" = "useReducer"
 "cloud code" = "Claude Code"
 "clawed code" = "Claude Code"
 "claude md" = "CLAUDE.md"

@@ -1,0 +1,19 @@
+# Notes apps. Terse lines and "- " bullets. FnSpeak's own notes and meeting
+# notes windows count as notes too.
+name = "Notes"
+style = "notes"
+
+apps = [
+  "com.apple.Notes",          # Notes (read from the app)
+  "com.fnspeak.FnSpeak",      # FnSpeak's notes and meeting notes
+]
+
+hints = [
+  "Keep fragments as fragments, one idea per line. A spoken list becomes '- ' bullets.",
+]
+
+# Apple Notes has #tags.
+[[symbol]]
+say = ["hashtag"]
+write = "#"
+rule = "tag"

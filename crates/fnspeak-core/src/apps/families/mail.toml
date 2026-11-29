@@ -1,6 +1,7 @@
-# Email. Prose: "slash", "dash", "pound" and "hashtag" are words here. Only
+# Email. Full sentences: "slash", "dash", "pound" and "hashtag" are words here. Only
 # spoken addresses convert, and that rule is common to every app.
 name = "Mail"
+style = "email"
 
 apps = [
   "com.apple.mail",                # Mail (read from the app)

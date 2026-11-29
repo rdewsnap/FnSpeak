@@ -207,18 +207,24 @@ pub struct EngineConfig {
 pub enum WritingStyle {
     /// Chat: relaxed, light punctuation.
     Casual,
-    /// Email and documents: full sentences and paragraphs.
-    Prose,
+    /// Work documents: full sentences and paragraphs.
+    Professional,
+    /// Mail: greeting and sign-off on lines of their own.
+    Email,
     /// Editors and terminals: identifiers and symbols kept exactly.
     Code,
+    /// Notes: terse lines and "- " bullets.
+    Notes,
 }
 
 impl From<WritingStyle> for Style {
     fn from(s: WritingStyle) -> Self {
         match s {
             WritingStyle::Casual => Style::Casual,
-            WritingStyle::Prose => Style::Prose,
+            WritingStyle::Professional => Style::Professional,
+            WritingStyle::Email => Style::Email,
             WritingStyle::Code => Style::Code,
+            WritingStyle::Notes => Style::Notes,
         }
     }
 }

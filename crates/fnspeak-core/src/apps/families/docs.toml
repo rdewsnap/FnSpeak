@@ -1,13 +1,13 @@
-# Documents and notes. Prose, plus tags, code spans, and Notion's block
+# Documents and notes. Professional, plus tags, code spans, and Notion's block
 # commands at the start of a line.
 name = "Documents and notes"
+style = "professional"
 
 apps = [
   "notion.id",                # Notion (Homebrew cask)
   "md.obsidian",              # Obsidian (Homebrew cask)
   "com.microsoft.Word",       # Word (Homebrew cask)
   "com.apple.iWork.Pages",    # Pages (read from the app)
-  "com.apple.Notes",          # Notes (read from the app)
   "com.apple.TextEdit",       # TextEdit (read from the app)
   "net.shinyfrog.bear",       # Bear
   "com.lukilabs.lukiapp",     # Craft (Homebrew cask)

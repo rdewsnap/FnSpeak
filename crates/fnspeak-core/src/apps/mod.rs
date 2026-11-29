@@ -41,6 +41,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("docs", include_str!("families/docs.toml")),
     ("editors", include_str!("families/editors.toml")),
     ("mail", include_str!("families/mail.toml")),
+    ("notes", include_str!("families/notes.toml")),
     ("sheets", include_str!("families/sheets.toml")),
     ("social", include_str!("families/social.toml")),
     ("terminal", include_str!("families/terminal.toml")),
