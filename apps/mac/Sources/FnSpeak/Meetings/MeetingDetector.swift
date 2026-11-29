@@ -110,74 +110,113 @@ final class MeetingDetector: NSObject {
         controller?.onCallDetected?(nil)
     }
 
-    /// A call app that looks mid-call, wherever it is on screen. Zoom and
-    /// Slack stay open all day, so they only count with a call window up.
-    private func appInCall() -> String? {
-        for app in NSWorkspace.shared.runningApplications {
-            guard let id = app.bundleIdentifier else { continue }
-            let name = app.localizedName ?? "A"
-            switch id {
-            case "us.zoom.xos":
-                if windowTitles(of: app, contain: ["Zoom Meeting", "Zoom Webinar"]) { return name }
-            case "com.tinyspeck.slackmacgap":
-                if windowTitles(of: app, contain: ["Huddle"]) { return name }
-            case _ where Self.callApps.contains(id):
-                return name
-            case _ where Self.browsers.contains(id):
-                if let service = browserCall(app) { return service }
-            default:
-                continue
-            }
+    /// A running app as far as call detection cares: what it is, and its
+    /// window titles, read one at a time and only as far as needed.
+    struct App {
+        let bundleId: String
+        /// Empty when the app doesn't give one.
+        let name: String
+        let windowTitles: () -> AnySequence<String>
+
+        init(bundleId: String, name: String, windowTitles: @escaping () -> AnySequence<String>) {
+            self.bundleId = bundleId
+            self.name = name
+            self.windowTitles = windowTitles
         }
-        return nil
+
+        init(bundleId: String, name: String, titles: @escaping () -> [String]) {
+            self.init(bundleId: bundleId, name: name) { AnySequence(titles()) }
+        }
+    }
+
+    /// What the app's call is called, if it looks like it's in one: the app's
+    /// own name, or for a browser the service in one of its tabs. Zoom and
+    /// Slack stay open all day, so when `strict` they only count with a call
+    /// window up; otherwise (during a calendar event) being open is enough.
+    static func callName(of app: App, strict: Bool) -> String? {
+        switch app.bundleId {
+        case "us.zoom.xos" where strict:
+            return app.windowTitles().contains { $0.contains("Zoom Meeting") || $0.contains("Zoom Webinar") } ? app.name : nil
+        case "com.tinyspeck.slackmacgap" where strict:
+            return app.windowTitles().contains { $0.contains("Huddle") } ? app.name : nil
+        case _ where callApps.contains(app.bundleId):
+            return app.name
+        case _ where browsers.contains(app.bundleId):
+            return app.windowTitles().lazy.compactMap(browserCallService(title:)).first
+        default:
+            return nil
+        }
+    }
+
+    /// Whether a meeting started from the pill's Meeting button should ask
+    /// first. It starts at once when there's a call to record: a meeting on
+    /// the calendar now, or a call app plainly in a call, either in front or
+    /// running while the microphone is in use.
+    static func shouldConfirmStart(calendarMeetingNow: Bool, front: App?, running: [App], micInUse: Bool) -> Bool {
+        if calendarMeetingNow { return false }
+        if let front, callName(of: front, strict: true) != nil { return false }
+        if micInUse, running.contains(where: { callName(of: $0, strict: true) != nil }) { return false }
+        return true
+    }
+
+    /// `shouldConfirmStart` with what's on this Mac right now.
+    static func shouldConfirmStartNow() -> Bool {
+        let workspace = NSWorkspace.shared
+        let calendarNow = MeetingCalendar.hasAccess && MeetingCalendar.current() != nil
+        return shouldConfirmStart(calendarMeetingNow: calendarNow, front: workspace.frontmostApplication.flatMap(app),
+                                  running: workspace.runningApplications.compactMap(app),
+                                  micInUse: MeetingAudio.micInUseSomewhere)
+    }
+
+    private static func app(_ running: NSRunningApplication) -> App? {
+        guard let id = running.bundleIdentifier else { return nil }
+        return App(bundleId: id, name: running.localizedName ?? "") { windowTitles(of: running) }
+    }
+
+    /// A call app that looks mid-call, wherever it is on screen.
+    private func appInCall() -> String? {
+        NSWorkspace.shared.runningApplications.lazy.compactMap(Self.app).compactMap { Self.callName(of: $0, strict: true) }.first
+            .map { $0.isEmpty ? "A" : $0 }
     }
 
     /// The name of the call app in use, if any.
     private func callAppInUse() -> String? {
         let workspace = NSWorkspace.shared
-        let front = workspace.frontmostApplication
-        if let front, let id = front.bundleIdentifier {
-            if Self.callApps.contains(id) { return front.localizedName ?? "a call" }
-            if Self.browsers.contains(id), let service = browserCall(front) { return service }
+        let named: (String) -> String = { $0.isEmpty ? "a call" : $0 }
+        if let front = workspace.frontmostApplication.flatMap(Self.app), let name = Self.callName(of: front, strict: false) {
+            return named(name)
         }
         // Not in front: only counts when something has the mic open.
         guard MeetingAudio.micInUseSomewhere else { return nil }
-        for app in workspace.runningApplications {
-            guard let id = app.bundleIdentifier else { continue }
-            if Self.callApps.contains(id) { return app.localizedName ?? "a call" }
-            if Self.browsers.contains(id), let service = browserCall(app) { return service }
-        }
-        return nil
-    }
-
-    /// The call service showing in one of the browser's windows, if any.
-    private func browserCall(_ app: NSRunningApplication) -> String? {
-        firstWindowTitle(of: app, mapping: Self.browserCallService(title:))
-    }
-
-    private func windowTitles(of app: NSRunningApplication, contain needles: [String]) -> Bool {
-        firstWindowTitle(of: app) { title in needles.contains(where: { title.contains($0) }) ? true : nil } != nil
+        return workspace.runningApplications.lazy.compactMap(Self.app).compactMap { Self.callName(of: $0, strict: false) }.first
+            .map(named)
     }
 
     /// Reads window titles through Accessibility, which FnSpeak already has
-    /// for pasting, and returns the first one `match` turns into a value.
-    private func firstWindowTitle<T>(of app: NSRunningApplication, mapping match: (String) -> T?) -> T? {
-        guard AXIsProcessTrusted() else { return nil }
-        let element = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(element, 0.25)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success,
-              let windows = value as? [AXUIElement] else { return nil }
-        for window in windows.prefix(20) {
-            // The app element's timeout isn't inherited by its windows.
-            AXUIElementSetMessagingTimeout(window, 0.25)
-            var title: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
-               let title = title as? String, let hit = match(title) {
-                return hit
+    /// for pasting. Each title is asked for only when the one before didn't
+    /// settle it, since every ask can wait on a busy app.
+    private static func windowTitles(of app: NSRunningApplication) -> AnySequence<String> {
+        AnySequence { () -> AnyIterator<String> in
+            guard AXIsProcessTrusted() else { return AnyIterator { nil } }
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success,
+                  let windows = value as? [AXUIElement] else { return AnyIterator { nil } }
+            var rest = windows.prefix(20).makeIterator()
+            return AnyIterator {
+                while let window = rest.next() {
+                    // The app element's timeout isn't inherited by its windows.
+                    AXUIElementSetMessagingTimeout(window, 0.25)
+                    var title: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
+                       let title = title as? String {
+                        return title
+                    }
+                }
+                return nil
             }
         }
-        return nil
     }
 
     // MARK: - Notifications
