@@ -242,6 +242,24 @@ pub struct Context {
     /// one from the app id and URL.
     #[uniffi(default)]
     pub style: Option<WritingStyle>,
+    /// Text after the cursor (after the selection, if any). A short
+    /// stretch is plenty; only its start is used.
+    #[uniffi(default)]
+    pub text_after: String,
+    /// What FnSpeak typed last, only when the shell knows the cursor is
+    /// in the same app and field it went into. The core checks the rest:
+    /// that `text_before` still ends with it and that it's recent.
+    #[uniffi(default)]
+    pub last_insert: Option<LastInsert>,
+}
+
+/// A dictation the shell typed, for carrying it on in the next one.
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct LastInsert {
+    /// Exactly what was typed (`Dictation::insert`).
+    pub text: String,
+    /// Milliseconds since it was typed.
+    pub age_ms: u64,
 }
 
 impl From<Context> for DictationContext {
@@ -252,9 +270,19 @@ impl From<Context> for DictationContext {
             window_title: c.window_title,
             url: c.url,
             text_before: c.text_before,
+            text_after: c.text_after,
+            last_insert: c.last_insert.map(|l| fnspeak_core::context::LastInsert { text: l.text, age_ms: l.age_ms }),
             style: c.style.map(Style::from),
         }
     }
+}
+
+/// How the field ends before the cursor and starts after it, as kinds of
+/// character only, never the text (`before: ends ".", after: starts
+/// lower`). For the log.
+#[uniffi::export]
+pub fn describe_cursor(text_before: String, text_after: String) -> String {
+    fnspeak_core::cursor::describe(&text_before, &text_after)
 }
 
 /// App knowledge as the settings window shows it.
@@ -309,6 +337,10 @@ pub struct Dictation {
     pub text: String,
     /// What to insert at the cursor, line breaks from "new line" included.
     pub insert: String,
+    /// Characters right before the cursor to delete first: 1 when the full
+    /// stop that ended the last dictation becomes a comma (the comma opens
+    /// `insert`), otherwise 0.
+    pub delete_before: u32,
     /// The dictation ended with "send it": press Return after inserting.
     /// Only ever true after `set_send_command(true)`.
     pub press_enter: bool,
@@ -350,6 +382,7 @@ impl From<DictationResult> for Dictation {
             raw: r.raw,
             text: r.text,
             insert: r.insert,
+            delete_before: r.delete_before,
             press_enter: r.press_enter,
             mode: r.mode.into(),
             cleaner: r.cleaner,
@@ -656,6 +689,9 @@ pub struct FittedText {
     /// What to insert: snippets expanded, spacing and the first capital
     /// adjusted to the text before the cursor.
     pub insert: String,
+    /// Characters right before the cursor to delete before typing
+    /// `insert`, as `Dictation::delete_before`.
+    pub delete_before: u32,
     /// The triggers of the snippets that were expanded, in order.
     pub snippet_triggers: Vec<String>,
 }
@@ -876,9 +912,15 @@ impl FnSpeakEngine {
     /// text fitted to the cursor. For a shell that applies rules of its own
     /// to `Dictation::text` first.
     pub fn fit_text(&self, text: String, context: Context) -> FittedText {
+        self.fit_dictation(text, String::new(), context)
+    }
+
+    /// `fit_text` with the recognizer's own transcript, `raw`, which
+    /// shows where the speaker trailed off mid-sentence.
+    pub fn fit_dictation(&self, text: String, raw: String, context: Context) -> FittedText {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let (insert, snippet_triggers) = p.expand_and_fit(&text, &context.into());
-        FittedText { insert, snippet_triggers }
+        let (fitted, snippet_triggers) = p.expand_and_fit(&text, &raw, &context.into());
+        FittedText { insert: fitted.insert, delete_before: fitted.delete_before as u32, snippet_triggers }
     }
 
     /// With the local cleanup model, clean each finished sentence of a
@@ -1989,6 +2031,8 @@ mod tests {
             text_before: String::new(),
             url: None,
             style: None,
+            text_after: String::new(),
+            last_insert: None,
         }
     }
 

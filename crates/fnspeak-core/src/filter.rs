@@ -85,7 +85,7 @@ static ELLIPSIS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.{3,}|…").un
 
 /// Words a sentence doesn't end on. A capital after a pause following one
 /// of these is a name, not a new sentence.
-const DANGLING: &[&str] = &[
+pub(crate) const DANGLING: &[&str] = &[
     "a", "an", "the", "and", "but", "or", "nor", "to", "of", "for", "with", "from", "in", "on", "at", "by", "into", "about", "my", "your",
     "our", "their", "his", "her", "its",
 ];
@@ -116,7 +116,7 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
 const FALSE_START_WORDS: usize = 5;
 /// Verbs that need another verb after them, so a sentence can't stop on
 /// them either: "I think we should..."
-const MODALS: &[&str] = &["should", "would", "could", "can", "will", "must", "might", "may", "shall"];
+pub(crate) const MODALS: &[&str] = &["should", "would", "could", "can", "will", "must", "might", "may", "shall"];
 /// Words that start a clause: after a modal ("we should... we'll ship it")
 /// they can't carry on the one before. After anything else they can ("send
 /// it to... I think it was Sarah"), so there they don't count. Not "you"
@@ -131,7 +131,7 @@ const ABBREVIATIONS: &[&str] = &["mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs"
 
 /// Whether `text` ends in an abbreviation or an initial, so a full stop
 /// after it doesn't end the sentence: "Mr", "J".
-fn is_abbreviation(text: &str) -> bool {
+pub(crate) fn is_abbreviation(text: &str) -> bool {
     let word = text.rsplit(char::is_whitespace).next().unwrap_or("").trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     ABBREVIATIONS.contains(&word.as_str()) || (word.chars().count() == 1 && word.chars().all(char::is_alphabetic))
 }

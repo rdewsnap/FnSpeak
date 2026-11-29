@@ -17,9 +17,25 @@ pub struct DictationContext {
     pub url: Option<String>,
     /// Text already in the focused field, up to the cursor.
     pub text_before: String,
+    /// Text in the focused field after the cursor (after the selection, if
+    /// there is one). Shells send a short stretch; only its start is used.
+    pub text_after: String,
+    /// What FnSpeak typed last, when the shell knows it went into this same
+    /// app and field. None when it doesn't, or can't tell.
+    pub last_insert: Option<LastInsert>,
     /// A style the user picked for this app in settings. Wins over the
     /// style guessed from the app and URL.
     pub style: Option<Style>,
+}
+
+/// A dictation FnSpeak typed, as remembered by the shell for the next one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastInsert {
+    /// Exactly what was typed, leading space included.
+    pub text: String,
+    /// How long ago it was typed.
+    pub age_ms: u64,
 }
 
 /// How much of the on-screen text to show the cleanup model.

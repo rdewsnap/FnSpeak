@@ -112,6 +112,10 @@ pub struct DictationResult {
     /// What to insert at the cursor (spacing and capitalization adjusted,
     /// plus any line breaks asked for with "new line" or "new paragraph").
     pub insert: String,
+    /// Characters right before the cursor to delete before typing `insert`:
+    /// 1 when the full stop FnSpeak typed last becomes a comma, else 0.
+    #[serde(default)]
+    pub delete_before: u32,
     /// The dictation ended with "send it": press Return after inserting.
     pub press_enter: bool,
     pub mode: CleanupMode,
@@ -476,6 +480,7 @@ impl Pipeline {
             filtered: String::new(),
             text: String::new(),
             insert: String::new(),
+            delete_before: 0,
             press_enter: false,
             mode: self.mode,
             cleaner: None,
@@ -642,20 +647,23 @@ impl Pipeline {
         result.expanded_snippets = ranges.len() as u32;
         // Snippet text is inserted as saved, capital letter included.
         let starts_with_snippet = ranges.first().is_some_and(|r| r.start == 0);
-        result.insert = fit(&expanded, ctx, !starts_with_snippet) + &trailing.breaks;
+        let fitted = crate::cursor::fit_dictation(&expanded, &trailing.breaks, &result.raw, ctx, !starts_with_snippet);
+        (result.insert, result.delete_before) = (fitted.insert, fitted.delete_before as u32);
         Ok(result)
     }
 
     /// The last step of `clean` on its own: snippet triggers in `text`
     /// swapped for their text, and the result fitted to the cursor. For a
     /// shell that puts rules of its own between cleanup and insertion.
-    /// Returns what to insert and the triggers that were expanded, in order.
-    pub fn expand_and_fit(&self, text: &str, ctx: &DictationContext) -> (String, Vec<String>) {
+    /// `raw` is the recognizer's transcript, or "" if the shell doesn't
+    /// have it. Returns the fitted text and the triggers that were
+    /// expanded, in order.
+    pub fn expand_and_fit(&self, text: &str, raw: &str, ctx: &DictationContext) -> (crate::cursor::Fitted, Vec<String>) {
         let active = self.snippets.as_ref().and_then(|s| s.active().ok()).unwrap_or_default();
         let triggers = snippets::find(text, &active).iter().map(|m| active[m.snippet].trigger.clone()).collect();
         let (expanded, ranges) = snippets::expand(text, &active);
         let starts_with_snippet = ranges.first().is_some_and(|r| r.start == 0);
-        (fit(&expanded, ctx, !starts_with_snippet), triggers)
+        (crate::cursor::fit_dictation(&expanded, "", raw, ctx, !starts_with_snippet), triggers)
     }
 
     /// What `clean` would ask the cleanup model for this text, without
@@ -1477,67 +1485,11 @@ fn join(text: &mut String, piece: &str) {
     text.push_str(piece);
 }
 
-/// Words that only start with a capital because they started the dictation.
-const LOWERCASE_MID_SENTENCE: &[&str] = &[
-    "a", "an", "the", "and", "but", "or", "so", "then", "also", "because", "which", "that", "this", "these", "those", "it", "its", "we",
-    "you", "they", "he", "she", "to", "for", "with", "in", "on", "at", "of", "if", "when", "while", "maybe", "just", "not", "is", "are",
-    "was", "were", "can", "will", "should", "would", "could", "my", "our", "your", "their", "there", "here", "what", "how", "why",
-];
-
 /// Adjust cleaned text to where it's being inserted: add a separating space
 /// after existing text, and don't capitalize a continuation mid-sentence.
+/// Only the start; `cursor::fit_dictation` does the rest.
 pub fn fit_to_cursor(text: &str, ctx: &DictationContext) -> String {
-    fit(text, ctx, true)
-}
-
-/// `may_lowercase` is false when the text starts with a snippet.
-fn fit(text: &str, ctx: &DictationContext, may_lowercase: bool) -> String {
-    let before = ctx.text_before.as_str();
-    let Some(last) = before.chars().next_back() else {
-        return text.to_string();
-    };
-    let mut out = String::with_capacity(text.len() + 1);
-    // Text that opens with a mention, a tag or a flag needs the space too.
-    let opens_a_word = |c: char| c.is_alphanumeric() || matches!(c, '@' | '#' | '~' | '`') || text.starts_with("--");
-    let needs_space = !last.is_whitespace() && text.chars().next().is_some_and(opens_a_word);
-    if needs_space {
-        out.push(' ');
-    }
-
-    let mid_sentence = before.trim_end().chars().next_back().is_some_and(|c| !matches!(c, '.' | '!' | '?' | ':' | '\n'));
-    // Chat and notes drop the stop after a line, so a new sentence after
-    // one is the next sentence, not the rest of it.
-    if mid_sentence && ends_a_styled_sentence(before, ctx.style()) && text.starts_with(|c: char| c.is_uppercase()) {
-        return format!(". {text}");
-    }
-    let first_word: String = text.chars().take_while(|c| c.is_alphabetic()).collect();
-    if may_lowercase && mid_sentence && LOWERCASE_MID_SENTENCE.contains(&first_word.to_lowercase().as_str()) && !text.contains('\n') {
-        let mut chars = text.chars();
-        if let Some(c) = chars.next() {
-            out.extend(c.to_lowercase());
-            out.push_str(chars.as_str());
-            // A single mid-sentence clause shouldn't get a period it didn't have.
-            return out;
-        }
-    }
-    out.push_str(text);
-    out
-}
-
-/// The line before the cursor is a finished sentence that Casual or Notes
-/// wrote without its stop: a few words, starting with a capital, not ending
-/// in a mention or tag.
-fn ends_a_styled_sentence(before: &str, style: Style) -> bool {
-    if !matches!(style, Style::Casual | Style::Notes) {
-        return false;
-    }
-    let line = before.rsplit('\n').next().unwrap_or("").trim();
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let last = words.last().copied().unwrap_or("");
-    words.len() >= 3
-        && line.starts_with(|c: char| c.is_uppercase())
-        && last.chars().next_back().is_some_and(char::is_alphanumeric)
-        && !last.starts_with(['@', '#'])
+    crate::cursor::fit_start(text, &ctx.text_before, ctx.style(), true)
 }
 
 fn now() -> i64 {
@@ -2400,12 +2352,12 @@ mod tests {
     fn expand_and_fit_is_the_last_step_on_its_own() {
         let p = with_snippet(pipeline("", CleanupMode::FilterOnly), "my calendar link", "https://cal.com/rory");
         let ctx = DictationContext { text_before: "I think".into(), ..DictationContext::default() };
-        let (insert, triggers) = p.expand_and_fit("We can use my calendar link, thanks.", &ctx);
-        assert_eq!(insert, " we can use https://cal.com/rory, thanks.");
+        let (fitted, triggers) = p.expand_and_fit("We can use my calendar link, thanks.", "", &ctx);
+        assert_eq!(fitted.insert, " we can use https://cal.com/rory, thanks.");
         assert_eq!(triggers, ["my calendar link"]);
         // Snippet text at the start goes in as saved.
-        let (insert, _) = p.expand_and_fit("My calendar link", &ctx);
-        assert_eq!(insert, " https://cal.com/rory");
+        let (fitted, _) = p.expand_and_fit("My calendar link", "", &ctx);
+        assert_eq!(fitted.insert, " https://cal.com/rory");
     }
 
     #[test]
