@@ -316,6 +316,71 @@ fn strip_sound_notes(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The most words a starred passage can run to before a pair of stars is
+/// taken as two separate ones rather than one passage.
+const STARRED_MAX_WORDS: usize = 40;
+
+/// Prose Whisper wrapped in asterisks taken out: "from the- *I'm sorry,
+/// I'm sorry* Xpost" → "from the Xpost". Nobody dictates asterisks, so
+/// outside code everything between a pair of them is Whisper's own: a
+/// sound it described or a line it made up, often with commas and
+/// apostrophes that [`strip_sound_notes`] won't take. A pair only counts
+/// when it hugs words, `*like this*`, with a space or the edge of the text
+/// outside each star and only words and sentence punctuation inside, so
+/// `*args`, `2 * 3`, `a*b*c` and `*.rs` stay. A hyphen Whisper left on the
+/// word before, where the speaker was cut off, goes with it.
+pub fn drop_starred_text(text: &str) -> String {
+    if !text.contains('*') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('*') {
+        let before = if at > 0 { rest[..at].chars().next_back() } else { out.chars().next_back() };
+        let opens = before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '“'))
+            && rest[at + 1..].chars().next().is_some_and(|c| !c.is_whitespace() && c != '*');
+        let Some(len) = opens.then(|| starred_span(&rest[at + 1..])).flatten() else {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
+            continue;
+        };
+        out.push_str(&rest[..at]);
+        let trimmed = out.trim_end().len();
+        out.truncate(trimmed);
+        // "the- *...*": the hyphen marked where the made-up text cut in.
+        if out.ends_with('-') && out[..out.len() - 1].chars().next_back().is_some_and(char::is_alphabetic) {
+            out.pop();
+        }
+        rest = rest[at + 1 + len + 1..].trim_start();
+        // "Okay, *sighs*, let's go": one comma, not two.
+        if out.ends_with([',', '.', '!', '?', ';', ':']) {
+            rest = rest.trim_start_matches([',', '.', '!', '?', ';', ':']).trim_start();
+        }
+        let joins_on = rest.starts_with([',', '.', '!', '?', ';', ':']) || rest.is_empty();
+        if out.is_empty() {
+            // Nothing before it: what follows starts the text.
+            rest = rest.trim_start_matches([',', '.', '!', '?', ';', ':']).trim_start();
+        } else if !joins_on {
+            out.push(' ');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// How long the starred passage at the start of `after` (the text just past
+/// an opening star) is, up to its closing star, if it is one.
+fn starred_span(after: &str) -> Option<usize> {
+    let close = after.find('*')?;
+    let inner = &after[..close];
+    let hugs = inner.chars().next_back().is_some_and(|c| !c.is_whitespace())
+        && after[close + 1..].chars().next().is_none_or(|c| c.is_whitespace() || ",.;:!?)\"”".contains(c));
+    let prose = inner.chars().all(|c| c.is_alphanumeric() || c == ' ' || ",.;:!?'’\"-".contains(c))
+        && inner.chars().any(char::is_alphabetic)
+        && inner.split_whitespace().count() <= STARRED_MAX_WORDS;
+    (hugs && prose).then_some(close)
+}
+
 /// Fixed output, for tests and for scoring transcripts produced elsewhere.
 pub struct FixedTranscript(pub String);
 
@@ -519,6 +584,39 @@ mod tests {
         assert_eq!(sanitize("Thank you.", &burst), "");
         assert_eq!(sanitize("You can do whatever you want, all day long.", &burst), "");
         assert_eq!(sanitize("Yes.", &burst), "Yes.");
+    }
+
+    #[test]
+    fn starred_text_whisper_made_up_is_dropped() {
+        // From the history: a 26.7 s dictation with an invented aside in it.
+        assert_eq!(
+            drop_starred_text(
+                "And is this the Karpathi thing from the- *I'm sorry, I'm sorry, I'm sorry, I'm sorry* Xpost, the actual setup"
+            ),
+            "And is this the Karpathi thing from the Xpost, the actual setup"
+        );
+        assert_eq!(drop_starred_text("*Sighs.* Okay, let's go."), "Okay, let's go.");
+        assert_eq!(drop_starred_text("Ship it *door closes, footsteps*."), "Ship it.");
+        assert_eq!(drop_starred_text("We're done. *Laughs*"), "We're done.");
+        assert_eq!(drop_starred_text("Okay, *sighs*, let's go."), "Okay, let's go.");
+        assert_eq!(drop_starred_text("Wait. *laughs*. Fine"), "Wait. Fine");
+    }
+
+    #[test]
+    fn starred_code_and_arithmetic_are_kept() {
+        for said in [
+            "call it with *args and **kwargs",
+            "Rate it 2 * 3 * 4.",
+            "Two times * three.",
+            "a*b*c is the product",
+            "the pointer is *ptr then *ptr2",
+            "glob it with *.rs and *.toml",
+            "no stars here",
+            "a lone * at the end *",
+            "",
+        ] {
+            assert_eq!(drop_starred_text(said), said);
+        }
     }
 
     #[test]

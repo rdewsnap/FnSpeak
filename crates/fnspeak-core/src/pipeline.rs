@@ -472,6 +472,7 @@ impl Pipeline {
         let tidy = |text: &str| if style == Some(Style::Casual) { drop_pause_ellipses_casual(text) } else { drop_pause_ellipses(text) };
         // A pause with more said after it is where a false start sits, and
         // without the mark nothing else shows it: the model has to look.
+        let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
         let paused = has_pause_mid_text(raw);
         let raw = &tidy(raw);
         // "scratch that", "new line" and friends at the end are instructions,
