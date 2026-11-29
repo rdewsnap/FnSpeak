@@ -12,7 +12,7 @@ use crate::apps::{self, AppKnowledge};
 use crate::cleanup::{guardrail_with, needs_model, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
-use crate::filter::{drop_pause_ellipses, filter, join_conjunction_sentences, settle_pause_before};
+use crate::filter::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before};
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
@@ -456,10 +456,11 @@ impl Pipeline {
             return Ok(result);
         }
 
-        // Whisper's pause marks aren't meant to be typed. In code an
-        // ellipsis may well be meant.
+        // Whisper's pause marks aren't meant to be typed, in a coding agent
+        // as much as anywhere. The rule leaves code's own ellipses (`0...5`,
+        // `...args`, `foo(...)`) alone. A chat message needs no stop at the end.
         let style = Some(ctx.style());
-        let tidy = |text: &str| if style == Some(Style::Code) { text.to_string() } else { drop_pause_ellipses(text) };
+        let tidy = |text: &str| if style == Some(Style::Casual) { drop_pause_ellipses_casual(text) } else { drop_pause_ellipses(text) };
         let raw = &tidy(raw);
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
@@ -1489,7 +1490,7 @@ mod tests {
             join(&mut text, piece);
         }
         // The last piece's own ellipsis is left for `clean`.
-        assert_eq!(text, "We waited. Then it rained and stopped. 0...5 next...");
+        assert_eq!(text, "We waited. Then it rained and stopped 0...5 next...");
     }
 
     #[test]
@@ -1508,10 +1509,17 @@ mod tests {
     }
 
     #[test]
-    fn pause_ellipses_stay_in_code_and_raw_mode() {
+    fn pause_ellipses_go_in_coding_tools_and_stay_in_raw_mode() {
+        // Talking to a coding agent is mostly sentences ("You can push the...
+        // or merge"); code's own ellipses aren't placed like a pause.
         let code = DictationContext { style: Some(Style::Code), ..Default::default() };
-        let mut p = pipeline("pass the rest as args... then return", CleanupMode::FilterOnly);
-        assert_eq!(p.dictate(&speech(), &code).unwrap().text, "pass the rest as args... then return");
+        let mut p = pipeline("You can push the... or merge the updates", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &code).unwrap().text, "You can push the or merge the updates");
+        let mut p = pipeline("for i in 0...5 and call f(...)", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &code).unwrap().text, "for i in 0...5 and call f(...)");
+        let casual = DictationContext { style: Some(Style::Casual), ..Default::default() };
+        let mut p = pipeline("sounds good...", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &casual).unwrap().text, "sounds good");
         let mut p = pipeline("We waited... then left...", CleanupMode::Raw);
         assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().text, "We waited... then left...");
     }

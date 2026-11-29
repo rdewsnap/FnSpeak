@@ -92,22 +92,35 @@ const DANGLING: &[&str] = &[
 /// Whisper writes "..." (or "…") wherever the speaker paused, and the longer
 /// the clip the more of them; nobody means to type them. An ellipsis right
 /// after a word and followed by a space or the end of the text goes: before
-/// a lowercase word it's dropped ("so... then" → "so then"), before a capital
-/// or a digit it becomes a full stop ("so... Then" → "so. Then"), and at the
-/// end it becomes a full stop unless a "?" or "!" is already there. Right
+/// a lowercase word or a number it's dropped ("so... then" → "so then", "we
+/// have... 3 options" → "we have 3 options"), before a capital it becomes a
+/// full stop ("so... Then" → "so. Then"), and at the end it becomes a full
+/// stop unless a "?" or "!" is already there. Right
 /// before a "?" or "!" it's dropped ("or...?" → "or?"). Before "I" there's
 /// no telling, and it's most often the speaker starting over ("And she...
 /// I'm sure"), so it's dropped too and the cleanup model sees the restart
 /// as one run. One that isn't placed like any of that is left, so code like
 /// `0...5`, `...args` or `foo(...)` comes through.
 pub fn drop_pause_ellipses(text: &str) -> String {
+    drop_pauses(text, ".")
+}
+
+/// [`drop_pause_ellipses`] for a chat message, which needs no full stop at
+/// the end: a pause there just goes.
+pub fn drop_pause_ellipses_casual(text: &str) -> String {
+    drop_pauses(text, "")
+}
+
+fn drop_pauses(text: &str, end: &'static str) -> String {
     if !text.contains("...") && !text.contains('…') {
         return text.to_string();
     }
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for m in ELLIPSIS.find_iter(text) {
-        if let Some(stop) = pause_stop(&text[..m.start()], &text[m.end()..]) {
+        let after = &text[m.end()..];
+        if let Some(stop) = pause_stop(&text[..m.start()], after) {
+            let stop = if stop == "." && after.trim().is_empty() { end } else { stop };
             out.push_str(&text[from..m.start()]);
             out.push_str(stop);
             from = m.end();
@@ -153,7 +166,7 @@ fn pause_stop(before: &str, after: &str) -> Option<&'static str> {
     let is_i = next.is_some_and(|w| matches!(w.trim_end_matches(|c: char| !c.is_alphanumeric()), "I" | "I'm" | "I'll" | "I've" | "I'd"));
     match next.and_then(|w| w.chars().next()) {
         None => Some("."),
-        Some(c) if (c.is_uppercase() || c.is_ascii_digit()) && !is_i && !DANGLING.contains(&word.as_str()) => Some("."),
+        Some(c) if c.is_uppercase() && !is_i && !DANGLING.contains(&word.as_str()) => Some("."),
         Some(_) => Some(""),
     }
 }
@@ -387,7 +400,7 @@ fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use super::{drop_pause_ellipses, filter, join_conjunction_sentences, settle_pause_before};
+    use super::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before};
 
     #[test]
     fn a_pause_inside_a_sentence_becomes_a_space() {
@@ -399,7 +412,9 @@ mod tests {
     #[test]
     fn a_pause_before_a_new_sentence_becomes_a_stop() {
         assert_eq!(drop_pause_ellipses("I think so... Then we left."), "I think so. Then we left.");
-        assert_eq!(drop_pause_ellipses("That's all… 3 more to go."), "That's all. 3 more to go.");
+        // Before a number it's mostly a pause mid-sentence: "we have... 3 options".
+        assert_eq!(drop_pause_ellipses("we have... 3 options"), "we have 3 options");
+        assert_eq!(drop_pause_ellipses("That's all… 3 more to go."), "That's all 3 more to go.");
         // A word that can't end a sentence: the capital is a name, or "I".
         assert_eq!(drop_pause_ellipses("I talked to... Sarah about it."), "I talked to Sarah about it.");
         assert_eq!(drop_pause_ellipses("He said (to... Sarah) it was fine."), "He said (to Sarah) it was fine.");
@@ -416,6 +431,14 @@ mod tests {
         assert_eq!(drop_pause_ellipses("Did we leave?..."), "Did we leave?");
         assert_eq!(drop_pause_ellipses("Wow!... Then it rained."), "Wow! Then it rained.");
         assert_eq!(drop_pause_ellipses("Is it in Maryland or...? Because"), "Is it in Maryland or? Because");
+    }
+
+    #[test]
+    fn a_casual_message_ending_in_a_pause_just_ends() {
+        assert_eq!(drop_pause_ellipses_casual("sounds good..."), "sounds good");
+        assert_eq!(drop_pause_ellipses_casual("sounds good… "), "sounds good ");
+        assert_eq!(drop_pause_ellipses_casual("ok... Then we go"), "ok. Then we go");
+        assert_eq!(drop_pause_ellipses_casual("ok?..."), "ok?");
     }
 
     #[test]
