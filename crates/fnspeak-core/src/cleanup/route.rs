@@ -22,9 +22,29 @@ static REPAIR_CUES: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// Cues that are everyday words in the middle of a clause ("Wait for me",
+/// "I can't wait", "change it to match") and only take something back when
+/// they open one: "Tuesday, wait, Wednesday", "at three. Change it to
+/// four", "Sam, I meant Priya". "Oops" is a cue anywhere.
+static CLAUSE_REPAIR_CUES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)
+        [,.;:!?] \s* (?: wait [,.!] | change \s+ (?:it|that) \s+ to \b )
+        | \b (?: oops | whoops ) \b",
+    )
+    .unwrap()
+});
+
+/// "I meant" opening a clause, and the word after it. "I meant to call"
+/// opens plenty of sentences that correct nothing.
+static I_MEANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.;:!?]\s*i\s+meant\b(?:\s+(\w+))?").unwrap());
+
 /// Does this dictation need whole-utterance repair?
 pub fn needs_repair(text: &str) -> bool {
-    REPAIR_CUES.is_match(text) || has_repeated_sentence(text)
+    REPAIR_CUES.is_match(text)
+        || CLAUSE_REPAIR_CUES.is_match(text)
+        || I_MEANT.captures_iter(text).any(|c| !c.get(1).is_some_and(|w| w.as_str().eq_ignore_ascii_case("to")))
+        || has_repeated_sentence(text)
 }
 
 /// "The build is failing because. The build is failing because the cache…"
@@ -85,6 +105,27 @@ mod tests {
         assert!(needs_repair("Call it at nine. Wait, no, ten."));
         assert!(needs_repair("Buy milk. Scratch that."));
         assert!(needs_repair("it's not Tuesday, but Wednesday"));
+    }
+
+    #[test]
+    fn detects_corrections_that_open_a_clause() {
+        assert!(needs_repair("Send it Tuesday, wait, Wednesday."));
+        assert!(needs_repair("Roll back to version 2.3. Wait, version 2.2"));
+        assert!(needs_repair("The meeting is at three, change it to four."));
+        assert!(needs_repair("We meet at 3 o'clock. Change it to 4 o'clock."));
+        assert!(needs_repair("Tell Sam, oops, I meant Priya, about the launch."));
+        assert!(needs_repair("Installed on Friday. Whoops, Saturday."));
+        assert!(needs_repair("Tell Sam, I meant Priya, about the launch."));
+    }
+
+    #[test]
+    fn wait_change_and_meant_as_ordinary_words_stay_light() {
+        assert!(!needs_repair("Wait for me at the door."));
+        assert!(!needs_repair("We need to change it to match the spec."));
+        assert!(!needs_repair("I can't wait."));
+        assert!(!needs_repair("I meant to call you yesterday."));
+        assert!(!needs_repair("Hi Sam. I meant to ask about the launch."));
+        assert!(!needs_repair("Please wait, the build is still running."));
     }
 
     #[test]

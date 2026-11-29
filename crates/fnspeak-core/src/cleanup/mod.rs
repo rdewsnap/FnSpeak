@@ -487,6 +487,32 @@ mod tests {
     }
 
     #[test]
+    fn guardrail_accepts_spoken_corrections() {
+        // "wait", "change it to" and "oops, I meant" take back what came
+        // before them, and the cue words go with it.
+        let cases = [
+            ("Send it Tuesday, wait, Wednesday.", "Send it Wednesday."),
+            ("Send it Tuesday. Wait, Wednesday.", "Send it Wednesday."),
+            ("The meeting is at three, change it to four.", "The meeting is at four."),
+            ("The meeting is at 3. Change it to 4.", "The meeting is at 4."),
+            ("Tell Sam, oops, I meant Priya, about the launch.", "Tell Priya about the launch."),
+            ("Tell Sam. Oops, I meant Priya, about the launch.", "Tell Priya about the launch."),
+        ];
+        for (input, output) in cases {
+            assert!(guardrail(input, output, &[]).is_ok(), "{input} -> {output}: {:?}", guardrail(input, output, &[]));
+        }
+    }
+
+    #[test]
+    fn guardrail_still_guards_wait_and_change_as_ordinary_words() {
+        // No correction here: dropping words is still a slip.
+        assert!(guardrail("Wait for me at the door.", "Wait at the door.", &[]).is_err());
+        assert!(guardrail("We need to change it to match the spec.", "We need to match the spec.", &[]).is_err());
+        assert!(guardrail("I can't wait.", "I can't.", &[]).is_err());
+        assert!(guardrail("I meant to call you about the launch.", "I meant to call you.", &[]).is_err());
+    }
+
+    #[test]
     fn guardrail_accepts_vocab_merges() {
         assert!(guardrail("push the kin ju build", "Push the Corvane build.", &[]).is_ok());
         assert!(guardrail("ask siobhan", "Ask Siobhán.", &["Siobhán".into()]).is_ok());

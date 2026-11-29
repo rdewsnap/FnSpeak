@@ -11,5 +11,11 @@
 {"id": "repair-03", "category": "repair", "transcript": "So the build is failing because, the build is failing because the cache key is wrong.", "reference": "The build is failing because the cache key is wrong."}
 {"id": "repair-04", "category": "repair", "transcript": "Grab milk, eggs, no, scratch that, not eggs, bread and coffee.", "reference": "Grab milk, bread and coffee."}
 {"id": "repair-05", "category": "repair", "transcript": "We should deploy on Postgres fifteen. Sorry, I mean Postgres sixteen.", "reference": "We should deploy on Postgres 16.", "terms": ["Postgres"]}
+{"id": "repair-06", "category": "repair", "transcript": "Send it Tuesday, wait, Wednesday.", "reference": "Send it Wednesday."}
+{"id": "repair-07", "category": "repair", "transcript": "The meeting is at three, change it to four.", "reference": "The meeting is at four."}
+{"id": "repair-08", "category": "repair", "transcript": "Tell Sam, oops, I meant Priya, about the launch.", "reference": "Tell Priya about the launch."}
+{"id": "clean-wait-01", "category": "clean", "transcript": "Wait for me at the door.", "reference": "Wait for me at the door."}
+{"id": "clean-wait-02", "category": "clean", "transcript": "I can't wait.", "reference": "I can't wait."}
+{"id": "clean-change-01", "category": "clean", "transcript": "We need to change it to match the spec.", "reference": "We need to change it to match the spec."}
 {"id": "format-01", "category": "format", "transcript": "Three things for tomorrow. First the demo deck. Second follow up with legal. Third book the room.", "reference": "Three things for tomorrow: 1. The demo deck 2. Follow up with legal 3. Book the room"}
 {"id": "code-01", "category": "vocab", "transcript": "Rename the get user function to fetch user and update the kubernetes config", "reference": "Rename the getUser function to fetchUser and update the Kubernetes config.", "terms": ["Kubernetes"], "context": {"app_id": "com.microsoft.VSCode", "app_name": "Visual Studio Code"}}
