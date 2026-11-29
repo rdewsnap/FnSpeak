@@ -361,13 +361,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("Dictation ok: stt \(dictation.sttMs) ms after release (\(dictation.sttLiveMs) ms while talking), cleanup \(dictation.cleanupMs) ms (\(dictation.cleanerLabel)\(dictation.partsReused > 0 ? ", \(dictation.partsReused) cleaned while talking" : "")), \(Int(Date().timeIntervalSince(released) * 1000)) ms from release to text")
                 // Levels and counts only, never the words.
                 Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), no speech \(dictation.noSpeech < 0 ? "n/a" : String(format: "%.2f", dictation.noSpeech)), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
+                // Kinds of character only, never the text.
+                Log.debug("Cursor: \(describeCursor(textBefore: context.textBefore, textAfter: context.textAfter))\(dictation.deleteBefore > 0 ? ", carried on the last dictation" : "")")
                 let send = dictation.pressEnter && self.prefs.allowSendCommand
+                // Typed anywhere but at that cursor, the comma that carries on
+                // the last dictation has nothing to join.
+                let standalone = dictation.deleteBefore > 0 ? String(dictation.insert.drop(while: { $0 == "," })) : dictation.insert
                 guard !dictation.insert.isEmpty else {
                     // "Send it" on its own sends what's already typed.
                     if send, !self.notes.bar.wantsDictation { TextInserter.pressReturn(after: 0) }
                     return self.overlay.show(.hidden)
                 }
-                if self.notes.insertDictation(dictation.insert) { return self.overlay.show(.pasted) }
+                if self.notes.insertDictation(standalone) {
+                    InsertionMemory.forget()
+                    return self.overlay.show(.pasted)
+                }
                 // Nowhere to put it: keep the text on screen to copy, rather
                 // than pasting into nothing and calling it done.
                 let sameApp = startFocus.pid != nil && startFocus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -375,15 +383,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if delivery == .card {
                     Log.info("Nothing to paste into; opening the card")
                     RecentDictations.shared.add(dictation.text)
-                    return self.copyBar.show(dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines))
+                    InsertionMemory.forget()
+                    return self.copyBar.show(standalone.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
-                TextInserter.insert(dictation.insert, bundleId: context.appId)
+                TextInserter.insert(dictation.insert, bundleId: context.appId, replacingPrevious: Int(dictation.deleteBefore))
                 if send { TextInserter.pressReturn() }
-                self.lastInsert = (dictation.insert, context.appId, dictation.raw)
+                InsertionMemory.remember(dictation.insert, appId: context.appId, field: ContextReader.focusedTextElement())
+                // The raw swap puts back the full stop the comma replaced.
+                self.lastInsert = (dictation.insert, context.appId, dictation.deleteBefore > 0 ? ". " + dictation.raw : dictation.raw)
                 // Snippet text isn't something the user dictated; edits to it teach nothing.
                 if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(dictation.insert) }
                 RecentDictations.shared.add(dictation.text)
-                self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? dictation.insert.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+                self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? standalone.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
             case .failure(let error):
                 Log.error("Dictation failed: \(error.localizedDescription)")
                 self.overlay.show(.error(Overlay.reason(for: error)))
@@ -461,6 +472,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let raw = last.raw
         TextInserter.replacePrevious(last.text.count, with: raw)
         lastInsert = (raw, last.appId, raw)
+        InsertionMemory.forget()
         if prefs.learnFromCorrections { editWatcher.watch(raw) }
     }
 

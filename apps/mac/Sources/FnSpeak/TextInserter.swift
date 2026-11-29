@@ -108,16 +108,35 @@ enum TextInserter {
         }
     }
 
-    static func insert(_ text: String, bundleId: String?) {
+    /// Insert `text` at the cursor. `replacingPrevious` characters before
+    /// the cursor are replaced along with it: the full stop that becomes a
+    /// comma when a dictation carries on the one before.
+    static func insert(_ text: String, bundleId: String?, replacingPrevious count: Int = 0) {
         guard !text.isEmpty else { return }
         let override = bundleId.flatMap { Preferences.shared.insertionOverrides[$0] }.flatMap(Method.init(rawValue:))
         switch override ?? .paste {
         case .paste:
+            selectPrevious(count)
             paste(text)
         case .ax:
-            if !insertViaAccessibility(text) { paste(text) }
+            switch insertViaAccessibility(text, replacingPrevious: count) {
+            case .inserted: break
+            case .selected: paste(text)
+            case .failed:
+                selectPrevious(count)
+                paste(text)
+            }
         case .type:
+            selectPrevious(count)
             type(text)
+        }
+    }
+
+    /// Shift-← `count` times. Key presses, so they land before the paste
+    /// or typing posted after them.
+    private static func selectPrevious(_ count: Int) {
+        for _ in 0..<max(count, 0) {
+            postKey(123, flags: .maskShift) // ←
         }
     }
 
@@ -132,9 +151,7 @@ enum TextInserter {
     /// Select the previous `count` characters and replace them with `text`.
     /// Used by the swap-to-raw shortcut right after a dictation.
     static func replacePrevious(_ count: Int, with text: String) {
-        for _ in 0..<count {
-            postKey(123, flags: .maskShift) // ←
-        }
+        selectPrevious(count)
         paste(text)
     }
 
@@ -206,18 +223,43 @@ enum TextInserter {
         return false
     }
 
-    private static func insertViaAccessibility(_ text: String) -> Bool {
+    private enum AXOutcome {
+        case inserted
+        /// The characters to replace are selected, but the text didn't go in.
+        case selected
+        case failed
+    }
+
+    private static func insertViaAccessibility(_ text: String, replacingPrevious count: Int) -> AXOutcome {
         let system = AXUIElementCreateSystemWide()
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let element = focused else { return false }
+              let element = focused else { return .failed }
         // swiftlint:disable:next force_cast
         let el = element as! AXUIElement
         // Give the insert the old default wait rather than the short app-wide
         // one: a set that times out still lands later, and falling back to
         // paste then would put the text in twice.
         AXUIElementSetMessagingTimeout(el, 6)
-        return AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success
+        var selected = false
+        if count > 0 {
+            guard let range = selectedRange(el), range.location >= count else { return .failed }
+            var wider = CFRange(location: range.location - count, length: range.length + count)
+            guard let value = AXValueCreate(.cfRange, &wider),
+                  AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, value) == .success else { return .failed }
+            selected = true
+        }
+        if AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success { return .inserted }
+        return selected ? .selected : .failed
+    }
+
+    private static func selectedRange(_ element: AXUIElement) -> CFRange? {
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &raw) == .success,
+              let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        // swiftlint:disable:next force_cast
+        return AXValueGetValue(raw as! AXValue, .cfRange, &range) ? range : nil
     }
 
     private static func type(_ text: String) {

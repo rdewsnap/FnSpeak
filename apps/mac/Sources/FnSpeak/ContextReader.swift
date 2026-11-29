@@ -5,7 +5,7 @@ import AppKit
 import ApplicationServices
 
 /// Reads what's on screen right before dictation: the frontmost app, its
-/// window title, and the text before the cursor in the focused field.
+/// window title, and the text around the cursor in the focused field.
 /// Password fields are never read. Nothing here is stored.
 enum ContextReader {
     static func current() -> Context {
@@ -34,11 +34,28 @@ enum ContextReader {
         guard prefs.readFocusedField else { return context }
         guard let focused = focusedTextElement(), let value = value(of: focused) else { return context }
         let text = value as NSString
-        let cursor = min(caret(in: focused) ?? text.length, text.length)
-        // The core trims this further; cap it so huge documents stay cheap.
-        let start = max(0, cursor - 2000)
-        context.textBefore = text.substring(with: NSRange(location: start, length: cursor - start))
+        let selection = selection(in: focused) ?? NSRange(location: text.length, length: 0)
+        (context.textBefore, context.textAfter) = around(text, selection: selection)
+        context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused)
         return context
+    }
+
+    /// The text before the selection and after it, capped so huge documents
+    /// stay cheap (the core trims the text before further, and only looks
+    /// at the start of the text after). Never splits a character.
+    static func around(_ text: NSString, selection: NSRange, before: Int = 2000, after: Int = 200) -> (String, String) {
+        let start = min(max(selection.location, 0), text.length)
+        let end = min(start + max(selection.length, 0), text.length)
+        var from = max(0, start - before)
+        if from > 0, text.rangeOfComposedCharacterSequence(at: from).location < from {
+            from = NSMaxRange(text.rangeOfComposedCharacterSequence(at: from))
+        }
+        var to = min(text.length, end + after)
+        if to < text.length, to > end, NSMaxRange(text.rangeOfComposedCharacterSequence(at: to - 1)) > to {
+            to = text.rangeOfComposedCharacterSequence(at: to - 1).location
+        }
+        return (text.substring(with: NSRange(location: from, length: max(0, start - from))),
+                text.substring(with: NSRange(location: end, length: max(0, to - end))))
     }
 
     /// The focused element, unless it's a password field.
@@ -57,10 +74,15 @@ enum ContextReader {
 
     /// Start of the selection, in UTF-16 units.
     static func caret(in element: AXUIElement) -> Int? {
+        selection(in: element).map(\.location)
+    }
+
+    /// The selection, or the caret as an empty one, in UTF-16 units.
+    static func selection(in element: AXUIElement) -> NSRange? {
         guard let raw = copy(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
-        return max(range.location, 0)
+        return NSRange(location: max(range.location, 0), length: max(range.length, 0))
     }
 
     private static func copy(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
