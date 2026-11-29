@@ -9,7 +9,7 @@ import XCTest
 /// The meetings that open off the pill's meeting button.
 final class PillAgendaTests: XCTestCase {
     private func item(_ id: String, link: URL? = nil, day: String? = nil) -> Overlay.AgendaItem {
-        Overlay.AgendaItem(id: id, title: "Meeting \(id)", when: "2:30 PM", hasLink: link != nil, link: link, day: day) {}
+        Overlay.AgendaItem(id: id, title: "Meeting \(id)", when: "2:30 PM", hasLink: link != nil, link: link, day: day) { _ in }
     }
 
     /// The fullest list (six of today's, then the next day's) at the largest
@@ -43,6 +43,22 @@ final class PillAgendaTests: XCTestCase {
         var withIcon = item("a", link: link)
         withIcon.icon = NSImage(size: NSSize(width: 14, height: 14))
         XCTAssertFalse(Overlay.AgendaItem.sameRow(item("a", link: link), withIcon))
+    }
+
+    /// Its transcribe button turns off while a meeting is being recorded.
+    func testARowIsRedrawnWhenRecordingStarts() {
+        let link = URL(string: "https://zoom.us/j/1")
+        var recording = item("a", link: link)
+        recording.recording = true
+        XCTAssertFalse(Overlay.AgendaItem.sameRow(item("a", link: link), recording))
+        XCTAssertFalse(recording.actions.canTranscribe)
+    }
+
+    /// The meeting after today offers joining its call, never transcribing.
+    func testTheLaterRowOnlyJoins() {
+        let later = item("later", link: URL(string: "https://zoom.us/j/1"), day: "Tomorrow")
+        XCTAssertTrue(later.actions.join)
+        XCTAssertFalse(later.actions.transcribe)
     }
 
     func testAnUnchangedRowIsLeftAlone() {

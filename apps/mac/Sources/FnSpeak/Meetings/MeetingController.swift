@@ -65,6 +65,9 @@ final class MeetingController: NSObject, ObservableObject {
     var isDictating: (() -> Bool)?
 
     var isRecording: Bool { phase == .recording }
+    /// Nothing under way, so a new meeting can start: not recording, setting
+    /// up, or still writing the last one's summary.
+    var canStart: Bool { phase == .idle }
 
     private let engine: EngineController
     private let overlay: Overlay

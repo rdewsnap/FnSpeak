@@ -33,7 +33,7 @@ final class Overlay {
         let title: String
         /// "now", "in 12 min" or "2:30 PM".
         let when: String
-        /// It has a call link, which is opened along with recording.
+        /// It has a call link, which can be joined alone or along with transcribing.
         let hasLink: Bool
         /// The icon of the app the call opens in, shown in place of the video symbol.
         var icon: NSImage? = nil
@@ -43,13 +43,22 @@ final class Overlay {
         /// For the meeting after today: its day, "Tomorrow" or "Tuesday",
         /// shown as a heading over it; `when` is then just the time.
         var day: String? = nil
-        let run: () -> Void
+        /// "Zoom", "Google Meet"…, for "Join on Zoom".
+        var service: String? = nil
+        /// Another meeting is being recorded or wrapped up, so this one can't be transcribed yet.
+        var recording = false
+        /// Does what the row or one of its buttons asks for.
+        let run: (MeetingRowActions.Click) -> Void
+
+        /// Today's rows join and transcribe; the one after today only joins.
+        var actions: MeetingRowActions { MeetingRowActions(hasLink: hasLink, today: day == nil, recording: recording) }
 
         /// Shows the same thing, so the list needn't be redrawn (which
         /// would lose the hover under the pointer).
         static func sameRow(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
             a.id == b.id && a.title == b.title && a.when == b.when && a.day == b.day
                 && a.hasLink == b.hasLink && a.link == b.link && a.icon === b.icon
+                && a.service == b.service && a.recording == b.recording
         }
     }
 
@@ -94,6 +103,8 @@ final class Overlay {
         @Published var later: AgendaItem?
         @Published var calendarConnected = true
         var connectCalendar: (() -> Void)?
+        /// For DevTools: the agenda row under the pointer, and which of its buttons.
+        var previewHover: (row: String, button: String?)?
         /// The pointer is on the pill (or the band around it).
         @Published var pointerInside = false
         /// Where the pill is in its window, top-left origin. Everything
@@ -317,8 +328,9 @@ final class Overlay {
 
     /// For DevTools: the idle pill open on one edge, with one button hovered.
     static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil, later: AgendaItem? = nil,
-                            scale: CGFloat = 1) -> NSView {
+                            scale: CGFloat = 1, agendaHover: (row: String, button: String?)? = nil) -> NSView {
         let model = Model()
+        model.previewHover = agendaHover
         model.alignment = alignment
         model.scale = scale
         model.state = .idle
@@ -926,8 +938,10 @@ private struct AgendaSide: ViewModifier {
     }
 }
 
-/// What's left of today's calendar: each meeting with when it starts, and
-/// a click records it (and opens its call link, when it has one).
+/// What's left of today's calendar: each meeting with when it starts. A
+/// click on the row transcribes it (joining its call, when it has one);
+/// under the pointer it shows a Join button for the call alone and a
+/// Transcribe button.
 private struct PillAgenda: View {
     @ObservedObject var model: Overlay.Model
     let close: () -> Void
@@ -980,52 +994,161 @@ private struct PillAgenda: View {
     }
 
     private func row(_ item: Overlay.AgendaItem) -> some View {
-        PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, icon: item.icon, when: item.when, title: item.title, scale: model.scale) {
-            close()
-            item.run()
+        let actions = item.actions
+        var buttons: [PillAgendaRow.Extra] = []
+        if actions.join {
+            let hint = item.service.map { "Join on \($0)" } ?? "Join the call"
+            buttons.append(.init(id: "join", symbol: "video.fill", icon: item.icon, hint: hint, enabled: true) {
+                close()
+                item.run(.join)
+            })
         }
-        // A meeting days away isn't one to record yet; it opens the Meetings page.
-        .help(item.day != nil ? "Show upcoming meetings" : item.hasLink ? "Join and record" : "Record this meeting")
+        if actions.transcribe {
+            let hint = actions.canTranscribe ? actions.transcribeLabel : "Already transcribing"
+            buttons.append(.init(id: "transcribe", symbol: "record.circle", hint: hint, enabled: actions.canTranscribe) {
+                close()
+                item.run(actions.join ? .joinAndTranscribe : .transcribe)
+            })
+        }
+        let hover = model.previewHover?.row == item.id ? model.previewHover : nil
+        return PillAgendaRow(symbol: item.hasLink ? "video.fill" : nil, icon: item.icon, when: item.when, title: item.title,
+                             scale: model.scale, help: Self.help(actions.click), extras: buttons,
+                             hovering: hover != nil, hoveredExtra: hover?.button) {
+            close()
+            item.run(actions.click)
+        }
+    }
+
+    private static func help(_ click: MeetingRowActions.Click) -> String {
+        switch click {
+        case .joinAndTranscribe: "Join and transcribe"
+        case .transcribe: "Transcribe this meeting"
+        case .join: "Join the call"
+        case .showUpcoming: "Show upcoming meetings"
+        }
     }
 }
 
 private struct PillAgendaRow: View {
+    /// A small button at the end of the row, out while the pointer is on it.
+    struct Extra: Identifiable {
+        let id: String
+        let symbol: String
+        /// Drawn in place of the symbol: the app the call opens in.
+        var icon: NSImage? = nil
+        /// What it does, shown in place of the title while it's under the pointer.
+        let hint: String
+        let enabled: Bool
+        let run: () -> Void
+    }
+
     /// Trailing, for a meeting with a call link; leading, when there's no time to show.
     let symbol: String?
     var icon: NSImage? = nil
     let when: String?
     let title: String
     let scale: CGFloat
+    /// The tooltip on the row itself.
+    var help: String?
+    var extras: [Extra] = []
     let run: () -> Void
-    @State private var hovering = false
+    @State private var hovering: Bool
+    @State private var hoveredExtra: String?
+
+    /// `hovering` and `hoveredExtra` stand in for the pointer, for DevTools.
+    init(symbol: String?, icon: NSImage? = nil, when: String?, title: String, scale: CGFloat, help: String? = nil,
+         extras: [Extra] = [], hovering: Bool = false, hoveredExtra: String? = nil, run: @escaping () -> Void) {
+        self.symbol = symbol
+        self.icon = icon
+        self.when = when
+        self.title = title
+        self.scale = scale
+        self.help = help
+        self.extras = extras
+        self.run = run
+        _hovering = State(initialValue: hovering)
+        _hoveredExtra = State(initialValue: hoveredExtra)
+    }
 
     var body: some View {
-        Button(action: run) {
-            HStack(spacing: 8 * scale) {
-                if let when {
-                    Text(when)
-                        .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.6))
-                        .frame(width: 58 * scale, alignment: .leading)
-                } else if let symbol {
-                    Image(systemName: symbol).font(.system(size: 11 * scale))
+        let hint = extras.first { $0.id == hoveredExtra }?.hint
+        HStack(spacing: 3 * scale) {
+            Button(action: run) {
+                HStack(spacing: 8 * scale) {
+                    if let hint {
+                        // Over a button, the time and title give way to what that button does.
+                        Text(hint)
+                            .font(.system(size: 12 * scale, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                    } else {
+                        if let when {
+                            Text(when)
+                                .font(.system(size: 11 * scale, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.6))
+                                .frame(width: 58 * scale, alignment: .leading)
+                        } else if let symbol {
+                            Image(systemName: symbol).font(.system(size: 11 * scale))
+                        }
+                        Text(title).font(.system(size: 12 * scale, weight: .medium)).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if !(hovering && !extras.isEmpty), when != nil {
+                        if let icon {
+                            Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14 * scale, height: 14 * scale)
+                        } else if let symbol {
+                            Image(systemName: symbol).font(.system(size: 9.5 * scale)).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
                 }
-                Text(title).font(.system(size: 12 * scale, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 0)
-                if when != nil, let icon {
-                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14 * scale, height: 14 * scale)
-                } else if when != nil, let symbol {
-                    Image(systemName: symbol).font(.system(size: 9.5 * scale)).foregroundStyle(.white.opacity(0.6))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(help ?? "")
+            if hovering {
+                ForEach(extras) { extra in extraButton(extra) }
+            }
+        }
+        // The buttons only come out under the pointer; VoiceOver gets them as actions on the row.
+        .accessibilityActions {
+            ForEach(extras.filter(\.enabled)) { extra in Button(extra.hint, action: extra.run) }
+        }
+        .foregroundStyle(.white)
+        .padding(.leading, 8 * scale)
+        .padding(.trailing, (hovering && !extras.isEmpty ? 3 : 8) * scale)
+        .padding(.vertical, 5 * scale)
+        .background(RoundedRectangle(cornerRadius: 9 * scale, style: .continuous).fill(Color.white.opacity(hovering ? 0.16 : 0)))
+        .onHover { inside in
+            hovering = inside
+            if !inside { hoveredExtra = nil }
+        }
+    }
+
+    private func extraButton(_ extra: Extra) -> some View {
+        let lit = hoveredExtra == extra.id && extra.enabled
+        return Button(action: extra.run) {
+            Group {
+                if let icon = extra.icon {
+                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 13 * scale, height: 13 * scale)
+                } else {
+                    Image(systemName: extra.symbol).font(.system(size: 10.5 * scale, weight: .semibold))
                 }
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8 * scale)
-            .padding(.vertical, 5 * scale)
-            .background(RoundedRectangle(cornerRadius: 9 * scale, style: .continuous).fill(Color.white.opacity(hovering ? 0.16 : 0)))
+            .frame(width: 24 * scale, height: 19 * scale)
+            .background(RoundedRectangle(cornerRadius: 6 * scale, style: .continuous)
+                .fill(Color.white.opacity(lit ? 0.3 : 0.12)))
+            .opacity(extra.enabled ? 1 : 0.35)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .disabled(!extra.enabled)
+        // Sits in the row's padding, so the row is no taller with the buttons out.
+        .padding(.vertical, -3 * scale)
+        .onHover { inside in
+            if inside { hoveredExtra = extra.id } else if hoveredExtra == extra.id { hoveredExtra = nil }
+        }
+        .help(extra.hint)
+        .accessibilityLabel(extra.hint)
     }
 }
 

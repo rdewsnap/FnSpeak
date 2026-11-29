@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlay = Overlay()
     private let copyBar = CopyBar()
     private var promptObserver: AnyCancellable?
+    private var phaseObserver: AnyCancellable?
     private var agendaObserver: AnyCancellable?
     /// The calendar event a call was last noticed during.
     private var detectedCall: MeetingCalendar.Event?
@@ -102,6 +103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.detectedCall = event
             self?.updateMeetingPrompt()
         }
+        // The agenda's Transcribe buttons come back once the last meeting's summary is written.
+        phaseObserver = meetings.$phase
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateMeetingPrompt() }
         promptObserver = UpcomingMeetings.shared.$meetings
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMeetingPrompt() }
@@ -567,25 +573,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What's left of today's calendar, for the pill's meeting button.
     private func updateAgenda() {
         let now = Date()
+        let busy = !meetings.canStart
         let items = UpcomingMeetings.shared.today.map { meeting in
             Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil,
-                               icon: meeting.serviceIcon, link: meeting.joinURL) { [weak self] in
-                self?.dismissedPrompts.insert(meeting.id)
-                if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
-                self?.meetings.requestStart(title: meeting.title)
-                self?.updateMeetingPrompt()
+                               icon: meeting.serviceIcon, link: meeting.joinURL, service: meeting.service,
+                               recording: busy) { [weak self] click in
+                self?.agendaClicked(click, meeting: meeting)
             }
         }
-        // The next meeting after today, under a line: it opens the Meetings page.
+        // The next meeting after today, under a line: its call can be joined, and the row opens the Meetings page.
         // Just past midnight it's today's, and waits for the next read to join that list.
         let later = UpcomingMeetings.laterRow(UpcomingMeetings.shared.later, now: now).map { row in
             Overlay.AgendaItem(id: row.meeting.id, title: row.meeting.title, when: row.meeting.time(), hasLink: row.meeting.joinURL != nil,
-                               icon: row.meeting.serviceIcon, link: row.meeting.joinURL, day: row.day) { [weak self] in
-                self?.showSettings(tab: .meetingsPage)
+                               icon: row.meeting.serviceIcon, link: row.meeting.joinURL, day: row.day,
+                               service: row.meeting.service, recording: busy) { [weak self] click in
+                self?.agendaClicked(click, meeting: row.meeting)
             }
         }
         overlay.setAgenda(items, later: later, calendarConnected: UpcomingMeetings.shared.hasCalendarAccess) {
             UpcomingMeetings.shared.connectCalendar()
+        }
+    }
+
+    /// A row in the pill's agenda, or one of its Join and Transcribe buttons.
+    private func agendaClicked(_ click: MeetingRowActions.Click, meeting: UpcomingMeeting) {
+        switch click {
+        case .join:
+            if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
+        case .joinAndTranscribe, .transcribe:
+            guard meetings.canStart else { return }
+            dismissedPrompts.insert(meeting.id)
+            if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
+            meetings.requestStart(title: meeting.title)
+            updateMeetingPrompt()
+        case .showUpcoming:
+            showSettings(tab: .meetingsPage)
         }
     }
 

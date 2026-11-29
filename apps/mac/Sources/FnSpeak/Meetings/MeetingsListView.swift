@@ -120,7 +120,8 @@ struct MeetingsListView: View {
                         .padding(.vertical, 2)
                 }
                 ForEach(upcoming.today) { meeting in
-                    UpcomingListRow(meeting: meeting, now: now, canRecord: !controller.isRecording) {
+                    UpcomingListRow(meeting: meeting, now: now, today: true, recording: !controller.canStart) {
+                        guard controller.canStart else { return }
                         if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
                         controller.requestStart(title: meeting.title)
                     }
@@ -133,7 +134,7 @@ struct MeetingsListView: View {
                         .listRowSeparator(.hidden)
                         .selectionDisabled()
                         .accessibilityHidden(true)
-                    UpcomingListRow(meeting: later, now: now, canRecord: false) {}
+                    UpcomingListRow(meeting: later, now: now, today: false, recording: !controller.canStart) {}
                 }
             }
         }
@@ -199,41 +200,63 @@ struct MeetingsListView: View {
     }
 }
 
-/// A meeting on the calendar, in the sidebar's "Coming up". One that's on
-/// or about to start gets a button to record it (joining the call too).
+/// A meeting on the calendar, in the sidebar's "Coming up". One with a call
+/// link has a Join button for the call alone; today's have a Transcribe
+/// button too (which joins the call as well), off while a meeting is being
+/// recorded.
 private struct UpcomingListRow: View {
     let meeting: UpcomingMeeting
     let now: Date
-    let canRecord: Bool
-    let record: () -> Void
+    let today: Bool
+    let recording: Bool
+    let transcribe: () -> Void
 
-    private var soon: Bool { meeting.isNow(at: now) || meeting.start.timeIntervalSince(now) <= 15 * 60 }
+    private var actions: MeetingRowActions {
+        MeetingRowActions(hasLink: meeting.joinURL != nil, today: today, recording: recording)
+    }
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(meeting.title).lineLimit(1).foregroundStyle(Theme.textSoft)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        let actions = actions
+        VStack(alignment: .leading, spacing: 2) {
+            Text(meeting.title).lineLimit(1).foregroundStyle(Theme.textSoft)
+            HStack(spacing: Theme.Space.xs) {
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                Spacer(minLength: Theme.Space.xs)
+                // In a narrow column, Join shrinks to the call app's icon.
+                ViewThatFits(in: .horizontal) {
+                    buttons(actions, compact: false)
+                    buttons(actions, compact: true)
+                }
             }
-            Spacer(minLength: 0)
-            if canRecord && soon {
-                Button(action: record) {
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func buttons(_ actions: MeetingRowActions, compact: Bool) -> some View {
+        HStack(spacing: Theme.Space.xs) {
+            if actions.join, let url = meeting.joinURL {
+                Button { NSWorkspace.shared.open(url) } label: {
                     HStack(spacing: Theme.Space.xs) {
                         if let icon = meeting.serviceIcon {
                             Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
                         }
-                        Text(meeting.joinURL == nil ? "Record" : "Join")
+                        if !compact || meeting.serviceIcon == nil { Text("Join") }
                     }
                 }
                 .buttonStyle(KitButtonStyle(kind: .secondary, size: .small))
-                .help(meeting.joinURL == nil ? "Record this meeting" : "Join the call and record it")
-            } else if let icon = meeting.serviceIcon {
-                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
-                    .opacity(0.8)
-                    .help(meeting.service.map { "On \($0)" } ?? "")
+                .help(meeting.service.map { "Join on \($0)" } ?? "Join the call")
+                .accessibilityLabel("Join")
+            }
+            if actions.transcribe {
+                // Beside Join it reads as the other half of the pair; the tooltip says it joins too.
+                Button("Transcribe", action: transcribe)
+                    .buttonStyle(KitButtonStyle(kind: .secondary, size: .small))
+                    .disabled(!actions.canTranscribe)
+                    .help(!actions.canTranscribe ? "Another meeting is being transcribed"
+                          : actions.join ? "Join the call and transcribe it" : "Transcribe this meeting")
             }
         }
-        .padding(.vertical, 2)
+        .fixedSize()
     }
 
     private var detail: String {

@@ -126,16 +126,18 @@ enum DevTools {
     private static func pill(directory: URL, done: @escaping () -> Void) {
         let sample = [
             Overlay.AgendaItem(id: "a", title: "Weekly product sync", when: "in 12 min", hasLink: true,
-                               icon: JoinLink.icon(for: URL(string: "https://meet.google.com/abc-defg-hij")!)) {},
-            Overlay.AgendaItem(id: "b", title: "Design review with a long title that runs on", when: "2:30 PM", hasLink: false) {},
+                               icon: JoinLink.icon(for: URL(string: "https://meet.google.com/abc-defg-hij")!), service: "Google Meet") { _ in },
+            Overlay.AgendaItem(id: "b", title: "Design review with a long title that runs on", when: "2:30 PM", hasLink: false) { _ in },
             Overlay.AgendaItem(id: "c", title: "1:1 with Sam", when: "4:00 PM", hasLink: true,
-                               icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)) {},
+                               icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), service: "Zoom") { _ in },
         ]
         let later = Overlay.AgendaItem(id: "d", title: "Quarterly planning", when: "9:30 AM", hasLink: true,
-                                       icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), day: "Tomorrow") {}
-        let shots: [(Alignment, String, String, [Overlay.AgendaItem]?, Overlay.AgendaItem?)] = [
-            (.bottom, "bottom", "meeting", [], later), (.top, "top", "dictate", nil, nil),
-            (.leading, "left", "dictate", nil, nil), (.trailing, "right", "meeting", sample, later),
+                                       icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), day: "Tomorrow", service: "Zoom") { _ in }
+        let shots: [(Alignment, String, String, [Overlay.AgendaItem]?, Overlay.AgendaItem?, (row: String, button: String?)?)] = [
+            (.bottom, "bottom", "meeting", [], later, nil), (.top, "top", "dictate", nil, nil, nil),
+            (.leading, "left", "dictate", nil, nil, nil), (.trailing, "right", "meeting", sample, later, nil),
+            // The first meeting's Join and Transcribe buttons out, with Transcribe under the pointer.
+            (.bottom, "agenda-buttons", "meeting", sample, later, ("a", "transcribe")),
         ]
         func copyBar() {
             let view = CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday? I'll send the notes over once the benchmarks finish running.")
@@ -195,8 +197,9 @@ enum DevTools {
         }
         func shoot(_ index: Int) {
             guard index < shots.count else { return copyBar() }
-            let (alignment, name, hovering, agenda, later) = shots[index]
-            let view = Overlay.previewView(alignment: alignment, hovering: hovering, agenda: agenda, later: later)
+            let (alignment, name, hovering, agenda, later, agendaHover) = shots[index]
+            let view = Overlay.previewView(alignment: alignment, hovering: hovering, agenda: agenda, later: later,
+                                           agendaHover: agendaHover)
             let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = view
