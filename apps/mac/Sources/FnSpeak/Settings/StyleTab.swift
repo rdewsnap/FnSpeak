@@ -7,6 +7,7 @@ import SwiftUI
 /// that get their own style.
 struct StyleTab: View {
     @ObservedObject var prefs = Preferences.shared
+    @AppStorage(AutomaticLists.key) private var automaticLists = true
 
     var body: some View {
         KitForm {
@@ -28,6 +29,13 @@ struct StyleTab: View {
                     }
                 }
                 Text("Apps outside these lists get a style picked from the app and the page you're on.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+
+            KitSection(title: "Lists") {
+                Toggle("Automatic lists", isOn: $automaticLists)
+                    .onChange(of: automaticLists) { AutomaticLists.push() }
+                Text("Say \u{201C}grocery list, apples, oranges, chicken\u{201D} and it\u{2019}s typed one item per line. Notes get checkboxes for to-dos and shopping. Other styles need a list named or counted (\u{201C}here are three things\u{201D}), and code only numbers a count in a coding agent.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 

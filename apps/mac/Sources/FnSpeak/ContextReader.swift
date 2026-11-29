@@ -19,6 +19,7 @@ enum ContextReader {
             style: nil
         )
         let prefs = Preferences.shared
+        AutomaticLists.push()
         // The style picked in settings for this app or its category; apps
         // with neither are left to the core.
         context.style = prefs.writingStyle(forApp: context.appId)
