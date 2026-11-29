@@ -112,6 +112,116 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
     drop_pauses(text, "")
 }
 
+/// The most words a false start can have.
+const FALSE_START_WORDS: usize = 5;
+/// Verbs that need another verb after them, so a sentence can't stop on
+/// them either: "I think we should..."
+const MODALS: &[&str] = &["should", "would", "could", "can", "will", "must", "might", "may", "shall"];
+/// Words that start a clause: after a modal ("we should... we'll ship it")
+/// they can't carry on the one before. After anything else they can ("send
+/// it to... I think it was Sarah"), so there they don't count. Not "you"
+/// or "it", which are just as often the object.
+const SUBJECTS: &[&str] =
+    &["let's", "i", "i'm", "i'll", "i've", "i'd", "we", "we're", "we'll", "we've", "they", "they're", "he", "she", "he's", "she's"];
+/// Verbs after a subject that make it an aside, not a fresh start: "we
+/// should... I think Sam should".
+const HEDGES: &[&str] = &["think", "mean", "guess", "believe", "suppose", "decided", "said", "know", "feel", "remember", "thought"];
+/// Short words written with a full stop that doesn't end a sentence.
+const ABBREVIATIONS: &[&str] = &["mr", "mrs", "ms", "dr", "st", "jr", "sr", "vs", "etc", "e.g", "i.e", "prof", "mt", "no"];
+
+/// Whether `text` ends in an abbreviation or an initial, so a full stop
+/// after it doesn't end the sentence: "Mr", "J".
+fn is_abbreviation(text: &str) -> bool {
+    let word = text.rsplit(char::is_whitespace).next().unwrap_or("").trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    ABBREVIATIONS.contains(&word.as_str()) || (word.chars().count() == 1 && word.chars().all(char::is_alphabetic))
+}
+
+/// Question words, which start a fresh question when a verb comes next
+/// ("how am I"), and carry the sentence on otherwise ("about... how we").
+const QUESTION_WORDS: &[&str] = &["how", "what", "why", "when", "where", "who", "which"];
+/// Verbs that start a question when a subject comes next: "do I", "can
+/// you". Followed by anything else they carry on ("to... do the dishes").
+const QUESTION_VERBS: &[&str] = &[
+    "am", "is", "are", "was", "were", "do", "does", "did", "can", "could", "should", "would", "will", "have", "has", "shall", "might",
+    "must",
+];
+/// The subjects a question verb takes to start a question. A form of "be"
+/// also takes "it", "there" and "that": "to... is it working" can't carry on.
+const QUESTION_SUBJECTS: &[&str] = &["i", "you", "we", "they", "he", "she"];
+const BE: &[&str] = &["am", "is", "are", "was", "were"];
+const BE_SUBJECTS: &[&str] = &["it", "there", "that", "this"];
+
+/// A false start the speaker dropped at a pause taken out: "Do I have
+/// to... how am I supposed to use it?" → "How am I supposed to use it?".
+///
+/// Whisper writes "..." (or "…") where the speaker paused. It only goes
+/// when all of this holds: the words before the pause open the sentence
+/// and are no more than `FALSE_START_WORDS`; the last of them can't end a
+/// sentence (one of `DANGLING`, like "to" or "the", or a modal like
+/// "should"); and what follows plainly starts over, with a subject ("I",
+/// "we", "let's"), a question word and its verb ("how am"), or a verb and
+/// its subject ("do I", "is it"). Anything else might be the speaker
+/// carrying on ("I talked to... Sarah", "update the... billing page"), and
+/// is left for [`drop_pause_ellipses`]. The word after takes a capital.
+/// Has to run before that, while the marks are still there.
+pub fn drop_false_starts(text: &str) -> String {
+    let mut text = text.to_string();
+    // One at a time: taking one out can put the next at a sentence start.
+    while let Some((from, to)) = false_start(&text) {
+        let rest = capitalize(&text[to..]);
+        text.replace_range(from.., &rest);
+    }
+    text
+}
+
+/// Where the first false start in `text` runs, pause and space after it
+/// included.
+fn false_start(text: &str) -> Option<(usize, usize)> {
+    let lower = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').replace('’', "'").to_lowercase();
+    ELLIPSIS.find_iter(text).find_map(|m| {
+        let before = &text[..m.start()];
+        if !before.chars().next_back().is_some_and(char::is_alphanumeric) {
+            return None;
+        }
+        // The sentence start: after the last ". ", "? " or "! " that isn't
+        // part of an earlier pause.
+        let from = before
+            .char_indices()
+            .rev()
+            .find(|&(i, c)| {
+                matches!(c, '.' | '?' | '!')
+                    && before[i + c.len_utf8()..].starts_with(char::is_whitespace)
+                    && !(c == '.' && (before[..i].ends_with('.') || is_abbreviation(&before[..i])))
+            })
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        // A pause before this one in the same sentence: not a clean start.
+        if before[from..].contains("...") || before[from..].contains('…') {
+            return None;
+        }
+        let fragment: Vec<&str> = before[from..].split_whitespace().collect();
+        let last = lower(fragment.last()?);
+        let dangles = DANGLING.contains(&last.as_str()) || MODALS.contains(&last.as_str());
+        if fragment.len() > FALSE_START_WORDS || !dangles || fragment.iter().any(|w| w.ends_with(['.', '?', '!', ';', ':'])) {
+            return None;
+        }
+        let after = &text[m.end()..];
+        if !after.starts_with(' ') {
+            return None;
+        }
+        let mut next = after.split_whitespace().map(lower);
+        let first = next.next()?;
+        let second = next.next().unwrap_or_default();
+        let fresh = first == "let's"
+            || (MODALS.contains(&last.as_str()) && SUBJECTS.contains(&first.as_str()) && !HEDGES.contains(&second.as_str()))
+            || (QUESTION_WORDS.contains(&first.as_str()) && QUESTION_VERBS.contains(&second.as_str()))
+            || (QUESTION_VERBS.contains(&first.as_str())
+                && (QUESTION_SUBJECTS.contains(&second.as_str())
+                    || (BE.contains(&first.as_str()) && BE_SUBJECTS.contains(&second.as_str()))));
+        let start = from + before[from..].len() - before[from..].trim_start().len();
+        fresh.then(|| (start, m.end() + after.len() - after.trim_start().len()))
+    })
+}
+
 /// A sentence shorter than this may well be said twice ("Yes.", "It works.").
 const ECHO_MIN_WORDS: usize = 5;
 /// How alike two sentences are before one counts as a copy of the other.
@@ -556,8 +666,8 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before, without_echo,
-        without_stuck_tail,
+        drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before,
+        without_echo, without_stuck_tail,
     };
 
     #[test]
@@ -572,6 +682,55 @@ mod tests {
         let other = "I'm not sure how to refresh the page on my laptop.";
         assert_eq!(without_echo(other, before), other);
         assert_eq!(without_echo("Then tell Sam.", ""), "Then tell Sam.");
+    }
+
+    #[test]
+    fn a_false_start_before_a_pause_goes() {
+        // From the history (13.6 s).
+        assert_eq!(
+            drop_false_starts("Do I have to... how am I supposed to use an obsidian vault? Am I supposed to... Do I need to pull every single time I update it? Should be automated, right?"),
+            "How am I supposed to use an obsidian vault? Do I need to pull every single time I update it? Should be automated, right?"
+        );
+        assert_eq!(drop_false_starts("I think we should... let's ship it on Friday."), "Let's ship it on Friday.");
+        assert_eq!(drop_false_starts("Okay. So the… what do you think of it?"), "Okay. What do you think of it?");
+        assert_eq!(drop_false_starts("We need to... can you send me the file?"), "Can you send me the file?");
+        assert_eq!(drop_false_starts("Ask Dr. Lee. We should... let's wait."), "Ask Dr. Lee. Let's wait.");
+        assert_eq!(drop_false_starts("Done. I think we should... we'll ship it Monday."), "Done. We'll ship it Monday.");
+        assert_eq!(drop_false_starts("We should... is it working yet?"), "Is it working yet?");
+    }
+
+    #[test]
+    fn a_pause_that_is_not_a_false_start_stays() {
+        for text in [
+            "I talked to... Sarah about it.",
+            "We need to update the... billing page before launch.",
+            "so... then we left",
+            // The words after it carry the sentence on.
+            "I need to... do the dishes.",
+            "I need to... do it now.",
+            "I was thinking about... how we ship it.",
+            "Listen to... what he said.",
+            "I'll send it to... you tomorrow.",
+            "Send it to... I think it was Sarah.",
+            "Give the keys to... we decided Sam gets them.",
+            "I talked to... I don't remember who.",
+            "And I was going to... I'll do it later.",
+            "We should... I think Sam should do it.",
+            "Mr. Smith wants to... I think he left.",
+            "It's up to... them.",
+            "The problem is... how do we fix it?",
+            // Too long to be a false start, or not at the start of a sentence.
+            "When we get to the end of the... how do we know?",
+            "Well, we said that and then we should... we should go.",
+            "We need to update the… billing page, we should... let's go.",
+            // Not a pause.
+            "for i in 0...5 {",
+            "call it with ...args",
+            "I have to...",
+            "",
+        ] {
+            assert_eq!(drop_false_starts(text), text);
+        }
     }
 
     #[test]

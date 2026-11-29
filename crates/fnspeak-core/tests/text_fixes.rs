@@ -44,3 +44,25 @@ fn starred_text_stays_in_code_and_raw() {
     // History keeps what Whisper wrote.
     assert_eq!(pipeline(CleanupMode::FilterOnly).clean(heard, &ctx).unwrap().raw, heard);
 }
+
+#[test]
+fn a_false_start_before_a_pause_is_not_typed() {
+    assert_eq!(
+        typed("Do I have to... how am I supposed to use an obsidian vault? Am I supposed to... Do I need to pull every single time I update it?"),
+        "How am I supposed to use an obsidian vault? Do I need to pull every single time I update it?"
+    );
+    assert_eq!(typed("I think we should... let's ship it on Friday."), "Let's ship it on Friday.");
+}
+
+#[test]
+fn a_pause_that_carries_on_is_typed_as_one_sentence() {
+    assert_eq!(typed("I talked to... Sarah about it."), "I talked to Sarah about it.");
+    assert_eq!(typed("We need to update the... billing page before launch."), "We need to update the billing page before launch.");
+    assert_eq!(typed("so... then we left"), "so then we left");
+}
+
+#[test]
+fn false_starts_stay_in_code() {
+    let heard = "I think we should... let's ship it on Friday.";
+    assert!(typed_in(Style::Code, heard).contains("should"), "{}", typed_in(Style::Code, heard));
+}

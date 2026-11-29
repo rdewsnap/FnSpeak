@@ -474,6 +474,7 @@ impl Pipeline {
         // without the mark nothing else shows it: the model has to look.
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
         let paused = has_pause_mid_text(raw);
+        let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_false_starts(raw) };
         let raw = &tidy(raw);
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
