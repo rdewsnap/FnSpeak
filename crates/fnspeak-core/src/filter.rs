@@ -32,6 +32,7 @@ pub fn filter(text: &str) -> String {
     let tokens: Vec<Token> = text.split_whitespace().map(Token::new).collect();
     let tokens = remove_fillers(tokens);
     let tokens = collapse_stutters(tokens);
+    let tokens = drop_stuck_tail(tokens);
     let tokens = collapse_repeats(tokens);
     let tokens = collapse_loops(tokens);
     join(&tokens)
@@ -443,9 +444,121 @@ fn collapse_loops(tokens: Vec<Token>) -> Vec<Token> {
     out
 }
 
+/// The shortest phrase, in words, whose repeating counts as being stuck.
+const STUCK_MIN_PHRASE: usize = 2;
+/// The longest. Longer runs are whole sentences, which `collapse_loops`
+/// already handles by keeping one.
+const STUCK_MAX_PHRASE: usize = 8;
+/// A stuck sentence on its own at the end only goes if the loop runs to
+/// within this many words of its end; with more after it, the rest is
+/// likely what was said and the repeat filter leaves one copy.
+const STUCK_TAIL_WORDS: usize = 2;
+/// Words that make a phrase of one other word said over and over on
+/// purpose: "tries and tries and tries", "day by day by day".
+const MEANT_REPEAT_LINKS: &[&str] = &["and", "or", "by", "after", "to", "upon", "over", "for"];
+
+/// `text` with the stuck passage at its end taken out: the step of
+/// [`filter`] on its own.
+pub fn without_stuck_tail(text: &str) -> String {
+    join(&drop_stuck_tail(text.split_whitespace().map(Token::new).collect()))
+}
+
+/// Drop a passage at the end where the speech model got stuck.
+///
+/// When the speaker stops, Whisper sometimes keeps going over the silence:
+/// "...by this dictation. The first thing I've done is I've done is I've
+/// done a lot of things. I've done a lot of things." The sentence with the
+/// loop in it was never said, so keeping one copy of the loop, as the loop
+/// filter does, types a sentence nobody said. Here the whole passage goes:
+/// from the first sentence in which a phrase of two or more words comes
+/// round a third time with no punctuation between (people who chant "go
+/// team, go team" put commas in), to the end, as long as every sentence
+/// after it is stuck too or says again part of one before it in the
+/// passage. Something before the passage always stays, so a dictation is
+/// never emptied by this.
+fn drop_stuck_tail(tokens: Vec<Token>) -> Vec<Token> {
+    let keys: Vec<String> =
+        tokens.iter().map(|t| t.word.chars().filter(|c| c.is_alphanumeric() || *c == '\'').collect::<String>().to_lowercase()).collect();
+    let mut sentences: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut from = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if t.ends_sentence() || i + 1 == tokens.len() {
+            sentences.push(from..i + 1);
+            from = i + 1;
+        }
+    }
+    let cut = (1..sentences.len()).find(|&k| {
+        let Some(loop_end) = stuck_until(&keys, &tokens, sentences[k].clone()) else { return false };
+        let rest_stuck = (k + 1..sentences.len()).all(|s| {
+            stuck_until(&keys, &tokens, sentences[s].clone()).is_some()
+                || (k..s).any(|e| says_again(&keys[sentences[s].clone()], &keys[sentences[e].clone()]))
+        });
+        rest_stuck && (k + 1 < sentences.len() || sentences[k].end - loop_end <= STUCK_TAIL_WORDS)
+    });
+    match cut {
+        Some(k) => tokens.into_iter().take(sentences[k].start).collect(),
+        None => tokens,
+    }
+}
+
+/// Where the run ends, if a phrase of `STUCK_MIN_PHRASE` or more words
+/// comes round a third time in a row within `range` with no punctuation
+/// inside the run.
+fn stuck_until(keys: &[String], tokens: &[Token], range: std::ops::Range<usize>) -> Option<usize> {
+    (STUCK_MIN_PHRASE..=STUCK_MAX_PHRASE).find_map(|p| {
+        let mut run = 0;
+        let mut found = None;
+        for i in range.start..range.end.saturating_sub(p) {
+            if keys[i] == keys[i + p] && !keys[i].is_empty() && tokens[i].punct.is_empty() {
+                run += 1;
+                // `run` matches at distance `p` make a passage `run + p` long,
+                // and the phrase is in it three times once that's 2p + 2.
+                if run + p >= 2 * p + STUCK_MIN_PHRASE && !meant_repeat(&keys[i + 1 - run..i + 1 - run + p]) {
+                    found = Some(i + p + 1);
+                }
+            } else if found.is_some() {
+                break;
+            } else {
+                run = 0;
+            }
+        }
+        found
+    })
+}
+
+/// Whether saying `phrase` over and over is how people talk: one word
+/// ("ha ha ha", "no no no no"), numbers ("1 2 1 2 1 2"), or a word and a
+/// link ("on and on", "day by day"), however many times round.
+fn meant_repeat(phrase: &[String]) -> bool {
+    let mut words: Vec<&str> = phrase.iter().map(String::as_str).collect();
+    words.sort_unstable();
+    words.dedup();
+    words.len() < 2
+        || words.iter().all(|w| w.chars().all(|c| c.is_ascii_digit()))
+        || (words.len() == 2 && words.iter().any(|w| MEANT_REPEAT_LINKS.contains(w)))
+}
+
+/// Whether `later` says again what `earlier` said: all of it is a run of
+/// `earlier`'s words, or it is nearly the same sentence.
+fn says_again(later: &[String], earlier: &[String]) -> bool {
+    let later: Vec<&String> = later.iter().filter(|k| !k.is_empty()).collect();
+    let earlier: Vec<&String> = earlier.iter().filter(|k| !k.is_empty()).collect();
+    if later.len() < 2 {
+        return false;
+    }
+    earlier.windows(later.len()).any(|w| w == later.as_slice())
+        || strsim::normalized_levenshtein(
+            &later.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "),
+            &earlier.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" "),
+        ) >= ECHO_ALIKE
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before, without_echo};
+    use super::{
+        drop_pause_ellipses, drop_pause_ellipses_casual, filter, join_conjunction_sentences, settle_pause_before, without_echo,
+        without_stuck_tail,
+    };
 
     #[test]
     fn a_piece_that_says_an_earlier_sentence_again_loses_it() {
@@ -541,6 +654,61 @@ mod tests {
         );
         // Twice is a loop too, and the copies needn't match in punctuation.
         assert_eq!(filter("we ship the build on friday. We ship the build on Friday"), "We ship the build on Friday");
+    }
+
+    #[test]
+    fn drops_a_stuck_passage_at_the_end() {
+        // From the history (9.2 s): the speaker stopped after "dictation."
+        assert_eq!(
+            filter("But after I changed it twice, it corrected itself as intended. And as you can see by this dictation. The first thing I've done is I've done is I've done a lot of things. I've done a lot of things."),
+            "But after I changed it twice, it corrected itself as intended. And as you can see by this dictation."
+        );
+        // A phrase three times over, with nothing after it.
+        assert_eq!(filter("Send it to Sam. We can go we can go we can go"), "Send it to Sam.");
+        assert_eq!(filter("That's the plan. And then we'll and then we'll and then we'll see. And then we'll see."), "That's the plan.");
+    }
+
+    #[test]
+    fn keeps_repeats_that_are_not_a_stuck_tail() {
+        for text in [
+            // Nothing before it: dropping it would leave nothing.
+            "I've done is I've done is I've done a lot.",
+            // In the middle, with real speech after it.
+            "We tried it again and again and again. Then it worked.",
+            "Go team, go team, go team! That was fun.",
+            "He said no, no, no. She said yes.",
+            "It went on and on and on.",
+            "Testing. Bye bye bye.",
+            "It's a long story. Step by step by step we got there.",
+            "Well. Ha ha ha ha.",
+            // Two copies is not three.
+            "Fine. I've done is I've done a lot of things.",
+            // A sentence said twice is left to the loop filter, which keeps one.
+            "Okay. We ship the build on Friday. We ship the build on Friday.",
+            // The neighbour isn't stuck: an echo of it is emphasis.
+            "I did a lot of work today. A lot of work.",
+            // Chanted, with the commas that show it was meant.
+            "Fine. Bye now, bye now, bye now.",
+            "Ready? Go team, go team, go team!",
+            "Check. One two, one two, one two.",
+            // From the history: a phrase said over and over on purpose.
+            "It's like a lottery. Somebody may win millions where another person doesn't win anything and tries and tries and tries.",
+            "Sure. It just went on and on and on and on.",
+            "Fine. We did it day by day by day by day.",
+            "Sure. It just went on and on and on and on and on and on.",
+            "Fine. We did it day by day by day by day by day by day.",
+            "Well. Ha ha ha ha ha ha.",
+            "Okay. No no no no no no.",
+            "Cool. Yeah yeah yeah yeah yeah yeah.",
+            "Fine. Bye bye bye bye bye bye.",
+            "The code is. 1 2 1 2 1 2",
+            // From the history: stuck on two words, but what came after is
+            // what was said. The repeat filter takes the copies out.
+            "I mean transcription and cleanup. Why would Why would Why would Why would Why would We need All of these separate disjointed settings?",
+        ] {
+            assert_eq!(without_stuck_tail(text), text);
+        }
+        assert_eq!(filter("I did a lot of work today. A lot of work."), "I did a lot of work today. A lot of work.");
     }
 
     #[test]
