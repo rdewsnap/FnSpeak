@@ -82,11 +82,27 @@ final class Overlay {
         }
     }
 
+    /// A question the idle pill asks before doing something a stray click
+    /// shouldn't do on its own, like recording when no call is on.
+    struct Confirmation: Equatable {
+        /// The small line on top: "No call detected".
+        let heading: String
+        /// "Transcribe anyway?"
+        let question: String
+        /// The button that goes ahead: "Transcribe".
+        let action: String
+        var symbol = "record.circle"
+    }
+
     final class Model: ObservableObject {
         @Published var state: State = .hidden
         @Published var prompt: MeetingPrompt?
         var promptAction: (() -> Void)?
         var dismissPrompt: (() -> Void)?
+        /// Asked over the prompt while it's up; drawn in its place.
+        @Published var confirmation: Confirmation?
+        var confirmAction: (() -> Void)?
+        var cancelConfirmation: (() -> Void)?
         @Published var level: Float = 0
         @Published var scale: CGFloat = 1
         @Published var alignment: Alignment = .bottom
@@ -360,6 +376,18 @@ final class Overlay {
         return host
     }
 
+    /// For DevTools: the idle pill asking before it does something.
+    static func previewView(confirmation: Confirmation, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
+        let model = Model()
+        model.alignment = alignment
+        model.state = .idle
+        model.scale = scale
+        model.confirmation = confirmation
+        let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: 120 * scale))
+        return host
+    }
+
     /// For DevTools: the idle pill offering a meeting.
     static func previewView(prompt: MeetingPrompt, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
         let model = Model()
@@ -373,6 +401,7 @@ final class Overlay {
     }
 
     func showMeeting(since: Date, onTap: @escaping () -> Void) {
+        endConfirmation()
         meetingSince = since
         model.openMeeting = onTap
         show(.meeting(since: since))
@@ -404,6 +433,44 @@ final class Overlay {
         refreshIdle()
     }
 
+    /// Bumped whenever a question is asked or answered, so a timeout only
+    /// clears the question it was set for.
+    private var confirmToken = 0
+
+    /// Ask on the idle pill before going ahead. Cancel, or leaving it for
+    /// `timeout` seconds, does nothing; it waits while the pointer is on it.
+    func confirm(_ confirmation: Confirmation, timeout: TimeInterval = 8, action: @escaping () -> Void) {
+        confirmToken += 1
+        let token = confirmToken
+        model.confirmAction = { [weak self] in
+            self?.endConfirmation()
+            action()
+        }
+        model.cancelConfirmation = { [weak self] in self?.endConfirmation() }
+        model.confirmation = confirmation
+        refreshIdle()
+        expire(token, after: timeout)
+    }
+
+    private func expire(_ token: Int, after delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.confirmToken == token else { return }
+            // Reaching for a button: give it a little longer.
+            if self.model.pointerInside { return self.expire(token, after: 2) }
+            self.endConfirmation()
+        }
+    }
+
+    /// Stop asking, if anything was being asked.
+    func endConfirmation() {
+        confirmToken += 1
+        model.confirmAction = nil
+        model.cancelConfirmation = nil
+        guard model.confirmation != nil else { return }
+        model.confirmation = nil
+        refreshIdle()
+    }
+
     /// Show or drop the idle pill after its setting changed.
     func refreshIdle() {
         switch model.state {
@@ -417,8 +484,8 @@ final class Overlay {
         if state == .hidden {
             if let since = meetingSince {
                 state = .meeting(since: since)
-            } else if (prefs.showPillWhenIdle || model.prompt != nil) && prefs.overlayPosition != "hidden" {
-                // A meeting to offer brings the pill out even when it's kept away.
+            } else if (prefs.showPillWhenIdle || model.prompt != nil || model.confirmation != nil) && prefs.overlayPosition != "hidden" {
+                // A meeting to offer, or a question, brings the pill out even when it's kept away.
                 state = .idle
             }
         }
@@ -603,7 +670,9 @@ private struct PillView: View {
 
     var body: some View {
         Group {
-            if model.state == .idle, let prompt = model.prompt {
+            if model.state == .idle, let confirmation = model.confirmation {
+                confirmPill(confirmation)
+            } else if model.state == .idle, let prompt = model.prompt {
                 promptPill(prompt)
             } else if model.state == .idle {
                 idlePill
@@ -616,6 +685,12 @@ private struct PillView: View {
         .onPreferenceChange(PillFrameKey.self) { frame in
             model.hitFrame = frame
             model.hitFrameChanged?()
+        }
+        // A question takes the pill's place under the pointer; when it goes,
+        // the menu starts fresh rather than with the last button still lit.
+        .onChange(of: model.confirmation) { _, _ in
+            hoveredAction = nil
+            expanded = false
         }
     }
 
@@ -777,12 +852,9 @@ private struct PillView: View {
     private func promptPill(_ prompt: Overlay.MeetingPrompt) -> some View {
         let scale = model.scale
         let title = prompt.title.count > 30 ? String(prompt.title.prefix(29)) + "…" : prompt.title
-        let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
-        return VStack(alignment: .leading, spacing: 4 * scale) {
+        return twoLinePill {
             HStack(spacing: 6 * scale) {
-                Text(Overlay.MeetingPrompt.heading(detected: prompt.detected, when: prompt.when))
-                    .font(.system(size: 10.5 * scale, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.55))
+                promptHeading(Overlay.MeetingPrompt.heading(detected: prompt.detected, when: prompt.when))
                 Spacer(minLength: 0)
                 Button { model.dismissPrompt?() } label: {
                     Image(systemName: "xmark").font(.system(size: 8.5 * scale, weight: .bold))
@@ -793,6 +865,7 @@ private struct PillView: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .help("Not this one")
             }
+        } body: {
             HStack(spacing: 8 * scale) {
                 Group {
                     if let icon = prompt.icon {
@@ -808,20 +881,76 @@ private struct PillView: View {
                     .font(.system(size: 12.5 * scale, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 4 * scale)
-                Button { model.promptAction?() } label: {
-                    HStack(spacing: 5 * scale) {
-                        Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale)
-                        Text(prompt.action).lineLimit(1).fixedSize()
-                    }
-                    .font(.system(size: 12.5 * scale, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12 * scale)
-                    .padding(.vertical, 6 * scale)
-                    .background(Capsule().fill(Color.white))
-                    .contentShape(Capsule())
+                recordButton(prompt.action) { model.promptAction?() }
+            }
+        }
+    }
+
+    /// The idle pill asking before it goes ahead: the reason on top, then
+    /// the question with Cancel beside the button that does it.
+    private func confirmPill(_ confirmation: Overlay.Confirmation) -> some View {
+        let scale = model.scale
+        return twoLinePill {
+            // As tall as the meeting prompt's heading with its close button.
+            promptHeading(confirmation.heading).frame(minHeight: 16 * scale)
+        } body: {
+            HStack(spacing: 8 * scale) {
+                Image(systemName: confirmation.symbol)
+                    .font(.system(size: 11 * scale))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 18 * scale, height: 18 * scale)
+                Text(confirmation.question)
+                    .font(.system(size: 12.5 * scale, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 0)
+                Button { model.cancelConfirmation?() } label: {
+                    Text("Cancel")
+                        .font(.system(size: 12.5 * scale, weight: .medium))
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 6 * scale)
+                        .padding(.vertical, 6 * scale)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.7))
+                recordButton(confirmation.action) { model.confirmAction?() }
             }
+        }
+    }
+
+    private func promptHeading(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5 * model.scale, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.55))
+    }
+
+    /// The white button with a red dot that starts recording.
+    private func recordButton(_ label: String, action: @escaping () -> Void) -> some View {
+        let scale = model.scale
+        return Button(action: action) {
+            HStack(spacing: 5 * scale) {
+                Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale)
+                Text(label).lineLimit(1).fixedSize()
+            }
+            .font(.system(size: 12.5 * scale, weight: .semibold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 12 * scale)
+            .padding(.vertical, 6 * scale)
+            .background(Capsule().fill(Color.white))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// The black two-line card the prompts sit in, against the pill's edge.
+    private func twoLinePill<Heading: View, Body: View>(@ViewBuilder heading: () -> Heading,
+                                                         @ViewBuilder body: () -> Body) -> some View {
+        let scale = model.scale
+        let shape = RoundedRectangle(cornerRadius: 14 * scale, style: .continuous)
+        return VStack(alignment: .leading, spacing: 4 * scale) {
+            heading()
+            body()
         }
         .foregroundStyle(.white)
         .padding(.leading, 12 * scale)

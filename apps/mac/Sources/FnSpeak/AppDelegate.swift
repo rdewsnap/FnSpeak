@@ -121,7 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .init(id: "note", symbol: "square.and.pencil", label: "Note",
                   hint: "Jot a note and start talking.") { [weak self] in self?.notes.newNote() },
             .init(id: "meeting", symbol: "record.circle", label: "Meeting",
-                  hint: "Record and transcribe a meeting.") { [weak self] in self?.meetings.requestStart() },
+                  hint: "Record and transcribe a meeting.") { [weak self] in self?.meetingFromPill() },
         ]
         agendaObserver = UpcomingMeetings.shared.$today
             .combineLatest(UpcomingMeetings.shared.$later, UpcomingMeetings.shared.$hasCalendarAccess)
@@ -425,6 +425,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard phase == .idle, startRecording() else { return }
         hotkeys.recordingStartedElsewhere()
         overlay.show(.listening(handsFree: true))
+    }
+
+    /// The pill's Meeting button. It's a small target that's always there,
+    /// so a stray click shouldn't start recording the room: with no call
+    /// and nothing on the calendar, it asks first. A meeting already under
+    /// way just comes back into view, and a start that can't go ahead (model
+    /// still loading, no mic) says why without asking.
+    private func meetingFromPill() {
+        guard meetings.canStart, meetings.readyToRecord, MeetingDetector.shouldConfirmStartNow() else {
+            return meetings.requestStart()
+        }
+        overlay.confirm(.init(heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe")) { [weak self] in
+            self?.meetings.requestStart()
+        }
     }
 
     /// The notes bar's mic button: start a dictation, or finish the running one.

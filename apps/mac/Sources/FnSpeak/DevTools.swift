@@ -171,6 +171,8 @@ enum DevTools {
             ("pill-meeting-prompt", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
                 id: "next", title: "Weekly product sync", when: "in 5 min", action: "Join and Record", detected: false,
                 icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)), scale: 2) }),
+            ("pill-confirm-start", { Overlay.previewView(confirmation: Overlay.Confirmation(
+                heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe"), scale: 2) }),
             ("copy-bar-clear", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", clear: true) }),
             ("copy-bar-added", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", note: .added, clear: true) }),
             ("copy-bar-copied", { CopyBar.previewView(text: "Can you ask Priya to review the pgvector migration and book it for Tuesday?", copied: true, clear: true) }),

@@ -68,6 +68,9 @@ final class MeetingController: NSObject, ObservableObject {
     /// Nothing under way, so a new meeting can start: not recording, setting
     /// up, or still writing the last one's summary.
     var canStart: Bool { phase == .idle }
+    /// The speech model is loaded and the microphone allowed, so a start
+    /// goes ahead rather than stopping to say what's missing.
+    var readyToRecord: Bool { core != nil && AVCaptureAuthorization.microphone == .authorized }
 
     private let engine: EngineController
     private let overlay: Overlay
