@@ -95,6 +95,50 @@ pub(crate) fn heard_nothing(thin: bool, no_speech: Option<f32>) -> bool {
     thin && no_speech.is_some_and(|p| p > NO_SPEECH_LINE)
 }
 
+/// A clip shorter than this whose text looks like the prompt's list of
+/// terms is heard again without the list.
+const HINT_COPY_SECONDS: f32 = 2.0;
+
+/// Whether `text` reads like the prompt's "Names and terms: A, B, C." list
+/// rather than speech: a colon straight after a word ("G: Claude"), which
+/// no one-word reply has, or a comma and two or more of the terms. On a
+/// short clip Whisper copies the list's style. A time ("3:30") or a link
+/// isn't a colon after a word.
+pub(crate) fn copies_hint(text: &str, vocabulary: &[String]) -> bool {
+    let colon = text.match_indices(':').any(|(i, _)| {
+        text[..i].chars().next_back().is_some_and(char::is_alphabetic) && text[i + 1..].chars().next().is_none_or(char::is_whitespace)
+    });
+    if colon {
+        return true;
+    }
+    text.contains(',') && term_hits(&text.to_lowercase(), vocabulary) >= 2
+}
+
+/// How many times the terms stand on their own in `text` (lowercase), a
+/// longer term first so "Claude" inside "CLAUDE.md" isn't counted again.
+fn term_hits(text: &str, vocabulary: &[String]) -> usize {
+    let mut terms: Vec<String> = vocabulary.iter().map(|t| t.to_lowercase()).filter(|t| !t.is_empty()).collect();
+    terms.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    let mut taken: Vec<std::ops::Range<usize>> = Vec::new();
+    for term in &terms {
+        for (i, _) in text.match_indices(term.as_str()) {
+            let alone = !text[..i].chars().next_back().is_some_and(char::is_alphanumeric)
+                && !text[i + term.len()..].chars().next().is_some_and(char::is_alphanumeric);
+            let span = i..i + term.len();
+            if alone && !taken.iter().any(|t| t.start < span.end && span.start < t.end) {
+                taken.push(span);
+            }
+        }
+    }
+    taken.len()
+}
+
+/// Whether a clip `seconds` long, prompted with `vocabulary`, should be
+/// transcribed again without it because `text` copies the prompt.
+pub(crate) fn needs_plain_retry(seconds: f32, vocabulary: &[String], text: &str) -> bool {
+    seconds < HINT_COPY_SECONDS && !vocabulary.is_empty() && copies_hint(text, vocabulary)
+}
+
 /// Build the starting prompt. Whisper copies the prompt's style, so a short,
 /// properly punctuated sentence works better than a bare word list. Text
 /// from earlier in the same dictation goes last, right before the audio,
@@ -167,8 +211,23 @@ impl SttEngine for WhisperEngine {
 
 impl WhisperEngine {
     fn run(&mut self, audio: &[f32], hints: &SttHints, preceding: &str) -> Result<(String, Vec<TimedWord>), SttError> {
-        self.last_no_speech = None;
         let thin = is_thin(&sound_check(audio));
+        let vocabulary = prompt_vocabulary(&hints.vocabulary, thin);
+        let heard = self.decode(audio, vocabulary, preceding, thin)?;
+        let seconds = audio.len() as f32 / super::SAMPLE_RATE as f32;
+        if needs_plain_retry(seconds, vocabulary, &heard.0) {
+            // "Claude" came back "Claude.md, G: Claude.": the list, not
+            // what was said. Once more with only what came before.
+            let started = std::time::Instant::now();
+            let plain = self.decode(audio, &[], preceding, thin)?;
+            log::info!("whisper: short clip copied the vocabulary hint, heard again without it in {} ms", started.elapsed().as_millis());
+            return Ok(plain);
+        }
+        Ok(heard)
+    }
+
+    fn decode(&mut self, audio: &[f32], vocabulary: &[String], preceding: &str, thin: bool) -> Result<(String, Vec<TimedWord>), SttError> {
+        self.last_no_speech = None;
         let strategy = if self.config.beam_size > 1 {
             SamplingStrategy::BeamSearch { beam_size: self.config.beam_size, patience: -1.0 }
         } else {
@@ -195,7 +254,7 @@ impl WhisperEngine {
             params.set_temperature_inc(0.0);
         }
 
-        let prompt = Some(build_prompt(prompt_vocabulary(&hints.vocabulary, thin), preceding)).filter(|p| !p.is_empty());
+        let prompt = Some(build_prompt(vocabulary, preceding)).filter(|p| !p.is_empty());
         if let Some(prompt) = &prompt {
             params.set_initial_prompt(prompt);
         }
@@ -238,7 +297,9 @@ impl WhisperEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_prompt, heard_nothing, is_thin, prompt_vocabulary, PRECEDING_CHAR_BUDGET, PROMPT_CHAR_BUDGET};
+    use super::{
+        build_prompt, copies_hint, heard_nothing, is_thin, needs_plain_retry, prompt_vocabulary, PRECEDING_CHAR_BUDGET, PROMPT_CHAR_BUDGET,
+    };
     use crate::stt::SoundCheck;
 
     fn measured(sound_frames: usize) -> SoundCheck {
@@ -269,6 +330,42 @@ mod tests {
         assert!(!heard_nothing(true, None));
         // A normal clip is transcribed exactly as before, whatever Whisper's guess.
         assert!(!heard_nothing(false, Some(0.99)));
+    }
+
+    fn vocab(terms: &[&str]) -> Vec<String> {
+        terms.iter().map(|t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn a_short_clip_that_copies_the_hint_is_heard_again() {
+        let terms = vocab(&["Claude", "CLAUDE.md", "Corvane", "pgvector", "GitHub"]);
+        // From the history: 0.9 s of "Claude".
+        assert!(copies_hint("Claude.md, G: Claude.", &terms));
+        assert!(copies_hint("Corvane, pgvector, GitHub.", &terms));
+        assert!(copies_hint("Terms: Claude.", &terms));
+        assert!(needs_plain_retry(0.9, &terms, "Claude.md, G: Claude."));
+        // Not on a longer clip, or with no vocabulary in the prompt.
+        assert!(!needs_plain_retry(2.5, &terms, "Claude.md, G: Claude."));
+        assert!(!needs_plain_retry(0.9, &[], "Claude.md, G: Claude."));
+    }
+
+    #[test]
+    fn short_clips_that_sound_said_are_kept() {
+        let terms = vocab(&["Claude", "CLAUDE.md", "Corvane", "pgvector", "GitHub", "Sarah"]);
+        for said in [
+            "Claude.",
+            "Corvane",
+            "Yes.",
+            "Ship it.",
+            "Ask Claude about Corvane.",
+            "Sarah, yes.",
+            "CLAUDE.md, yes.",
+            "At 3:30.",
+            "See https://x.io",
+            "",
+        ] {
+            assert!(!copies_hint(said, &terms), "{said}");
+        }
     }
 
     #[test]
