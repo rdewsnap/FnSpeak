@@ -9,27 +9,47 @@
 #   scripts/build-mac.sh --features ""    # no speech engines: fast, enough to type-check the app
 #   LLAMA_SERVER=/path/to/llama-server scripts/build-mac.sh
 #                                         # also bundle a self-contained llama-server
+#   FNSPEAK_BUILD=developer scripts/build-mac.sh
+#                                         # the owner's build, which captures dictations
+#   scripts/build-mac.sh --test           # build, then run `swift test` for this flavour
 #
 # Environment:
+#   FNSPEAK_BUILD  customer (default) or developer. Every release is built
+#              both ways; see docs/two-builds.md. The customer build has no
+#              capture code compiled in at all; the developer build adds the
+#              `capture` cargo feature and the FNSPEAK_CAPTURE Swift condition.
+#              The flavour is written to Info.plist as FnSpeakBuildFlavor and
+#              checked against the binary after every build.
 #   FEATURES   same as --features (default "mac": Whisper + Parakeet + Metal)
 #   SIGN_ID    codesign identity (default "-", ad-hoc)
-#   OUT_DIR    where FnSpeak.app is written (default build/)
+#   OUT_DIR    where FnSpeak.app is written (default build/, or
+#              build-developer/ for the developer build)
+#
+# A signed, notarized customer DMG for a tester (needs a Developer ID
+# certificate and notary login; notarizing uploads the app to Apple):
+#   LLAMA_SERVER=build/llama-server scripts/build-mac.sh
+#   scripts/notarize.sh build/FnSpeak.app
+#   scripts/make-dmg.sh build/FnSpeak.app build/FnSpeak-tester.dmg
+#   scripts/notarize.sh build/FnSpeak-tester.dmg
+# The details, and what each step needs, are in docs/two-builds.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_SRC="$ROOT/apps/mac"
 LIBS="$APP_SRC/.rust-libs"
-OUT_DIR="${OUT_DIR:-$ROOT/build}"
-OUT="$OUT_DIR/FnSpeak.app"
+OUT_DIR_SET="${OUT_DIR:-}"
 FEATURES="${FEATURES-mac}"
+FNSPEAK_BUILD="${FNSPEAK_BUILD:-customer}"
 SKIP_BUNDLE=0
+RUN_TESTS=0
 export PATH="$HOME/.cargo/bin:$PATH"
 
-usage() { sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-bundle) SKIP_BUNDLE=1 ;;
+        --test) RUN_TESTS=1; SKIP_BUNDLE=1 ;;
         --features) FEATURES="${2?--features needs a value}"; shift ;;
         --features=*) FEATURES="${1#--features=}" ;;
         -h|--help) usage; exit 0 ;;
@@ -37,6 +57,29 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+
+# The developer build adds capture to the Rust core and the Swift app, and
+# builds Swift in a folder of its own so the two flavours don't keep
+# rebuilding each other.
+SWIFT_ARGS=()
+case "$FNSPEAK_BUILD" in
+    customer) ;;
+    developer)
+        FEATURES="${FEATURES:+$FEATURES,}capture"
+        SWIFT_ARGS=(--scratch-path "$APP_SRC/.build-developer" -Xswiftc -DFNSPEAK_CAPTURE)
+        ;;
+    *) echo "FNSPEAK_BUILD must be customer or developer, not '$FNSPEAK_BUILD'" >&2; exit 2 ;;
+esac
+# The developer build goes to a folder of its own, so it can't be picked up
+# by make-dmg.sh or notarize.sh in place of the customer one.
+if [[ -n "$OUT_DIR_SET" ]]; then
+    OUT_DIR="$OUT_DIR_SET"
+elif [[ "$FNSPEAK_BUILD" == developer ]]; then
+    OUT_DIR="$ROOT/build-developer"
+else
+    OUT_DIR="$ROOT/build"
+fi
+OUT="$OUT_DIR/FnSpeak.app"
 
 FEATURE_ARGS=()
 [[ -n "$FEATURES" ]] && FEATURE_ARGS=(--features "$FEATURES")
@@ -72,13 +115,27 @@ generate_bindings() {
 }
 
 build_swift() {
-    echo "==> Building Swift app"
-    swift build -c release --package-path "$APP_SRC"
+    echo "==> Building Swift app ($FNSPEAK_BUILD build)"
+    swift build -c release --package-path "$APP_SRC" ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"}
+}
+
+swift_bin() {
+    echo "$(swift build -c release --package-path "$APP_SRC" ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"} --show-bin-path)/FnSpeak"
+}
+
+check_flavor() {
+    echo "==> Checking the binary is a $FNSPEAK_BUILD build"
+    "$ROOT/scripts/check-build-flavor.sh" "$FNSPEAK_BUILD" "$(swift_bin)" "$LIBS/libfnspeak_ffi.dylib"
+}
+
+run_tests() {
+    echo "==> Running Swift tests ($FNSPEAK_BUILD build)"
+    swift test --package-path "$APP_SRC" ${SWIFT_ARGS[@]+"${SWIFT_ARGS[@]}"}
 }
 
 assemble_bundle() {
     local bin
-    bin="$(swift build -c release --package-path "$APP_SRC" --show-bin-path)/FnSpeak"
+    bin="$(swift_bin)"
 
     echo "==> Assembling $OUT"
     rm -rf "$OUT"
@@ -87,6 +144,9 @@ assemble_bundle() {
     cargo build --release -p fnspeak-mcp --manifest-path "$ROOT/Cargo.toml"
     cp "$ROOT/target/release/fnspeak-mcp" "$OUT/Contents/MacOS/fnspeak-mcp"
     cp "$APP_SRC/Support/Info.plist" "$OUT/Contents/Info.plist"
+    # Which flavour this is, and the commit, for About and the captures.
+    /usr/libexec/PlistBuddy -c "Add :FnSpeakBuildFlavor string $FNSPEAK_BUILD" "$OUT/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :FnSpeakCommit string $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" "$OUT/Contents/Info.plist"
     cp "$APP_SRC/Support/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
     cp "$APP_SRC"/Support/Logos/*.png "$OUT/Contents/Resources/"
     cp "$LIBS"/*.dylib "$OUT/Contents/Frameworks/"
@@ -117,6 +177,11 @@ sign_bundle() {
 build_rust
 generate_bindings
 build_swift
+check_flavor
+
+if [[ "$RUN_TESTS" == 1 ]]; then
+    run_tests
+fi
 
 if [[ "$SKIP_BUNDLE" == 1 ]]; then
     echo "==> Done (bundle skipped)"

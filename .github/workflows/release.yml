@@ -81,7 +81,7 @@ jobs:
       - name: Build FnSpeak.app
         env:
           LLAMA_SERVER: ${{ github.workspace }}/build/llama-server
-        run: scripts/build-mac.sh
+        run: FNSPEAK_BUILD=customer scripts/build-mac.sh
 
       - name: Sign and notarize the app
         if: steps.meta.outputs.notarize == 'true'

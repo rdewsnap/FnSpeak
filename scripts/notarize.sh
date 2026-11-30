@@ -105,6 +105,13 @@ submit_and_staple() {
 case "$TARGET" in
     *.app)
         APP="${TARGET%/}"
+        # Only the customer build is ever packaged or notarized: the developer build
+        # captures dictations. Bundles from before the flavour was recorded pass.
+        flavor="$(/usr/libexec/PlistBuddy -c 'Print :FnSpeakBuildFlavor' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+        if [[ -n "$flavor" && "$flavor" != customer ]]; then
+            echo "refusing: $APP is a $flavor build; build the customer one with scripts/build-mac.sh" >&2
+            exit 1
+        fi
         # Sign inside-out: nested code first, the bundle last.
         for lib in "$APP"/Contents/Frameworks/*.dylib; do
             [[ -e "$lib" ]] && sign "$lib"

@@ -14,6 +14,14 @@ if [[ -z "$APP" || -z "$OUT" || ! -d "$APP" ]]; then
     exit 2
 fi
 
+# Only the customer build is ever packaged or notarized: the developer build
+# captures dictations. Bundles from before the flavour was recorded pass.
+flavor="$(/usr/libexec/PlistBuddy -c 'Print :FnSpeakBuildFlavor' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+if [[ -n "$flavor" && "$flavor" != customer ]]; then
+    echo "refusing: $APP is a $flavor build; build the customer one with scripts/build-mac.sh" >&2
+    exit 1
+fi
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 

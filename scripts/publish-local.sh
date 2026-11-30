@@ -87,7 +87,8 @@ if [[ "$BUILD" == 0 ]]; then
 fi
 
 echo "==> FnSpeak $VERSION, signed as $SIGN_IDENTITY"
-SIGN_ID="$SIGN_IDENTITY" scripts/build-mac.sh
+# Releases are always the customer build, whatever the shell has exported.
+FNSPEAK_BUILD=customer SIGN_ID="$SIGN_IDENTITY" scripts/build-mac.sh
 
 if [[ "$NOTARIZE" == 1 ]]; then
     scripts/notarize.sh build/FnSpeak.app
