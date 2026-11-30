@@ -192,6 +192,28 @@ final class MeetingDetector: NSObject {
             .map(named)
     }
 
+    /// Running browsers and call apps, whose window titles may show which
+    /// call is open. Call on the main thread; read their titles anywhere.
+    static func appsThatCanShowACall() -> [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications.filter { app in
+            app.bundleIdentifier.map { browsers.contains($0) || callApps.contains($0) } ?? false
+        }
+    }
+
+    /// The calls those apps' window titles identify, such as a Meet tab's
+    /// code. Only titles are read (through Accessibility, as for the rest
+    /// of the detector), never a tab's address. Blocks on busy apps for up
+    /// to a quarter second a window, so keep it off the main thread.
+    static func callLinks(in apps: [NSRunningApplication]) -> Set<MeetingLink> {
+        var links = Set<MeetingLink>()
+        for app in apps {
+            for title in windowTitles(of: app) {
+                if let link = MeetingLink.link(inWindowTitle: title) { links.insert(link) }
+            }
+        }
+        return links
+    }
+
     /// Reads window titles through Accessibility, which FnSpeak already has
     /// for pasting. Each title is asked for only when the one before didn't
     /// settle it, since every ask can wait on a busy app.

@@ -84,6 +84,21 @@ final class MeetingController: NSObject, ObservableObject {
     private var subscriptions: Set<AnyCancellable> = []
     private var began = false
 
+    /// The title the app made up for the draft (no event, no title given),
+    /// so a typed one can be told from it.
+    private var madeUpTitle: String?
+    /// The meeting being recorded still has the title the app made up, and
+    /// this is it: a calendar event found later may replace it.
+    private var placeholderTitle: String?
+    /// What the look for a calendar event found when the meeting started,
+    /// logged once it has an id.
+    private var startLookup: MeetingCalendar.Outcome?
+    /// While a meeting records without its calendar event: look again
+    /// about once a minute and whenever the calendar changes.
+    private var inviteTimer: Timer?
+    private var inviteObserver: NSObjectProtocol?
+    private var lookingForInvite = false
+
     /// Where a meeting is shown: docked to the side of the screen.
     private lazy var dock = MeetingDock(controller: self)
     /// Set by the app: put the main window away while the meeting is docked.
@@ -174,17 +189,30 @@ final class MeetingController: NSObject, ObservableObject {
         }
         MeetingCalendar.requestAccessIfNeeded { [weak self] in
             guard let self, self.phase == .idle else { return }
-            self.draft = Self.draftFromCalendar()
-            if let title { self.draft.title = title }
-            if self.prefs.meetingAskTitle && title == nil {
-                self.finished = nil
-                self.error = nil
-                self.phase = .setup
-                self.hideApp?()
-                self.dock.show()
-            } else {
-                self.beginRecording()
+            self.findInvite { [weak self] found in
+                guard let self, self.phase == .idle else { return }
+                self.prepareDraft(found, title: title)
             }
+        }
+    }
+
+    /// The draft from the calendar event found, then recording or setup.
+    private func prepareDraft(_ found: (event: MeetingCalendar.Event?, outcome: MeetingCalendar.Outcome), title: String?) {
+        draft = Self.draft(from: found.event)
+        madeUpTitle = found.event == nil ? draft.title : nil
+        startLookup = found.outcome
+        if let title {
+            draft.title = title
+            madeUpTitle = nil
+        }
+        if prefs.meetingAskTitle && title == nil {
+            finished = nil
+            error = nil
+            phase = .setup
+            hideApp?()
+            dock.show()
+        } else {
+            beginRecording()
         }
     }
 
@@ -205,7 +233,12 @@ final class MeetingController: NSObject, ObservableObject {
         pad = ""
         var draft = self.draft
         draft.title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if draft.title.isEmpty { draft.title = Self.defaultTitle() }
+        if draft.title.isEmpty {
+            draft.title = Self.defaultTitle()
+            placeholderTitle = draft.title
+        } else {
+            placeholderTitle = Self.placeholderTitle(typed: draft.title, madeUp: madeUpTitle)
+        }
         self.draft = draft
 
         core.setMeetingListener(listener: sink)
@@ -251,6 +284,9 @@ final class MeetingController: NSObject, ObservableObject {
         startedAt = Date()
         phase = .recording
         Log.info("Meeting \(meeting.id) started")
+        if let lookup = startLookup { Log.info("Meeting \(meeting.id): \(MeetingCalendar.describe(lookup))") }
+        startLookup = nil
+        if meeting.calendarEventId == nil { watchForInvite(meeting.id) }
         // The pill shows it's recording; clicking it folds the dock in and out.
         overlay.showMeeting(since: startedAt!) { [weak self] in self?.dock.toggle() }
         onRecordingChange?()
@@ -276,6 +312,7 @@ final class MeetingController: NSObject, ObservableObject {
     /// Stop recording, then transcribe the rest and summarize.
     func stop() {
         guard phase == .recording, let core = recordingCore else { return }
+        stopWatchingForInvite()
         audio.stop()
         micLevel = 0
         systemLevel = 0
@@ -555,6 +592,11 @@ final class MeetingController: NSObject, ObservableObject {
             DispatchQueue.main.async {
                 if case .success(let meeting) = result {
                     if self.finished?.id == meeting.id { self.finished = meeting }
+                    // Edited while it records: the dock shows the change.
+                    if self.current?.id == meeting.id {
+                        self.current = meeting
+                        self.draft.participants = meeting.participants
+                    }
                     self.revision += 1
                 }
                 completion(result)
@@ -638,11 +680,93 @@ final class MeetingController: NSObject, ObservableObject {
         dock.show()
     }
 
+    // MARK: - The calendar event
+
+    /// Look for the meeting's calendar event off the main thread: by the
+    /// link of a call on screen, else under way or starting within 15
+    /// minutes.
+    private func findInvite(_ completion: @escaping ((event: MeetingCalendar.Event?, outcome: MeetingCalendar.Outcome)) -> Void) {
+        let apps = MeetingDetector.appsThatCanShowACall()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = MeetingCalendar.lookup(open: MeetingDetector.callLinks(in: apps))
+            DispatchQueue.main.async { completion(found) }
+        }
+    }
+
+    /// Recording began without a calendar event: keep looking until one
+    /// turns up or the meeting ends.
+    private func watchForInvite(_ id: Int64) {
+        stopWatchingForInvite()
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.lookForInvite(id) }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        inviteTimer = timer
+        inviteObserver = NotificationCenter.default.addObserver(forName: MeetingCalendar.changed, object: nil, queue: .main) {
+            [weak self] _ in self?.lookForInvite(id)
+        }
+    }
+
+    private func stopWatchingForInvite() {
+        inviteTimer?.invalidate()
+        inviteTimer = nil
+        if let inviteObserver { NotificationCenter.default.removeObserver(inviteObserver) }
+        inviteObserver = nil
+    }
+
+    private func lookForInvite(_ id: Int64) {
+        guard phase == .recording, let meeting = current, meeting.id == id, let core = recordingCore else { return stopWatchingForInvite() }
+        guard meeting.calendarEventId == nil else { return stopWatchingForInvite() }
+        guard !lookingForInvite else { return }
+        lookingForInvite = true
+        findInvite { [weak self] found in
+            guard let self else { return }
+            guard let event = found.event, self.phase == .recording, self.current?.id == id else {
+                self.lookingForInvite = false
+                return
+            }
+            let placeholder = self.placeholderTitle
+            // On the meeting queue, so it lands before a finish queued after it.
+            self.queue.async {
+                let result = Result {
+                    try core.attachMeetingCalendarEvent(id: id, calendarEventId: event.id, eventTitle: event.title,
+                                                        attendees: event.attendees, placeholderTitle: placeholder)
+                }
+                DispatchQueue.main.async { self.didAttachInvite(result, id: id, outcome: found.outcome) }
+            }
+        }
+    }
+
+    private func didAttachInvite(_ result: Result<Meeting, Error>, id: Int64, outcome: MeetingCalendar.Outcome) {
+        lookingForInvite = false
+        switch result {
+        case .success(let meeting):
+            Log.info("Meeting \(id): \(MeetingCalendar.describe(outcome)), found after it started")
+            guard current?.id == id else { return }
+            stopWatchingForInvite()
+            current = meeting
+            if placeholderTitle != meeting.title { placeholderTitle = nil }
+            draft.title = meeting.title
+            draft.participants = meeting.participants
+            draft.calendarEventId = meeting.calendarEventId
+            revision += 1
+        case .failure(let error):
+            Log.error("Meeting \(id): couldn't attach its calendar event (\(error.localizedDescription))")
+        }
+    }
+
     // MARK: - Helpers
 
-    private static func draftFromCalendar() -> Draft {
-        guard let event = MeetingCalendar.current() else { return Draft(title: defaultTitle()) }
+    private static func draft(from event: MeetingCalendar.Event?) -> Draft {
+        guard let event else { return Draft(title: defaultTitle()) }
         return Draft(title: event.title, participants: event.attendees, calendarEventId: event.id)
+    }
+
+    /// The title a meeting starts with, if it's one the app made up rather
+    /// than one the user typed or a link gave: only that one may be replaced
+    /// by a calendar event's title found later.
+    static func placeholderTitle(typed: String, madeUp: String?) -> String? {
+        if typed.isEmpty { return madeUp }
+        return typed == madeUp ? madeUp : nil
     }
 
     static func defaultTitle(_ date: Date = Date()) -> String {
