@@ -150,6 +150,25 @@ pub(crate) fn needs_plain_retry(seconds: f32, vocabulary: &[String], text: &str)
     seconds < HINT_COPY_SECONDS && !vocabulary.is_empty() && copies_hint(text, vocabulary)
 }
 
+/// Words any segment may hold however short Whisper timed it: a short
+/// reply at the very end of a clip can be squeezed into a few hundredths
+/// of a second.
+const SEGMENT_FREE_WORDS: f32 = 3.0;
+
+/// Whether a segment holds far more words than its time could carry, at the
+/// same ten words a second as [`super::WORDS_PER_FRAME`]. When Whisper loops
+/// over silence it crams each copied sentence into a segment of 0.0 to
+/// 0.2 s, while its log-probability and no-speech score look normal. Set
+/// from the bench: across longpause, dev-mic, quiet-whisper and the six
+/// clips Whisper loops on, every segment over this line was a looped copy
+/// (or, once, a made-up sentence at -1.7 log-probability), the tightest
+/// loop four words in 0.0 s; the densest real one was three words in 0.1 s.
+/// Times that run backwards say nothing, so they never drop a segment.
+pub(crate) fn crammed(text: &str, seconds: f32) -> bool {
+    let frames = seconds * super::SAMPLE_RATE as f32 / super::FRAME_SAMPLES as f32;
+    seconds >= 0.0 && text.split_whitespace().count() as f32 > SEGMENT_FREE_WORDS + frames * super::WORDS_PER_FRAME
+}
+
 /// Build the starting prompt. Whisper copies the prompt's style, so a short,
 /// properly punctuated sentence works better than a bare word list. Text
 /// from earlier in the same dictation goes last, right before the audio,
@@ -286,12 +305,17 @@ impl WhisperEngine {
         let mut text = String::new();
         let mut words = Vec::new();
         let mut no_speech: Option<f32> = None;
+        let mut dropped = 0;
         for segment in self.state.as_iter() {
             let p = segment.no_speech_probability();
             no_speech = Some(no_speech.map_or(p, |n| n.max(p)));
             let piece = segment.to_str_lossy().map_err(|e| SttError::Transcribe(e.to_string()))?;
             // Segment times are in hundredths of a second.
             let (from, to) = (segment.start_timestamp() as f32 / 100.0, segment.end_timestamp() as f32 / 100.0);
+            if crammed(&piece, to - from) {
+                dropped += 1;
+                continue;
+            }
             let mut at = 0;
             for word in piece.split_whitespace() {
                 at += piece[at..].find(word).unwrap_or(0);
@@ -300,6 +324,9 @@ impl WhisperEngine {
                 at += word.len();
             }
             text.push_str(&piece);
+        }
+        if dropped > 0 {
+            log::info!("whisper: dropped {dropped} segment(s) with more words than their time could carry");
         }
         self.last_no_speech = no_speech;
         if heard_nothing(thin, no_speech) {
@@ -320,7 +347,8 @@ impl WhisperEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_prompt, copies_hint, heard_nothing, is_thin, needs_plain_retry, prompt_vocabulary, PRECEDING_CHAR_BUDGET, PROMPT_CHAR_BUDGET,
+        build_prompt, copies_hint, crammed, heard_nothing, is_thin, needs_plain_retry, prompt_vocabulary, PRECEDING_CHAR_BUDGET,
+        PROMPT_CHAR_BUDGET,
     };
     use crate::stt::SoundCheck;
 
@@ -388,6 +416,30 @@ mod tests {
         ] {
             assert!(!copies_hint(said, &terms), "{said}");
         }
+    }
+
+    #[test]
+    fn a_sentence_crammed_into_a_blink_is_a_loop() {
+        // From the bench, the looped copy Whisper writes over the end of a
+        // clip: a whole sentence in 0.0 to 0.2 s.
+        assert!(crammed("It's 70 degrees here in the sunshine.", 0.2));
+        assert!(crammed("It's always had its own unique look.", 0.1));
+        assert!(crammed("Have you seen those?", 0.0));
+        assert!(crammed("So we were always together at their meets.", 0.2));
+        // A dev-mic loop with a second to itself, still far too many words.
+        assert!(crammed("Yeah, and I didn't really start getting into music until I went to college and then I got into it.", 1.0));
+    }
+
+    #[test]
+    fn real_speech_fits_its_segment() {
+        // The densest real segments on longpause, dev-mic and quiet-whisper.
+        assert!(!crammed("I've never driven.", 0.1));
+        assert!(!crammed("We'll see you in four years.", 1.0));
+        assert!(!crammed("They're trying to get the trees planted and everything.", 1.6));
+        assert!(!crammed("Yes.", 0.0));
+        assert!(!crammed("Send it.", 0.0));
+        // Times can come out backwards; that is never a reason to drop.
+        assert!(!crammed("Ship it now please.", -0.5));
     }
 
     #[test]
