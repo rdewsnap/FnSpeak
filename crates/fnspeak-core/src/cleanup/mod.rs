@@ -416,11 +416,24 @@ pub fn guardrail_with(
     // characters, so their words are expected to go.
     let may_cut = restarted || needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
     if !may_cut {
-        let mut dropped = dropped_words(&input_words, &output_words, &alike);
         // A word that became its symbol ("number 42" → "#42") was written,
         // not dropped.
         let written: Vec<&str> = marked(output).iter().map(|(mark, _)| *mark).collect();
-        dropped.retain(|w| !MARKS.iter().any(|(mark, cues)| written.contains(mark) && cues.contains(&w.as_str())));
+        let dropped_from = |said: &[String]| {
+            let mut dropped = dropped_words(said, &output_words, &alike);
+            dropped.retain(|w| !MARKS.iter().any(|(mark, cues)| written.contains(mark) && cues.contains(&w.as_str())));
+            dropped
+        };
+        let mut dropped = dropped_from(&input_words);
+        // An opener the speaker broke off and started again from ("So I
+        // was going to, I wanted to ask") may go, as long as everything
+        // after it is still there.
+        if !dropped.is_empty() {
+            let rest = words(&crate::filter::without_abandoned_openers(input));
+            if rest.len() < input_words.len() {
+                dropped = dropped_from(&rest);
+            }
+        }
         // A misheard word swapped for the vocabulary term it was ("Tori" →
         // "Tauri") leaves the output one word the speaker "said" short.
         let said: HashSet<&String> = input_words.iter().collect();
@@ -526,6 +539,28 @@ mod tests {
         assert!(guardrail("Husband, the next thing to a wife.", "The next thing to a wife.", &[]).is_err());
         let input = "She was doing everything, almost everything, within her power.";
         assert!(guardrail(input, "She was doing everything within her power.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_lets_an_abandoned_opener_go() {
+        let input = "So I was going to, I wanted to ask if you could cover my shift on Saturday.";
+        assert!(guardrail(input, "I wanted to ask if you could cover my shift on Saturday.", &[]).is_ok());
+        assert!(guardrail("We should, let's move the review to Thursday.", "Let's move the review to Thursday.", &[]).is_ok());
+        assert!(guardrail("Can you send the - how do I export this as a PDF?", "How do I export this as a PDF?", &[]).is_ok());
+        assert!(guardrail(
+            "So, I was going to—I wanted to ask if you could cover my shift.",
+            "I wanted to ask if you could cover my shift.",
+            &[]
+        )
+        .is_ok());
+        // The opener may go, nothing after it may.
+        assert!(guardrail(input, "I wanted to ask if you could cover my shift.", &[]).is_err());
+        assert!(guardrail(input, "Cover my shift on Saturday.", &[]).is_err());
+        // An opener that was meant: it doesn't break off, or what follows carries it on.
+        assert!(guardrail("After the launch, we need to update the pricing page.", "We need to update the pricing page.", &[]).is_err());
+        assert!(guardrail("Send the report to, I think it was Sarah in finance.", "I think it was Sarah in finance.", &[]).is_err());
+        assert!(guardrail("Send the invoice to, Sarah needs it by Friday.", "Sarah needs it by Friday.", &[]).is_err());
+        assert!(guardrail("Thanks to, I'd say, the whole team for shipping.", "I'd say the whole team for shipping.", &[]).is_err());
     }
 
     #[test]

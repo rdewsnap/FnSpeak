@@ -211,15 +211,84 @@ fn false_start(text: &str) -> Option<(usize, usize)> {
         let mut next = after.split_whitespace().map(lower);
         let first = next.next()?;
         let second = next.next().unwrap_or_default();
-        let fresh = first == "let's"
-            || (MODALS.contains(&last.as_str()) && SUBJECTS.contains(&first.as_str()) && !HEDGES.contains(&second.as_str()))
-            || (QUESTION_WORDS.contains(&first.as_str()) && QUESTION_VERBS.contains(&second.as_str()))
-            || (QUESTION_VERBS.contains(&first.as_str())
-                && (QUESTION_SUBJECTS.contains(&second.as_str())
-                    || (BE.contains(&first.as_str()) && BE_SUBJECTS.contains(&second.as_str()))));
+        let fresh = asks_or_proposes(&first, &second)
+            || (MODALS.contains(&last.as_str()) && SUBJECTS.contains(&first.as_str()) && !HEDGES.contains(&second.as_str()));
         let start = from + before[from..].len() - before[from..].trim_start().len();
         fresh.then(|| (start, m.end() + after.len() - after.trim_start().len()))
     })
+}
+
+/// `text` without the sentence openers the speaker broke off at a comma or
+/// a dash and started again from: "So I was going to, I wanted to ask" →
+/// "I wanted to ask".
+///
+/// There's no pause mark to go on here, and a comma is far more often just
+/// a comma, so this is never applied to a dictation. It's what the cleanup
+/// guardrail checks a model's answer against when the model took an opener
+/// out: the model made the call, and this says whether it could have been
+/// one. An opener counts when it has two to `FALSE_START_WORDS` words with
+/// no punctuation inside, ends on a word a sentence can't end on
+/// (`DANGLING` less the joining words, or a modal), and what follows starts
+/// over: a subject that isn't an aside ("I wanted", not "I think"),
+/// "let's", or a question. At least three words have to follow.
+pub(crate) fn without_abandoned_openers(text: &str) -> String {
+    const JOINERS: &[&str] = &["and", "but", "or", "nor"];
+    const LEAD_INS: &[&str] = &["so", "and", "but", "well", "okay", "ok", "anyway", "right", "yeah"];
+    let is_dash = |c: char| matches!(c, '-' | '–' | '—');
+    let key = |t: &Token| t.word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').replace('’', "'").to_lowercase();
+    // "going to—I wanted": a dash written tight still splits the words.
+    let spaced = text.replace('—', " — ").replace('–', " – ");
+    let tokens: Vec<Token> = spaced.split_whitespace().map(Token::new).collect();
+    let mut kept: Vec<Token> = Vec::with_capacity(tokens.len());
+    let mut start = 0;
+    while start < tokens.len() {
+        let ends = |t: &Token| t.ends_sentence() && !(t.punct == "." && is_abbreviation(&t.word));
+        let end = (start..tokens.len()).find(|&i| ends(&tokens[i])).map_or(tokens.len(), |i| i + 1);
+        let sentence = &tokens[start..end];
+        // "So, I was going to, I wanted": a lead-in with its own comma
+        // isn't the opener, and stays.
+        let lead = sentence.iter().take_while(|t| t.punct == "," && LEAD_INS.contains(&key(t).as_str())).count();
+        // Where the opener breaks off: the first comma or dash.
+        let cut = sentence.iter().enumerate().skip(lead).take(FALSE_START_WORDS + 1).find_map(|(i, t)| {
+            let bare_dash = !t.word.is_empty() && t.word.chars().all(is_dash);
+            let breaks = t.punct == "," || t.word.ends_with(is_dash);
+            match (bare_dash, breaks, t.punct.is_empty()) {
+                // "send the - how do I": the opener is the words before.
+                (true, _, _) => Some(Some((i - lead, i + 1))),
+                (_, true, _) => Some(Some((i + 1 - lead, i + 1))),
+                (_, _, true) => None,
+                // Other punctuation first: no opener here.
+                _ => Some(None),
+            }
+        });
+        let opener = cut.flatten().filter(|&(words, rest)| {
+            let last = words.checked_sub(1).map(|i| key(&sentence[lead + i])).unwrap_or_default();
+            let dangles = (DANGLING.contains(&last.as_str()) && !JOINERS.contains(&last.as_str())) || MODALS.contains(&last.as_str());
+            let first = sentence.get(rest).map(key).unwrap_or_default();
+            let second = sentence.get(rest + 1).map(key).unwrap_or_default();
+            // "Thanks to, I'd say, the whole team": two words and a comma
+            // are an aside whatever the verb.
+            let aside = HEDGES.contains(&second.as_str()) || sentence.get(rest + 1).is_some_and(|t| t.punct.contains(','));
+            let fresh = (SUBJECTS.contains(&first.as_str()) && !aside) || asks_or_proposes(&first, &second);
+            (2..=FALSE_START_WORDS).contains(&words) && dangles && fresh && sentence.len() >= rest + 3
+        });
+        let stays: Vec<&Token> = match opener {
+            Some((_, rest)) => sentence[..lead].iter().chain(&sentence[rest..]).collect(),
+            None => sentence.iter().collect(),
+        };
+        kept.extend(stays.into_iter().map(|t| Token { word: t.word.clone(), punct: t.punct.clone() }));
+        start = end;
+    }
+    join(&kept)
+}
+
+/// Whether two words open a question or a "let's": "how am", "do I", "is
+/// it". Nothing a broken-off phrase can carry on into.
+fn asks_or_proposes(first: &str, second: &str) -> bool {
+    first == "let's"
+        || (QUESTION_WORDS.contains(&first) && QUESTION_VERBS.contains(&second))
+        || (QUESTION_VERBS.contains(&first)
+            && (QUESTION_SUBJECTS.contains(&second) || (BE.contains(&first) && BE_SUBJECTS.contains(&second))))
 }
 
 /// The longest phrase, in words, looked for twice by
@@ -817,6 +886,31 @@ mod tests {
         let other = "I'm not sure how to refresh the page on my laptop.";
         assert_eq!(without_echo(other, before), other);
         assert_eq!(without_echo("Then tell Sam.", ""), "Then tell Sam.");
+    }
+
+    #[test]
+    fn finds_an_opener_broken_off_at_a_comma_or_dash() {
+        let cut = super::without_abandoned_openers;
+        assert_eq!(cut("So I was going to, I wanted to ask if you could cover."), "I wanted to ask if you could cover.");
+        assert_eq!(cut("All good. I think we should— we'll ship it Monday."), "All good. we'll ship it Monday.");
+        assert_eq!(cut("Can you send the - how do I export this?"), "how do I export this?");
+        assert_eq!(cut("So I was going to—I wanted to ask you something."), "I wanted to ask you something.");
+        assert_eq!(cut("Okay, so, I was going to, I wanted to ask you something."), "Okay, so, I wanted to ask you something.");
+        // Left alone: a whole phrase, a list, an aside, a name, a joiner, too long, too little after.
+        for meant in [
+            "After the launch, we need to update the pricing page.",
+            "Send it to, I think it was Sarah in finance.",
+            "Send the invoice to, Sarah needs it by Friday.",
+            "Me and, I guess, the whole team went.",
+            "Thanks to, I'd say, the whole team for shipping.",
+            "Tell Dr. Lee to, I need the report by Friday.",
+            "To, from and about the board members.",
+            "I was going to walk over to the, I wanted to ask you something.",
+            "We should, we will.",
+            "It works. We need to, well, we need to wait.",
+        ] {
+            assert_eq!(cut(meant), meant);
+        }
     }
 
     #[test]

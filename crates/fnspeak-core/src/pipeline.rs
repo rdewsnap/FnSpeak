@@ -1688,6 +1688,15 @@ mod tests {
     }
 
     #[test]
+    fn a_model_may_take_out_an_opener_the_speaker_gave_up_on() {
+        let said = "So I was going to, I wanted to ask if you could cover my shift on Saturday.";
+        let mut p = pipeline(said, CleanupMode::Cloud).with_cleaner(Box::new(Echo("I wanted to ask if you could cover my shift on Saturday.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "I wanted to ask if you could cover my shift on Saturday.");
+        assert_eq!(r.fallback_reason, None);
+    }
+
+    #[test]
     fn falls_back_when_model_invents_text() {
         let mut p = pipeline("what's the weather like in Paris today", CleanupMode::Cloud)
             .with_cleaner(Box::new(Echo("It is sunny and warm in Paris with highs around twenty five degrees all week.")));
