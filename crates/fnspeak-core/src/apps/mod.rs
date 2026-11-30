@@ -21,6 +21,7 @@ use crate::context::{DictationContext, Style};
 use crate::vocab::learn::{heard_key, is_ordinary_phrase};
 use crate::vocab::{normalize, LearnedCorrection, Source, Suggestion, VocabIndex};
 use serde::Deserialize;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
@@ -195,8 +196,11 @@ impl Profile {
 pub struct AppKnowledge {
     /// The user's families first, so they're matched first.
     families: Vec<Family>,
-    /// A sound-alike index per family with vocabulary.
-    indexes: HashMap<String, VocabIndex>,
+    /// A sound-alike index per family with vocabulary, built the first
+    /// time a dictation in one of that family's apps needs it. A server
+    /// makes a fresh `AppKnowledge` for every request, and building them
+    /// all up front was most of the time its text rules took.
+    indexes: HashMap<String, OnceCell<Option<VocabIndex>>>,
     /// Off, and every app gets an empty profile.
     pub enabled: bool,
     /// Files in the user's folder that couldn't be read, with the reason.
@@ -300,19 +304,24 @@ impl AppKnowledge {
     }
 
     fn from_families(families: Vec<Family>, errors: Vec<String>) -> Self {
-        let mut indexes = HashMap::new();
-        for family in families.iter().filter(|f| !f.vocabulary.is_empty()) {
-            if let Ok(mut index) = VocabIndex::in_memory() {
-                if index.add_terms(Source::Project, &family.vocabulary).is_ok() {
-                    indexes.insert(family.id.clone(), index);
-                }
-            }
-        }
+        let indexes = families.iter().filter(|f| !f.vocabulary.is_empty()).map(|f| (f.id.clone(), OnceCell::new())).collect();
         AppKnowledge { families, indexes, enabled: true, errors, custom_files: 0 }
     }
 
     pub fn families(&self) -> &[Family] {
         &self.families
+    }
+
+    /// The sound-alike index for a family's vocabulary.
+    fn index(&self, id: &str) -> Option<&VocabIndex> {
+        let built = self.indexes.get(id)?.get_or_init(|| {
+            // The last family with this id, as when they were all built in order.
+            let family = self.families.iter().rev().find(|f| f.id == id && !f.vocabulary.is_empty())?;
+            let mut index = VocabIndex::in_memory().ok()?;
+            index.add_terms(Source::Project, &family.vocabulary).ok()?;
+            Some(index)
+        });
+        built.as_ref()
     }
 
     fn family(&self, id: &str) -> Option<&Family> {
@@ -423,7 +432,7 @@ impl AppKnowledge {
     pub fn suggest(&self, profile: &Profile, text: &str) -> Vec<Suggestion> {
         let mut out: Vec<Suggestion> = Vec::new();
         for id in &profile.ids {
-            let Some(found) = self.indexes.get(id).and_then(|index| index.suggest(text).ok()) else { continue };
+            let Some(found) = self.index(id).and_then(|index| index.suggest(text).ok()) else { continue };
             for s in found {
                 // Only the same letters with different spacing or capitals
                 // ("git hub", "type script"). Sound-alikes are listed by
@@ -834,6 +843,17 @@ mod tests {
         // A user family that claims an app takes it from the built-in one.
         let mine = k.resolve(&ctx("com.apple.Terminal", "", None));
         assert_eq!(mine.ids, ["mine", "common"]);
+    }
+
+    #[test]
+    fn a_familys_index_is_only_built_when_a_dictation_needs_it() {
+        let k = AppKnowledge::builtin();
+        let built = |k: &AppKnowledge| k.indexes.values().filter(|i| i.get().is_some()).count();
+        assert!(k.indexes.len() > 1);
+        assert_eq!(built(&k), 0);
+        let p = k.resolve(&ctx("com.apple.Terminal", "", None));
+        assert!(!k.suggest(&p, "push it to git hub").is_empty());
+        assert!((1..=p.ids.len()).contains(&built(&k)));
     }
 
     #[test]
