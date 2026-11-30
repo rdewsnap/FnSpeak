@@ -38,6 +38,7 @@ enum ContextReader {
         (context.textBefore, context.textAfter) = around(text, selection: selection)
         // With something selected, the full stop isn't right before what gets replaced.
         if selection.length == 0 { context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused) }
+        context.screenNames = ScreenNames.near(focused)
         return context
     }
 

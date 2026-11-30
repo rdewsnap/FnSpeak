@@ -48,6 +48,21 @@ pub fn corrections_from_edit(inserted: &str, final_text: &str) -> Vec<LearnedCor
 /// says whether a lowercase word is a real word or name, for shells that
 /// have a spelling dictionary; the built-in lists are asked first.
 pub fn fixes_from_edit(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) -> bool) -> Vec<(LearnedCorrection, FixKind)> {
+    find_fixes(inserted, final_text, is_word).into_iter().map(|f| (f.correction, f.kind)).collect()
+}
+
+/// One fix found in an edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundFix {
+    pub correction: LearnedCorrection,
+    pub kind: FixKind,
+    /// The only change in the edit, and a misheard name put right (see
+    /// [`is_name_fix`]): safe to trust on one sighting.
+    pub one_fix: bool,
+}
+
+/// [`fixes_from_edit`], also saying which fixes are a lone name fix.
+pub fn find_fixes(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) -> bool) -> Vec<FoundFix> {
     let a_spans = word_spans(inserted);
     let b_spans = word_spans(final_text);
     if a_spans.is_empty() || a_spans.len() > MAX_TOKENS || b_spans.len() > MAX_TOKENS {
@@ -62,7 +77,10 @@ pub fn fixes_from_edit(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) 
         return Vec::new();
     }
 
-    let mut out: Vec<(LearnedCorrection, FixKind)> = Vec::new();
+    // Anything else the user changed makes this an edit, not a quick fix of
+    // one misheard name.
+    let lone = hunks.len() == 1;
+    let mut out: Vec<FoundFix> = Vec::new();
     for h in hunks {
         let (old, new) = (h.a_end - h.a_start, h.b_end - h.b_start);
         if !(1..=MAX_SPAN).contains(&old) || !(1..=MAX_SPAN).contains(&new) {
@@ -78,12 +96,42 @@ pub fn fixes_from_edit(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) 
         } else {
             continue;
         };
+        let one_fix = lone && kind == FixKind::Respelling && is_name_fix(heard, corrected);
         let c = LearnedCorrection { heard: heard_key(heard), corrected: corrected.to_string() };
-        if !out.iter().any(|(o, _)| *o == c) {
-            out.push((c, kind));
+        if !out.iter().any(|o| o.correction == c) {
+            out.push(FoundFix { correction: c, kind, one_fix });
         }
     }
     out
+}
+
+/// A misheard name put right: one capitalised word that sounds like what
+/// FnSpeak wrote ("Karpathi" → "Karpathy", "kin ju" → "Corvane") and isn't
+/// itself an everyday word. Fixing "legs" to "Lags" says nothing sure about
+/// either word, so it waits for a second fix. (A fix from an everyday word,
+/// "whisper" → "Wispr", is learned as a term but never rewrites the word:
+/// see `VocabIndex::corrections`.)
+pub fn is_name_fix(heard: &str, corrected: &str) -> bool {
+    let fixed = word_spans(corrected);
+    let said = word_spans(heard);
+    if fixed.len() != 1 || !(1..=MAX_SPAN).contains(&said.len()) {
+        return false;
+    }
+    if !corrected.trim().chars().next().is_some_and(char::is_uppercase) {
+        return false;
+    }
+    // "Lags" is still the word "lags": capitals alone don't make a name.
+    let (s, e) = fixed[0];
+    if is_everyday_word(&corrected[s..e].to_lowercase()) {
+        return false;
+    }
+    let (hn, cn) = (normalize(heard), normalize(corrected));
+    // Letters only taken off the end ("Karpathi" → "Karpath") is a fix
+    // caught half typed, not a different spelling.
+    if cn.len() < hn.len() && hn.starts_with(&cn) {
+        return false;
+    }
+    cn.chars().count() >= 3 && !cn.chars().all(|c| c.is_ascii_digit()) && (hn == cn || sounds_close(&hn, &cn))
 }
 
 /// Two real words that sound the same, one swapped for the other.
@@ -350,7 +398,7 @@ pub fn is_everyday_speech(text: &str, start: usize, end: usize) -> bool {
     !(looks_like_name(heard) && !at_sentence_start(text, start))
 }
 
-fn is_everyday_word(word: &str) -> bool {
+pub(crate) fn is_everyday_word(word: &str) -> bool {
     let known = |w: &str| common_words().contains(w) || system_words().contains(w);
     if known(word) || matches!(word, "i" | "a") {
         return true;
@@ -402,11 +450,17 @@ fn is_respelling(heard: &str, corrected: &str, sentence_start: bool) -> bool {
         return !(sentence_start && rest_same);
     }
 
-    let similarity = strsim::jaro_winkler(&hn, &cn);
+    sounds_close(&hn, &cn)
+}
+
+/// Two normalized spellings of about the same length that sound alike and
+/// share most letters, or share nearly all of them.
+fn sounds_close(hn: &str, cn: &str) -> bool {
+    let similarity = strsim::jaro_winkler(hn, cn);
     let (hl, cl) = (hn.chars().count() as f64, cn.chars().count() as f64);
     let close_length = hl.min(cl) / hl.max(cl) >= 0.75;
     let dm = DoubleMetaphone::new(None);
-    let (hc, cc) = (dm.double_metaphone(&super::for_sound(&hn)), dm.double_metaphone(&super::for_sound(&cn)));
+    let (hc, cc) = (dm.double_metaphone(&super::for_sound(hn)), dm.double_metaphone(&super::for_sound(cn)));
     let sounds_alike = [hc.primary(), hc.alternate()].iter().any(|h| !h.is_empty() && (*h == cc.primary() || *h == cc.alternate()));
     close_length && ((sounds_alike && similarity >= 0.75) || similarity >= 0.9)
 }
@@ -557,6 +611,67 @@ mod tests {
         assert_eq!(rules.len(), 2);
         assert_eq!(rules.apply("You tube music and you tube’s feed"), "YouTube Music and YouTube’s feed");
         assert_eq!(rules.apply_with("you tube music", |heard, _| (heard == "you tube").then(|| "YT".into())), "YT music");
+    }
+
+    fn one_fix(inserted: &str, edited: &str) -> Vec<(String, String, bool)> {
+        find_fixes(inserted, edited, &|_| false).into_iter().map(|f| (f.correction.heard, f.correction.corrected, f.one_fix)).collect()
+    }
+
+    #[test]
+    fn a_misheard_name_fixed_once_is_a_name_fix() {
+        assert_eq!(
+            one_fix("I watched the talk Karpathi gave on tokenizers.", "I watched the talk Karpathy gave on tokenizers."),
+            [("karpathi".to_string(), "Karpathy".to_string(), true)]
+        );
+        // A name the recogniser split in two, joined back up.
+        assert_eq!(one_fix("Push the kin ju build.", "Push the Corvane build."), [("kin ju".into(), "Corvane".into(), true)]);
+        // Only the capitals were missing.
+        assert_eq!(one_fix("I dictated this with fnspeak today.", "I dictated this with FnSpeak today."), [(
+            "fnspeak".into(),
+            "FnSpeak".into(),
+            true
+        )]);
+    }
+
+    #[test]
+    fn fixes_that_are_not_name_fixes_wait_for_a_second() {
+        // Not capitalised.
+        assert_eq!(one_fix("Review the PG vector migration.", "Review the pgvector migration."), [(
+            "pg vector".into(),
+            "pgvector".into(),
+            false
+        )]);
+        // Two words in, two words out: a name, but not one word.
+        assert!(one_fix("Ask Priya Ramen about it.", "Ask Pria Raman about it.").iter().all(|f| !f.2));
+        // Several words fixed in one edit: maybe a rewording, so no shortcut.
+        let both = one_fix("Tell Kenju and Karpathi the build is green.", "Tell Corvane and Karpathy the build is green.");
+        assert_eq!(both.len(), 2);
+        assert!(both.iter().all(|f| !f.2), "{both:?}");
+    }
+
+    #[test]
+    fn a_common_word_into_another_is_never_a_name_fix() {
+        if !std::path::Path::new("/usr/share/dict/words").exists() {
+            return;
+        }
+        // "lags" is a real word, capitalised or not.
+        assert!(one_fix("My legs are tired today.", "My Lags are tired today.").iter().all(|f| !f.2));
+        // An everyday word capitalised: still the everyday word.
+        assert!(one_fix("I asked if mark could come.", "I asked if Mark could come.").iter().all(|f| !f.2));
+        // Not alike at all: a change of word.
+        assert!(one_fix("Send it to Kenju tomorrow.", "Send it to Margaret tomorrow.").iter().all(|f| !f.2));
+    }
+
+    #[test]
+    fn name_fix_rules() {
+        assert!(is_name_fix("Karpathi", "Karpathy"));
+        assert!(is_name_fix("kin ju", "Corvane"));
+        assert!(!is_name_fix("karpathi", "karpathy"));
+        assert!(!is_name_fix("Priya Ramen", "Priya Raman"));
+        assert!(!is_name_fix("Kenju", "Bob"));
+        assert!(!is_name_fix("a b c d", "Abcd"));
+        // Caught mid-fix, with the last letter backspaced.
+        assert!(!is_name_fix("Karpathi", "Karpath"));
     }
 
     #[test]

@@ -251,6 +251,12 @@ pub struct Context {
     /// that `text_before` still ends with it and that it's recent.
     #[uniffi(default)]
     pub last_insert: Option<LastInsert>,
+    /// Capitalised words seen on screen around the focused field, nearest
+    /// first, when the shell reads the field. Used to spell names already
+    /// on screen right in this dictation; never stored, and not sent to
+    /// FnSpeak Cloud.
+    #[uniffi(default)]
+    pub screen_names: Vec<String>,
 }
 
 /// A dictation the shell typed, for carrying it on in the next one.
@@ -260,6 +266,16 @@ pub struct LastInsert {
     pub text: String,
     /// Milliseconds since it was typed.
     pub age_ms: u64,
+}
+
+/// Hand the dictation's on-screen names to the vocabulary, or clear the
+/// last dictation's. They stay on this computer: a dictation whose speech
+/// or cleanup goes to a server (FnSpeak Cloud, the user's own key) gets
+/// none, since the vocabulary goes with the request.
+fn note_screen_names(p: &mut Pipeline, context: &Context) {
+    let remote = p.uses_host() || p.mode == CleanupMode::Cloud;
+    let names = if remote { &[][..] } else { &context.screen_names[..] };
+    p.vocab.set_screen_names(names);
 }
 
 impl From<Context> for DictationContext {
@@ -825,14 +841,22 @@ impl FnSpeakEngine {
     /// Transcribe and clean a clip of 16 kHz mono f32 samples.
     pub fn dictate(&self, audio: Vec<f32>, context: Context) -> Result<Dictation, FnSpeakError> {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        p.dictate(&audio, &context.into()).map(Dictation::from).map_err(dictation_err)
+        note_screen_names(&mut p, &context);
+        let result = p.dictate(&audio, &context.into());
+        // They were for this dictation only.
+        p.vocab.set_screen_names(&[]);
+        result.map(Dictation::from).map_err(dictation_err)
     }
 
     /// Start a dictation that's transcribed while it's recorded. Feed it with
     /// `push_audio` and end it with `finish_dictation` or `cancel_dictation`.
     /// Replaces a dictation that was never finished.
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
-        let session = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).begin_dictation(&context.into()).map_err(dictation_err)?;
+        let session = {
+            let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+            note_screen_names(&mut p, &context);
+            p.begin_dictation(&context.into()).map_err(dictation_err)?
+        };
         *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.watch());
         *self.dictation.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
         Ok(())
@@ -874,13 +898,17 @@ impl FnSpeakEngine {
         self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
         let session = session.ok_or_else(|| FnSpeakError::Dictation("no dictation is running".into()))?;
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        session.finish(&mut p).map(Dictation::from).map_err(dictation_err)
+        let result = session.finish(&mut p);
+        // On-screen names were for this dictation only.
+        p.vocab.set_screen_names(&[]);
+        result.map(Dictation::from).map_err(dictation_err)
     }
 
     /// Throw away the running dictation, if any.
     pub fn cancel_dictation(&self) {
         self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).vocab.set_screen_names(&[]);
     }
 
     pub fn configure_cleanup(&self, mode: Mode, local: Option<LocalModel>, cloud: Option<CloudConfig>) -> Result<(), FnSpeakError> {
@@ -1015,6 +1043,27 @@ impl FnSpeakEngine {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let learned = p.vocab.learn_from_edit(&inserted, &final_text).map_err(storage_err)?;
         Ok(learned.into_iter().map(|c| LearnedCorrection { heard: c.heard, corrected: c.corrected }).collect())
+    }
+
+    /// `learn_from_edit`, told where the fix was made: `seconds_after` from
+    /// inserting the dictation to seeing the fix (in the same field), and
+    /// whether the dictation went in raw. A lone misheard name put right
+    /// soon after, outside raw mode, applies from the next dictation on.
+    pub fn learn_from_edit_in(
+        &self,
+        inserted: String,
+        final_text: String,
+        seconds_after: Option<f64>,
+        raw: bool,
+    ) -> Result<Vec<LearnedCorrection>, FnSpeakError> {
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = vocab::FixContext { seconds_after, raw };
+        let fixes = p.vocab.learn_from_fix_in(&inserted, &final_text, &[], &ctx).map_err(storage_err)?;
+        Ok(fixes
+            .into_iter()
+            .filter(|f| f.outcome == vocab::FixOutcome::Learned)
+            .map(|f| LearnedCorrection { heard: f.correction.heard, corrected: f.correction.corrected })
+            .collect())
     }
 
     /// `learn_from_edit`, saying what came of every fix it found, and
@@ -2033,6 +2082,7 @@ mod tests {
             style: None,
             text_after: String::new(),
             last_insert: None,
+            screen_names: Vec::new(),
         }
     }
 

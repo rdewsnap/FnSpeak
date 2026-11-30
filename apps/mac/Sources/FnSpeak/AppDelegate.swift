@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onCancel = { [weak self] in self?.cancelRecording() }
         hotkeys.onHandsFree = { [weak self] in self?.overlay.show(.listening(handsFree: true)) }
         hotkeys.onSwapToRaw = { [weak self] in self?.swapToRaw() }
-        editWatcher.onEdit = { [weak self] in self?.learn(inserted: $0, edited: $1) }
+        editWatcher.onEdit = { [weak self] in self?.learn($0) }
         notes.start(engine: engine, toggleMic: { [weak self] in self?.toggleNoteDictation() },
                     cancelMic: { [weak self] in
                         self?.hotkeys.recordingEnded()
@@ -478,12 +478,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TextInserter.replacePrevious(last.text.count, with: raw)
         lastInsert = (raw, last.appId, raw)
         InsertionMemory.forget()
-        if prefs.learnFromCorrections { editWatcher.watch(raw) }
+        if prefs.learnFromCorrections { editWatcher.watch(raw, raw: true) }
     }
 
-    private func learn(inserted: String, edited: String) {
+    private func learn(_ edit: EditWatcher.Edit) {
         guard prefs.learnFromCorrections else { return }
-        engine.learnFromEdit(inserted: inserted, edited: edited) { [weak self] learned in
+        engine.learnFromEdit(edit) { [weak self] learned in
             guard let self, !learned.isEmpty, self.overlay.isIdle else { return }
             let names = learned.map(\.corrected).joined(separator: ", ")
             self.overlay.showLearned("Learned \(names)") { [weak self] in self?.engine.forget(learned) }

@@ -9,26 +9,40 @@ import ApplicationServices
 /// region go to `onEdit` so the engine can learn the spelling.
 ///
 /// Only the dictated region is compared, nothing is stored or logged, and
-/// each dictation is reported at most once.
+/// each dictation is reported at most once. Password fields and excluded
+/// apps are never watched.
+///
+/// A chat box empties the moment the user presses Return, often within a
+/// few seconds of fixing a word. So small fields are looked at twice a second,
+/// and when the dictation vanishes the last edit that held still is taken
+/// as the fix (see `EditTracker`).
 final class EditWatcher {
-    var onEdit: ((_ inserted: String, _ edited: String) -> Void)?
+    struct Edit {
+        let inserted: String
+        let edited: String
+        /// From inserting the dictation to first seeing the fix.
+        let secondsAfter: TimeInterval
+        /// The dictation went in raw, with no cleanup.
+        let raw: Bool
+    }
 
-    /// First look after the user has had a moment to fix things.
+    var onEdit: ((Edit) -> Void)?
+
+    /// First settled look after the user has had a moment to fix things.
     private let firstCheck: TimeInterval = 8
     private let checkEvery: TimeInterval = 4
     private let giveUpAfter: TimeInterval = 120
-    /// Edits reaching further than this outside the dictation are other work.
-    private let maxSpill = 200
+    /// Fields up to this many UTF-16 units are read at every tick; bigger
+    /// ones (documents) only at the settled looks.
+    private let quickLookLimit = 20_000
+    private let tickEvery: TimeInterval = 0.5
 
     private struct Watch {
         let element: AXUIElement
-        /// The field right after insertion, and where the dictation sits in it.
-        let original: [UInt16]
-        let start: Int
-        let end: Int
+        var tracker: EditTracker
         let insertedAt: Date
+        let raw: Bool
         var lastCheck: Date
-        var lastRegion: [UInt16]?
         var away = false
     }
 
@@ -50,16 +64,19 @@ final class EditWatcher {
     }
 
     /// Start watching `text`, which was just inserted into the focused field.
-    func watch(_ text: String) {
+    /// `raw` says it went in without cleanup, so the swap to raw passes true.
+    func watch(_ text: String, raw: Bool = false) {
         stop()
         generation += 1
         let current = generation
         let needle = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return }
+        let prefs = Preferences.shared
+        let rawMode = raw || (prefs.runsOn != "cloud" && prefs.mode == "raw")
         // Pasting lands asynchronously; look once the app has caught up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, self.generation == current else { return }
-            self.snapshot(needle)
+            self.snapshot(needle, raw: rawMode)
         }
     }
 
@@ -68,7 +85,8 @@ final class EditWatcher {
         check(final: true, force: true)
     }
 
-    private func snapshot(_ needle: String) {
+    private func snapshot(_ needle: String, raw: Bool) {
+        if let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Preferences.shared.excludedApps.contains(app) { return }
         guard let element = ContextReader.focusedTextElement(), let value = ContextReader.value(of: element) else { return }
         let field = value as NSString
         guard field.length < 200_000 else { return }
@@ -80,19 +98,17 @@ final class EditWatcher {
         let now = Date()
         watch = Watch(
             element: element,
-            original: Array(value.utf16),
-            start: found.location,
-            end: found.location + found.length,
+            tracker: EditTracker(original: Array(value.utf16), start: found.location, end: found.location + found.length),
             insertedAt: now,
-            lastCheck: now,
-            lastRegion: nil
+            raw: raw,
+            lastCheck: now
         )
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: tickEvery, repeats: true) { [weak self] _ in self?.tick() }
     }
 
     private func tick() {
-        guard let w = watch else { return stop() }
+        guard var w = watch else { return stop() }
         let age = Date().timeIntervalSince(w.insertedAt)
         if age >= giveUpAfter { return check(final: true, force: true) }
         let focused = ContextReader.focusedTextElement()
@@ -103,7 +119,17 @@ final class EditWatcher {
             if away { check(final: false, force: true) }
             return
         }
-        if !away && age >= firstCheck && Date().timeIntervalSince(w.lastCheck) >= checkEvery {
+        guard !away else { return }
+        if w.tracker.original.count <= quickLookLimit, let value = ContextReader.value(of: w.element) {
+            let units = Array(value.utf16)
+            if units.count <= quickLookLimit * 2 {
+                let edit = w.tracker.look(units, at: age)
+                watch = w
+                if let edit { return report(edit, raw: w.raw) }
+                if w.tracker.done { return stop() }
+            }
+        }
+        if age >= firstCheck && Date().timeIntervalSince(w.lastCheck) >= checkEvery {
             check(final: false, force: false)
         }
     }
@@ -114,46 +140,23 @@ final class EditWatcher {
     private func check(final: Bool, force: Bool) {
         guard var w = watch else { return }
         defer { if final { stop() } }
-        guard let value = ContextReader.value(of: w.element) else { return stop() }
+        guard let value = ContextReader.value(of: w.element) else {
+            // The field went away (a sent message's box can be replaced):
+            // the last edit that held still is still the fix.
+            if let edit = w.tracker.lastStableEdit { report(edit, raw: w.raw) } else { stop() }
+            return
+        }
         w.lastCheck = Date()
-
         let now = Array(value.utf16)
-        guard let (inserted, edited) = region(of: w, in: now) else {
-            watch = w
-            return
-        }
-        if inserted == edited {
-            watch = w
-            return
-        }
-        if !force && edited != w.lastRegion {
-            w.lastRegion = edited
-            watch = w
-            return
-        }
-        stop()
-        let a = String(decoding: inserted, as: UTF16.self)
-        let b = String(decoding: edited, as: UTF16.self)
-        onEdit?(a, b)
+        let age = Date().timeIntervalSince(w.insertedAt)
+        let edit = force ? w.tracker.final(now, at: age) : w.tracker.settled(now, at: age)
+        watch = w
+        if let edit { report(edit, raw: w.raw) } else if w.tracker.done { stop() }
     }
 
-    /// The dictated region before and after editing: whatever lies between the
-    /// unchanged text in front of it and the unchanged text behind it.
-    private func region(of w: Watch, in now: [UInt16]) -> ([UInt16], [UInt16])? {
-        let old = w.original
-        var prefix = 0
-        while prefix < min(old.count, now.count, w.start), old[prefix] == now[prefix] { prefix += 1 }
-        var suffix = 0
-        let tail = old.count - w.end
-        while suffix < min(tail, now.count - prefix), old[old.count - 1 - suffix] == now[now.count - 1 - suffix] { suffix += 1 }
-        guard w.start - prefix <= maxSpill, tail - suffix <= maxSpill else { return nil }
-
-        let inserted = Array(old[prefix..<(old.count - suffix)])
-        var edited = Array(now[prefix..<(now.count - suffix)])
-        // Anything typed after the dictation is new writing, not a fix.
-        let cap = inserted.count * 2 + maxSpill
-        if edited.count > cap { edited = Array(edited[..<cap]) }
-        return (inserted, edited)
+    private func report(_ edit: EditTracker.Edit, raw: Bool) {
+        stop()
+        onEdit?(Edit(inserted: edit.inserted, edited: edit.edited, secondsAfter: edit.secondsAfter, raw: raw))
     }
 
     private func stop() {

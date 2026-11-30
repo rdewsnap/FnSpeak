@@ -193,6 +193,7 @@ fn context() -> Context {
         url: None,
         text_before: String::new(),
         style: None,
+        screen_names: Vec::new(),
     }
 }
 

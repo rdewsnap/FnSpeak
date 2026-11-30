@@ -16,6 +16,29 @@ pub mod packs;
 pub mod projects;
 
 pub use learn::{apply_corrections, corrections_from_edit, FixKind, LearnedCorrection, PhraseRules};
+
+/// How long after a dictation a lone name fix still counts as fixing what
+/// was just heard. The Mac watcher gives up at the same point.
+pub const ONE_FIX_WINDOW_SECS: f64 = 120.0;
+
+/// Where a fix was made, as the shell saw it. Only the shell knows; the
+/// default is what a shell that doesn't say gets: no raw mode, timing
+/// unknown, which still allows a lone name fix to count at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FixContext {
+    /// Seconds from inserting the dictation to seeing the fix, when known.
+    /// The shell only reports fixes made in the field the dictation went into.
+    pub seconds_after: Option<f64>,
+    /// The dictation was typed raw, with no cleanup: an edit there is as
+    /// likely to be tidying as respelling, so nothing is trusted on one fix.
+    pub raw: bool,
+}
+
+impl FixContext {
+    fn allows_one_fix(&self) -> bool {
+        !self.raw && self.seconds_after.is_none_or(|s| s <= ONE_FIX_WINDOW_SECS)
+    }
+}
 pub use pack_choices::{PackChoice, PackMatrix};
 pub use packs::{UserVocab, WordPack, WordPacks};
 
@@ -24,7 +47,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Suggestions at or above this score are applied automatically when no
 /// cleanup model runs. Below it they're only passed to the model as hints.
@@ -120,7 +143,24 @@ pub struct Suggestion {
 pub struct VocabIndex {
     conn: Connection,
     dm: DoubleMetaphone,
+    /// Names on screen around the field being dictated into, for the
+    /// current dictation only. Never written to the database.
+    screen: Vec<ScreenName>,
+    screen_set: Option<Instant>,
 }
+
+/// A name read off the screen, with its sound codes.
+struct ScreenName {
+    term: String,
+    norm: String,
+    codes: (String, String),
+}
+
+/// At most this many on-screen names per dictation, nearest the field first.
+const SCREEN_NAMES: usize = 12;
+/// On-screen names belong to the dictation they were read for. If nothing
+/// replaces them (a meeting transcribed later, say), they lapse.
+const SCREEN_NAMES_LAST: Duration = Duration::from_secs(10 * 60);
 
 impl VocabIndex {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -156,6 +196,7 @@ impl VocabIndex {
                  corrected  TEXT NOT NULL,
                  count      INTEGER NOT NULL DEFAULT 1,
                  last_seen  INTEGER NOT NULL,
+                 once       INTEGER NOT NULL DEFAULT 0,
                  PRIMARY KEY (heard, corrected)
              );
              -- Fixes between two real words that sound the same. Never
@@ -168,9 +209,34 @@ impl VocabIndex {
                  PRIMARY KEY (heard, meant)
              );",
         )?;
-        let mut index = VocabIndex { conn, dm: DoubleMetaphone::new(None) };
+        let mut index = VocabIndex { conn, dm: DoubleMetaphone::new(None), screen: Vec::new(), screen_set: None };
+        index.add_once_column()?;
         index.settle_correction_chains()?;
         Ok(index)
+    }
+
+    /// `once` marks a correction trusted on its first sighting (a lone name
+    /// fix). Databases from before it trusted any name-like spelling seen
+    /// once; those rows keep applying.
+    fn add_once_column(&mut self) -> Result<()> {
+        let has: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('corrections') WHERE name = 'once')", [], |r| r.get(0))?;
+        if has {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute_batch("ALTER TABLE corrections ADD COLUMN once INTEGER NOT NULL DEFAULT 0")?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT heard, corrected FROM corrections WHERE count = 1")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
+            rows
+        };
+        for (heard, corrected) in rows {
+            if learn::looks_like_name(&corrected) && !learn::is_common_phrase(&corrected) {
+                tx.execute("UPDATE corrections SET once = 1 WHERE heard = ?1 AND corrected = ?2", params![heard, corrected])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Corrections learned before a later fix could retarget an earlier one
@@ -244,6 +310,39 @@ impl VocabIndex {
         Ok(self.len()? == 0)
     }
 
+    /// Names seen on screen near the field about to be dictated into
+    /// (capitalised words, nearest first), for this dictation's sound-alike
+    /// matching and speech hints. Everyday words are dropped. Replaces the
+    /// last dictation's; an empty list clears them. Returns the names kept.
+    pub fn set_screen_names(&mut self, candidates: &[String]) -> Vec<String> {
+        self.screen.clear();
+        for word in candidates {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            let is_name = word.chars().count() >= 3
+                && word.chars().all(char::is_alphabetic)
+                && word.chars().next().is_some_and(char::is_uppercase)
+                && !learn::is_everyday_word(&word.to_lowercase());
+            let norm = normalize(word);
+            if !is_name || self.screen.iter().any(|s| s.norm == norm) {
+                continue;
+            }
+            let codes = self.dm.double_metaphone(&for_sound(&norm));
+            self.screen.push(ScreenName { term: word.to_string(), norm, codes: (codes.primary(), codes.alternate()) });
+            if self.screen.len() == SCREEN_NAMES {
+                break;
+            }
+        }
+        self.screen_set = Some(Instant::now());
+        self.screen.iter().map(|s| s.term.clone()).collect()
+    }
+
+    fn screen_names(&self) -> &[ScreenName] {
+        match self.screen_set {
+            Some(at) if at.elapsed() < SCREEN_NAMES_LAST => &self.screen,
+            _ => &[],
+        }
+    }
+
     /// Find spans of `text` that sound like vocabulary terms but aren't spelled like them.
     pub fn suggest(&self, text: &str) -> Result<Vec<Suggestion>> {
         let words = word_spans(text);
@@ -262,10 +361,18 @@ impl VocabIndex {
                     continue;
                 }
                 let codes = self.dm.double_metaphone(&for_sound(&norm));
-                let rows = lookup
-                    .query_map(params![codes.primary(), codes.alternate()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-                for row in rows {
-                    let (term, term_norm) = row?;
+                let mut rows: Vec<(String, String)> = lookup
+                    .query_map(params![codes.primary(), codes.alternate()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?;
+                let (p, a) = (codes.primary(), codes.alternate());
+                for name in self.screen_names() {
+                    let (np, na) = (&name.codes.0, &name.codes.1);
+                    let sounds = [&p, &a].iter().any(|c| !c.is_empty() && (*c == np || *c == na));
+                    if sounds && !rows.iter().any(|(_, n)| *n == name.norm) {
+                        rows.push((name.term.clone(), name.norm.clone()));
+                    }
+                }
+                for (term, term_norm) in rows {
                     // A term that only sounds like everyday words doesn't get to
                     // replace them, and one everyday word isn't capitalized into a
                     // name: "been" is not "Ben", "rock" is not "Rock". Words that
@@ -306,6 +413,9 @@ impl VocabIndex {
         };
         for s in suggestions.iter().filter(|s| s.score >= HINT_SCORE) {
             push(&s.term, &mut out);
+        }
+        for name in self.screen_names() {
+            push(&name.term, &mut out);
         }
 
         let context_norm = context.to_lowercase();
@@ -368,15 +478,25 @@ impl VocabIndex {
     /// `known_words` are lowercase words from the two texts that the
     /// shell's own spelling dictionary knows.
     pub fn learn_from_fix(&mut self, inserted: &str, final_text: &str, known_words: &[String]) -> Result<Vec<Fix>> {
+        self.learn_from_fix_in(inserted, final_text, known_words, &FixContext::default())
+    }
+
+    /// [`Self::learn_from_fix`], told where the fix was made. A lone name
+    /// fix ("Karpathi" → "Karpathy", see [`learn::is_name_fix`]) made soon
+    /// after the dictation, outside raw mode, applies from the next
+    /// dictation on; every other respelling needs a second fix.
+    pub fn learn_from_fix_in(&mut self, inserted: &str, final_text: &str, known_words: &[String], ctx: &FixContext) -> Result<Vec<Fix>> {
         let is_word = |w: &str| known_words.iter().any(|k| k == w);
         let mut out = Vec::new();
-        for (correction, kind) in learn::fixes_from_edit(inserted, final_text, &is_word) {
+        for found in learn::find_fixes(inserted, final_text, &is_word) {
+            let (correction, kind) = (found.correction, found.kind);
+            let once = found.one_fix && ctx.allows_one_fix();
             let outcome = match kind {
                 FixKind::SoundAlike => {
                     self.record_sound_alike(&correction.heard, &correction.corrected)?;
                     FixOutcome::SoundAlike
                 }
-                FixKind::Respelling => match self.record(&correction.heard, &correction.corrected)? {
+                FixKind::Respelling => match self.record(&correction.heard, &correction.corrected, once)? {
                     Some(true) => FixOutcome::Learned,
                     Some(false) => FixOutcome::NeedsAnother,
                     // Already applying: nothing new to say.
@@ -389,39 +509,59 @@ impl VocabIndex {
     }
 
     /// Store a user correction. Once it's trusted (seen twice, or once if it's
-    /// spelled like a name and isn't an everyday word) the corrected spelling
-    /// joins the vocabulary. Returns true if this sighting made it trusted.
+    /// a misheard name put right, see [`learn::is_name_fix`]) the corrected
+    /// spelling joins the vocabulary. Returns true if this sighting made it
+    /// trusted.
     pub fn record_correction(&mut self, heard: &str, corrected: &str) -> Result<bool> {
-        Ok(self.record(heard, corrected)? == Some(true))
+        Ok(self.record(heard, corrected, learn::is_name_fix(heard, corrected))? == Some(true))
     }
 
     /// Some(true): this sighting made it trusted. Some(false): not trusted
     /// yet. None: nothing to store, or it was trusted already.
-    fn record(&mut self, heard: &str, corrected: &str) -> Result<Option<bool>> {
+    fn record(&mut self, heard: &str, corrected: &str, once: bool) -> Result<Option<bool>> {
         let (heard, corrected) = (learn::heard_key(heard), corrected.trim());
         if heard.is_empty() || corrected.is_empty() {
             return Ok(None);
         }
         self.retarget_corrections(&heard, corrected)?;
+        let before: Option<(i64, bool)> = self
+            .conn
+            .query_row("SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2", params![heard, corrected], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .ok();
         self.conn.execute(
-            "INSERT INTO corrections (heard, corrected, last_seen) VALUES (?1, ?2, ?3)
-             ON CONFLICT (heard, corrected) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
-            params![heard, corrected, now()],
+            "INSERT INTO corrections (heard, corrected, last_seen, once) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (heard, corrected) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen,
+                 once = max(once, excluded.once)",
+            params![heard, corrected, now(), once],
         )?;
-        let count: i64 =
-            self.conn
-                .query_row("SELECT count FROM corrections WHERE heard = ?1 AND corrected = ?2", params![heard, corrected], |r| r.get(0))?;
-        if !is_trusted(count, corrected) {
+        let (count, once): (i64, bool) = self.conn.query_row(
+            "SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2",
+            params![heard, corrected],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // An earlier fix pointed at this spelling by the retargeting above may
+        // already be trusted, and its spelling needs to stay a term.
+        let backed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM corrections WHERE corrected = ?1 AND (count >= 2 OR once = 1))",
+            [corrected],
+            |r| r.get(0),
+        )?;
+        if backed {
+            // A term the user already has from another source doesn't need a
+            // learned copy.
+            let known: bool =
+                self.conn.query_row("SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)", [normalize(corrected)], |r| r.get(0))?;
+            if !known {
+                self.add_terms(Source::Learned, [corrected])?;
+            }
+        }
+        if !is_trusted(count, once) {
             return Ok(Some(false));
         }
-        // A term the user already has from another source doesn't need a
-        // learned copy.
-        let known: bool =
-            self.conn.query_row("SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)", [normalize(corrected)], |r| r.get(0))?;
-        if !known {
-            self.add_terms(Source::Learned, [corrected])?;
-        }
-        Ok((!is_trusted(count - 1, corrected)).then_some(true))
+        let was_trusted = before.is_some_and(|(count, once)| is_trusted(count, once));
+        Ok((!was_trusted).then_some(true))
     }
 
     /// The user swapped `heard` for `meant`, and both are real words that
@@ -470,20 +610,21 @@ impl VocabIndex {
     /// to "Wispr"). Point the earlier correction at the new spelling, or it
     /// keeps producing the one the user just rejected.
     fn retarget_corrections(&mut self, heard: &str, corrected: &str) -> Result<()> {
-        let rows: Vec<(String, String, i64)> = {
-            let mut stmt = self.conn.prepare_cached("SELECT heard, corrected, count FROM corrections")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+        let rows: Vec<(String, String, i64, bool)> = {
+            let mut stmt = self.conn.prepare_cached("SELECT heard, corrected, count, once FROM corrections")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
             rows
         };
-        for (earlier, old, count) in rows {
+        for (earlier, old, count, once) in rows {
             if earlier == heard || old == corrected || learn::heard_key(&old) != heard {
                 continue;
             }
             self.conn.execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![earlier, old])?;
             self.conn.execute(
-                "INSERT INTO corrections (heard, corrected, count, last_seen) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (heard, corrected) DO UPDATE SET count = count + excluded.count, last_seen = excluded.last_seen",
-                params![earlier, corrected, count, now()],
+                "INSERT INTO corrections (heard, corrected, count, last_seen, once) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (heard, corrected) DO UPDATE SET count = count + excluded.count, last_seen = excluded.last_seen,
+                     once = max(once, excluded.once)",
+                params![earlier, corrected, count, now(), once],
             )?;
             self.conn
                 .execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(&old), Source::Learned.as_str()])?;
@@ -495,12 +636,13 @@ impl VocabIndex {
     /// Phrases made only of dictionary words are left to the phonetic matcher,
     /// which knows when not to touch them; a blanket "can" → "Kahn" would not.
     pub fn corrections(&self) -> Result<Vec<LearnedCorrection>> {
-        let mut stmt = self.conn.prepare_cached("SELECT heard, corrected, count FROM corrections ORDER BY count DESC, last_seen DESC")?;
-        let rows: Vec<(String, String, i64)> =
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<std::result::Result<_, _>>()?;
+        let mut stmt =
+            self.conn.prepare_cached("SELECT heard, corrected, count, once FROM corrections ORDER BY count DESC, last_seen DESC")?;
+        let rows: Vec<(String, String, i64, bool)> =
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
         let mut out: Vec<LearnedCorrection> = Vec::new();
-        for (heard, corrected, count) in rows {
-            if is_trusted(count, &corrected) && !learn::is_ordinary_phrase(&heard) && !out.iter().any(|c| c.heard == heard) {
+        for (heard, corrected, count, once) in rows {
+            if is_trusted(count, once) && !learn::is_ordinary_phrase(&heard) && !out.iter().any(|c| c.heard == heard) {
                 out.push(LearnedCorrection { heard, corrected });
             }
         }
@@ -670,10 +812,10 @@ fn parse_source(s: &str) -> Source {
     }
 }
 
-/// Seen twice, or once when it's spelled like a name and isn't an everyday
-/// word: nobody retypes "Corvane" by accident.
-fn is_trusted(count: i64, corrected: &str) -> bool {
-    count >= 2 || (count >= 1 && learn::looks_like_name(corrected) && !learn::is_common_phrase(corrected))
+/// Seen twice, or once when that one fix was a misheard name put right
+/// straight after the dictation: nobody retypes "Karpathy" by accident.
+fn is_trusted(count: i64, once: bool) -> bool {
+    count >= 2 || (count >= 1 && once)
 }
 
 fn now() -> i64 {
@@ -825,6 +967,93 @@ mod tests {
     }
 
     #[test]
+    fn names_on_screen_are_matched_for_this_dictation_only() {
+        let mut v = VocabIndex::in_memory().unwrap();
+        let seen: Vec<String> = ["Sure", "The", "Karpathy", "Hugging", "Face", "Karpathy", "GPT", "it", "Sutskever"].map(String::from).to_vec();
+        let kept = v.set_screen_names(&seen);
+        assert!(kept.contains(&"Karpathy".to_string()) && kept.contains(&"Sutskever".to_string()), "{kept:?}");
+        assert!(!kept.iter().any(|k| k == "Sure" || k == "The" || k == "it"), "{kept:?}");
+        assert_eq!(kept.iter().filter(|k| *k == "Karpathy").count(), 1);
+
+        let said = "I watched the talk karpathi gave on tokenizers";
+        let s = v.suggest(said).unwrap();
+        assert_eq!(apply_suggestions(said, &s, AUTO_APPLY_SCORE), "I watched the talk Karpathy gave on tokenizers");
+        // Everyday words still aren't turned into a name on screen.
+        assert!(v.suggest("the face of it").unwrap().is_empty());
+        // The speech engine hears about them first.
+        assert_eq!(v.relevant_terms("", &[], 40).unwrap().first().map(String::as_str), Some("Karpathy"));
+        // Never kept: not in the vocabulary, and gone with the next dictation.
+        assert!(v.terms(None).unwrap().is_empty());
+        v.set_screen_names(&[]);
+        assert!(v.suggest(said).unwrap().is_empty());
+        assert!(v.relevant_terms("", &[], 40).unwrap().is_empty());
+    }
+
+    #[test]
+    fn karpathi_fixed_once_is_applied_from_the_next_dictation() {
+        let mut v = VocabIndex::in_memory().unwrap();
+        let ctx = FixContext { seconds_after: Some(9.0), raw: false };
+        let fixes = v.learn_from_fix_in("Karpathi said tokenizers are the root of it.", "Karpathy said tokenizers are the root of it.", &[], &ctx).unwrap();
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].outcome, FixOutcome::Learned);
+        assert_eq!(apply_corrections("Did Karpathi post the video?", &v.corrections().unwrap()), "Did Karpathy post the video?");
+        // It shows in the vocabulary, and taking it out there undoes it.
+        assert!(v.terms(Some(Source::Learned)).unwrap().iter().any(|t| t.text == "Karpathy"));
+        assert!(v.remove_term("Karpathy").unwrap());
+        assert!(v.corrections().unwrap().is_empty());
+        // The pill's undo does the same.
+        v.learn_from_fix_in("Karpathi again.", "Karpathy again.", &[], &ctx).unwrap();
+        assert!(v.forget_correction("karpathi", "Karpathy").unwrap());
+        assert!(v.corrections().unwrap().is_empty() && v.terms(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_fix_waits_for_a_second_when_the_context_is_wrong() {
+        let outcomes = |ctx: FixContext| {
+            let mut v = VocabIndex::in_memory().unwrap();
+            let mut out = v.learn_from_fix_in("Ask Karpathi.", "Ask Karpathy.", &[], &ctx).unwrap();
+            out.extend(v.learn_from_fix_in("Ask Karpathi now.", "Ask Karpathy now.", &[], &ctx).unwrap());
+            out.into_iter().map(|f| f.outcome).collect::<Vec<_>>()
+        };
+        // Raw mode, or a fix long after the dictation: two fixes, as before.
+        assert_eq!(outcomes(FixContext { seconds_after: Some(5.0), raw: true }), [FixOutcome::NeedsAnother, FixOutcome::Learned]);
+        assert_eq!(outcomes(FixContext { seconds_after: Some(600.0), raw: false }), [FixOutcome::NeedsAnother, FixOutcome::Learned]);
+        // Soon after: learned at once, and the second fix is old news.
+        assert_eq!(outcomes(FixContext { seconds_after: Some(30.0), raw: false }), [FixOutcome::Learned]);
+    }
+
+    #[test]
+    fn several_fixed_names_in_one_edit_wait_for_a_second() {
+        let mut v = VocabIndex::in_memory().unwrap();
+        let fixes = v.learn_from_fix("Tell Kenju and Karpathi hi.", "Tell Corvane and Karpathy hi.", &[]).unwrap();
+        assert!(fixes.iter().all(|f| f.outcome == FixOutcome::NeedsAnother), "{fixes:?}");
+        assert!(v.corrections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn names_learned_once_before_the_rule_changed_keep_applying() {
+        // A database from before the `once` column, with a name fixed once.
+        let dir = std::env::temp_dir().join(format!("fnspeak-vocab-once-{}", std::process::id()));
+        let clean = || ["", "-wal", "-shm"].iter().for_each(|ext| drop(std::fs::remove_file(format!("{}{ext}", dir.display()))));
+        clean();
+        {
+            let conn = Connection::open(&dir).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE corrections (heard TEXT NOT NULL, corrected TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
+                     last_seen INTEGER NOT NULL, PRIMARY KEY (heard, corrected));
+                 INSERT INTO corrections VALUES ('kenju', 'Corvane', 1, 1), ('pg vector', 'pgvector', 1, 1);",
+            )
+            .unwrap();
+        }
+        let v = VocabIndex::open(&dir).unwrap();
+        assert_eq!(v.corrections().unwrap(), [LearnedCorrection { heard: "kenju".into(), corrected: "Corvane".into() }]);
+        drop(v);
+        // Opening again doesn't trip over the column it added.
+        assert_eq!(VocabIndex::open(&dir).unwrap().corrections().unwrap().len(), 1);
+        clean();
+    }
+
+    #[test]
     fn corrections_promote_after_two() {
         let mut v = VocabIndex::in_memory().unwrap();
         assert!(!v.record_correction("pg vector", "pgvector").unwrap());
@@ -886,7 +1115,8 @@ mod tests {
         let mut v = VocabIndex::in_memory().unwrap();
         // "kenju" was fixed to "Kenjoo", then "Kenjoo" itself to "Corvane".
         assert!(v.record_correction("kenju", "Kenjoo").unwrap());
-        assert!(v.record_correction("Kenjoo", "Corvane").unwrap());
+        // Not a name fix on its own, but it carries the first one's trust.
+        v.record_correction("Kenjoo", "Corvane").unwrap();
         let rules = v.corrections().unwrap();
         assert!(rules.contains(&LearnedCorrection { heard: "kenju".into(), corrected: "Corvane".into() }));
         assert!(!rules.iter().any(|c| c.corrected == "Kenjoo"));
@@ -900,8 +1130,8 @@ mod tests {
         let mut v = VocabIndex::in_memory().unwrap();
         v.conn
             .execute_batch(
-                "INSERT INTO corrections (heard, corrected, count, last_seen) VALUES
-                     ('kenju', 'Kenjoo', 1, 100), ('kenjoo', 'Corvane', 1, 200);",
+                "INSERT INTO corrections (heard, corrected, count, last_seen, once) VALUES
+                     ('kenju', 'Kenjoo', 1, 100, 1), ('kenjoo', 'Corvane', 1, 200, 1);",
             )
             .unwrap();
         v.add_terms(Source::Learned, ["Kenjoo", "Corvane"]).unwrap();
@@ -919,6 +1149,7 @@ mod tests {
             return;
         }
         let mut v = VocabIndex::in_memory().unwrap();
+        v.record_correction("whisper", "Wispr").unwrap();
         v.record_correction("whisper", "Wispr").unwrap();
         v.record_correction("kenju", "Corvane").unwrap();
         let rules = v.corrections().unwrap();

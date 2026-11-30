@@ -403,10 +403,10 @@ final class EngineController: ObservableObject {
     }
 
     /// Learn from the user editing a dictation; completes with what was learned.
-    func learnFromEdit(inserted: String, edited: String, completion: @escaping ([LearnedCorrection]) -> Void) {
+    func learnFromEdit(_ edit: EditWatcher.Edit, completion: @escaping ([LearnedCorrection]) -> Void) {
         guard let engine else { return }
         queue.async {
-            let learned = (try? engine.learnFromEdit(inserted: inserted, finalText: edited)) ?? []
+            let learned = (try? engine.learnFromEditIn(inserted: edit.inserted, finalText: edit.edited, secondsAfter: edit.secondsAfter, raw: edit.raw)) ?? []
             DispatchQueue.main.async { completion(learned) }
         }
     }
