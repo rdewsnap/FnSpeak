@@ -222,7 +222,7 @@ private struct UpcomingListRow: View {
             HStack(spacing: Theme.Space.xs) {
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                 Spacer(minLength: Theme.Space.xs)
-                // In a narrow column, Join shrinks to the call app's icon.
+                // In a narrow column, Join shrinks to the call's logo, app icon or camera.
                 ViewThatFits(in: .horizontal) {
                     buttons(actions, compact: false)
                     buttons(actions, compact: true)
@@ -237,10 +237,8 @@ private struct UpcomingListRow: View {
             if actions.join, let url = meeting.joinURL {
                 Button { NSWorkspace.shared.open(url) } label: {
                     HStack(spacing: Theme.Space.xs) {
-                        if let icon = meeting.serviceIcon {
-                            Image(nsImage: icon).resizable().interpolation(.high).frame(width: 14, height: 14)
-                        }
-                        if !compact || meeting.serviceIcon == nil { Text("Join") }
+                        ServiceLogo.Icon(image: meeting.serviceIcon, service: meeting.service, size: 14)
+                        if !compact { Text("Join") }
                     }
                 }
                 .buttonStyle(KitButtonStyle(kind: .secondary, size: .small))

@@ -18,7 +18,8 @@ struct UpcomingMeeting: Equatable, Identifiable {
     /// "Zoom", "Google Meet"… for the button, or nil without a link.
     var service: String? { joinURL.flatMap(JoinLink.service) }
 
-    /// The icon of the app the call opens in, or nil without a link.
+    /// The service's logo or its app's icon, or nil (the plain camera)
+    /// without a link or for a service FnSpeak has neither for.
     var serviceIcon: NSImage? { joinURL.flatMap(JoinLink.icon) }
 
     func isNow(at now: Date = Date()) -> Bool { start <= now.addingTimeInterval(60) && end > now }
@@ -126,13 +127,6 @@ enum JoinLink {
         return name.isEmpty ? nil : name
     }
 
-    /// A web address for a service that runs in the browser, so the icon of
-    /// whatever opens it (the browser) can be found.
-    static func webAddress(forService service: String) -> URL? {
-        guard let host = hosts.first(where: { $0.name == service && !$0.match.contains("zoom") })?.match else { return nil }
-        return URL(string: "https://" + host)
-    }
-
     /// The service a detected call is named after, for its icon. Only a call
     /// off the calendar (id "call-…") is named "<service> call" by FnSpeak; a
     /// calendar event's title is whatever someone typed.
@@ -140,24 +134,11 @@ enum JoinLink {
         id.hasPrefix("call-") ? service(fromCallTitle: title) : nil
     }
 
-    /// The icon for a service by name: its own app when installed, the
-    /// browser for a web service, else a running call app with that name
-    /// ("zoom.us"). Never just any app that happens to share the name.
+    /// What a service is shown with, by name ("Zoom", or "zoom.us" from a
+    /// call named after its app): see `ServiceLogo`. Nil means the plain
+    /// camera; never the browser a web call runs in.
     static func icon(forService service: String) -> NSImage? {
-        if let hit = icons[service] { return hit }
-        let workspace = NSWorkspace.shared
-        var image: NSImage?
-        if let app = apps[service]?.lazy.compactMap({ workspace.urlForApplication(withBundleIdentifier: $0) }).first {
-            image = workspace.icon(forFile: app.path)
-        } else if let url = webAddress(forService: service), let app = workspace.urlForApplication(toOpen: url) {
-            image = workspace.icon(forFile: app.path)
-        } else {
-            image = workspace.runningApplications.first {
-                $0.localizedName == service && MeetingDetector.callApps.contains($0.bundleIdentifier ?? "")
-            }?.icon
-        }
-        if let image { icons[service] = image }
-        return image
+        ServiceLogo.image(forService: service)
     }
 
     static func service(_ url: URL) -> String? {
@@ -165,31 +146,12 @@ enum JoinLink {
         return hosts.first { lower.contains($0.match) }?.name
     }
 
-    /// Desktop apps that open each service's calls, newest bundle id first.
-    private static let apps: [String: [String]] = [
-        "Zoom": ["us.zoom.xos"],
-        "Teams": ["com.microsoft.teams2", "com.microsoft.teams"],
-        "Webex": ["Cisco-Systems.Spark"],
-        "FaceTime": ["com.apple.FaceTime"],
-        "Chime": ["com.amazon.Amazon-Chime"],
-        "Slack": ["com.tinyspeck.slackmacgap"],
-    ]
-    private static var icons: [String: NSImage] = [:]
-
-    /// The icon of whatever opens this call on this Mac: the service's own
-    /// app when it's installed, otherwise the app the link opens in (the
-    /// browser, for Google Meet). Taken from the apps already on the Mac, so
-    /// FnSpeak ships no one else's logo.
+    /// What a call link is shown with: the service's bundled logo, else its
+    /// desktop app's icon when that's on this Mac, else nil for the plain
+    /// camera. Never the app the link opens in, which for a web service is
+    /// the browser.
     static func icon(for url: URL) -> NSImage? {
-        let service = service(url) ?? ""
-        if let hit = icons[service] { return hit }
-        let workspace = NSWorkspace.shared
-        let app = apps[service]?.lazy.compactMap { workspace.urlForApplication(withBundleIdentifier: $0) }.first
-            ?? workspace.urlForApplication(toOpen: url)
-        guard let app else { return nil }
-        let image = workspace.icon(forFile: app.path)
-        icons[service] = image
-        return image
+        ServiceLogo.image(forService: service(url))
     }
 }
 
@@ -346,7 +308,10 @@ final class UpcomingMeetings: ObservableObject {
             meetings = [UpcomingMeeting(id: "preview", title: "Weekly sync", start: Date().addingTimeInterval(8 * 60),
                                         end: Date().addingTimeInterval(38 * 60),
                                         joinURL: URL(string: "https://us02web.zoom.us/j/8123456789"))]
-            today = meetings
+            // A call on a service with no logo or app: it gets the plain camera.
+            today = meetings + [UpcomingMeeting(id: "preview-whereby", title: "Standup", start: Date().addingTimeInterval(3 * 3600),
+                                                end: Date().addingTimeInterval(3.25 * 3600),
+                                                joinURL: URL(string: "https://whereby.com/team-room"))]
             let tomorrow = Self.laterWindow().start.addingTimeInterval(9.5 * 3600)
             later = UpcomingMeeting(id: "preview-later", title: "Design review", start: tomorrow,
                                     end: tomorrow.addingTimeInterval(45 * 60),

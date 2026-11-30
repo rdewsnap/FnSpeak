@@ -49,6 +49,7 @@ struct AboutTab: View {
                         .buttonStyle(.link)
                 }
             }
+            ServiceLogo.NoticeSection()
         }
     }
 }

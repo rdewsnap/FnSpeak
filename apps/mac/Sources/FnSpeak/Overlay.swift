@@ -76,8 +76,11 @@ final class Overlay {
         let action: String
         /// A call app is in use, as opposed to a meeting coming up.
         let detected: Bool
-        /// The icon of the app the call is in or opens in, beside the name.
+        /// The service's logo or its app's icon, beside the name; nil draws
+        /// the plain camera for a call, or a calendar for a meeting without one.
         var icon: NSImage? = nil
+        /// "Zoom", "Google Meet"…, when the meeting has a call link.
+        var service: String? = nil
 
         /// The small line over the name: "Transcribe meeting", "On now" or "Starts in 5 min".
         static func heading(detected: Bool, when: String) -> String {
@@ -1047,14 +1050,16 @@ private struct PillView: View {
             HStack(spacing: 8 * scale) {
                 Group {
                     if let icon = prompt.icon {
-                        Image(nsImage: icon).resizable().interpolation(.high)
+                        Image(nsImage: icon).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     } else {
-                        Image(systemName: prompt.detected ? "phone.fill" : "calendar")
+                        // A call with no logo or app icon to show gets the plain camera, never its browser's icon.
+                        Image(systemName: prompt.detected || prompt.service != nil ? ServiceLogo.glyphSymbol : "calendar")
                             .font(.system(size: 11 * scale))
                             .foregroundStyle(.white.opacity(0.7))
                     }
                 }
                 .frame(width: 18 * scale, height: 18 * scale)
+                .help(prompt.service ?? "")
                 Text(title)
                     .font(.system(size: 12.5 * scale, weight: .medium))
                     .lineLimit(1)

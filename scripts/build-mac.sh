@@ -148,7 +148,8 @@ assemble_bundle() {
     /usr/libexec/PlistBuddy -c "Add :FnSpeakBuildFlavor string $FNSPEAK_BUILD" "$OUT/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :FnSpeakCommit string $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" "$OUT/Contents/Info.plist"
     cp "$APP_SRC/Support/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
-    cp "$APP_SRC"/Support/Logos/*.png "$OUT/Contents/Resources/"
+    # Other companies' logos; a fork may drop the folder (see its README).
+    if compgen -G "$APP_SRC/Support/Logos/*.png" >/dev/null; then cp "$APP_SRC"/Support/Logos/*.png "$OUT/Contents/Resources/"; fi
     cp "$LIBS"/*.dylib "$OUT/Contents/Frameworks/"
     # Shared with the iPhone app; see wordpacks/README.md.
     mkdir -p "$OUT/Contents/Resources/wordpacks"

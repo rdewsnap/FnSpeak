@@ -19,10 +19,15 @@ final class CallPromptTests: XCTestCase {
         XCTAssertNil(JoinLink.service(fromCallTitle: "Sales call with Acme"))
     }
 
-    func testWebServicesHaveAnAddressToFindTheirBrowser() {
-        XCTAssertEqual(JoinLink.webAddress(forService: "Google Meet")?.host, "meet.google.com")
-        XCTAssertEqual(JoinLink.webAddress(forService: "Whereby")?.host, "whereby.com")
-        XCTAssertNil(JoinLink.webAddress(forService: "zoom.us"))
+    func testAWebServiceIsNeverShownWithItsBrowser() {
+        // No Meet or Whereby logo is bundled in tests, and the browser they open in
+        // must not stand in for one: the pill draws its camera instead.
+        XCTAssertNil(ServiceLogo.image(forService: "Whereby"))
+        XCTAssertNil(JoinLink.icon(for: URL(string: "https://whereby.com/team-room")!))
+        if !ServiceLogo.bundled.contains("service-google-meet") {
+            XCTAssertNil(JoinLink.icon(forService: "Google Meet"))
+            XCTAssertNil(JoinLink.icon(for: URL(string: "https://meet.google.com/abc-defg-hij")!))
+        }
     }
 
     func testOnlyACallOffTheCalendarIsNamedForItsService() {

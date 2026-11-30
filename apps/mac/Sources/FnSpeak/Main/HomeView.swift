@@ -197,9 +197,7 @@ struct HomeView: View {
                     if let url = meeting.joinURL {
                         Button { NSWorkspace.shared.open(url) } label: {
                             HStack(spacing: 5) {
-                                if let icon = meeting.serviceIcon {
-                                    Image(nsImage: icon).resizable().interpolation(.high).frame(width: 16, height: 16)
-                                }
+                                ServiceLogo.Icon(image: meeting.serviceIcon, service: meeting.service, size: 16)
                                 Text("Join\(meeting.service.map { " on \($0)" } ?? "")")
                             }
                         }

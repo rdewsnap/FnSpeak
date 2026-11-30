@@ -139,6 +139,8 @@ enum DevTools {
             Overlay.AgendaItem(id: "a", title: "Weekly product sync", when: "in 12 min", hasLink: true,
                                icon: JoinLink.icon(for: URL(string: "https://meet.google.com/abc-defg-hij")!), service: "Google Meet") { _ in },
             Overlay.AgendaItem(id: "b", title: "Design review with a long title that runs on", when: "2:30 PM", hasLink: false) { _ in },
+            Overlay.AgendaItem(id: "w", title: "Standup on Whereby", when: "3:15 PM", hasLink: true,
+                               icon: JoinLink.icon(for: URL(string: "https://whereby.com/team-room")!), service: "Whereby") { _ in },
             Overlay.AgendaItem(id: "c", title: "1:1 with Sam", when: "4:00 PM", hasLink: true,
                                icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), service: "Zoom") { _ in },
         ]
@@ -172,7 +174,17 @@ enum DevTools {
                 icon: JoinLink.icon(forService: "Google Meet")), scale: 2) }),
             ("pill-meeting-prompt", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
                 id: "next", title: "Weekly product sync", when: "in 5 min", action: "Join and Record", detected: false,
-                icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!)), scale: 2) }),
+                icon: JoinLink.icon(for: URL(string: "https://zoom.us/j/1234567890")!), service: "Zoom"), scale: 2) }),
+            // A Zoom call in the Zoom app, named after the app; and a call on a service FnSpeak has no icon for.
+            ("pill-call-prompt-zoom", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
+                id: "call-zoom", title: "zoom.us call", when: "", action: "Record", detected: true,
+                icon: JoinLink.icon(forService: "zoom.us")), scale: 2) }),
+            ("pill-call-prompt-unknown", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
+                id: "call-whereby", title: "Whereby call", when: "", action: "Record", detected: true,
+                icon: JoinLink.icon(forService: "Whereby")), scale: 2) }),
+            ("pill-meeting-prompt-unknown", { Overlay.previewView(prompt: Overlay.MeetingPrompt(
+                id: "next-whereby", title: "Standup on Whereby", when: "in 5 min", action: "Join and Record", detected: false,
+                icon: JoinLink.icon(for: URL(string: "https://whereby.com/team-room")!), service: "Whereby"), scale: 2) }),
             ("pill-confirm-start", { Overlay.previewView(confirmation: Overlay.Confirmation(
                 heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe"), scale: 2) }),
             ("pill-pasted-copy", { Overlay.previewView(state: .pasted, pastedCopy: true, scale: 4) }),

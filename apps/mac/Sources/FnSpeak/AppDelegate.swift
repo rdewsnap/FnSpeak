@@ -695,7 +695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               next.isNow() || next.start.timeIntervalSinceNow <= 10 * 60 else { return overlay.setMeetingPrompt(nil) }
         let prompt = Overlay.MeetingPrompt(id: next.id, title: next.title, when: next.when(),
                                            action: next.joinURL == nil ? "Record" : "Join and Record", detected: false,
-                                           icon: next.serviceIcon)
+                                           icon: next.serviceIcon, service: next.service)
         overlay.setMeetingPrompt(prompt, action: { [weak self] in
             self?.dismissedPrompts.insert(next.id)
             if let url = next.joinURL { NSWorkspace.shared.open(url) }
