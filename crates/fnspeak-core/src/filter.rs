@@ -351,18 +351,33 @@ pub fn without_echo(piece: &str, before: &str) -> String {
     if said.is_empty() {
         return piece.to_string();
     }
-    let kept: Vec<&str> = sentences(piece)
-        .filter(|sentence| {
-            let words = plain_words(sentence);
-            words.split(' ').count() < ECHO_MIN_WORDS || !said.iter().any(|s| strsim::normalized_levenshtein(s, &words) >= ECHO_ALIKE)
-        })
-        .collect();
-    kept.join(" ")
+    let is_echo = |sentence: &&str| {
+        let words = plain_words(sentence);
+        words.split(' ').count() >= ECHO_MIN_WORDS && said.iter().any(|s| strsim::normalized_levenshtein(s, &words) >= ECHO_ALIKE)
+    };
+    // Nothing said twice: the piece goes on exactly as it came.
+    if !sentences(piece).any(|s| is_echo(&s)) {
+        return piece.to_string();
+    }
+    sentences(piece).filter(|s| !is_echo(s)).collect::<Vec<_>>().join(" ")
 }
 
-/// The sentences of `text`, each with the mark that ends it.
+/// The sentences of `text`, each with the mark that ends it. A mark only
+/// ends a sentence before a space or the end, so "main.rs" and "3.5" stay
+/// whole.
 fn sentences(text: &str) -> impl Iterator<Item = &str> {
-    text.split_inclusive(['.', '?', '!']).map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric))
+    let mut spans = Vec::new();
+    let mut from = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = matches!(c, '.' | '?' | '!') && chars.peek().is_none_or(|(_, next)| next.is_whitespace());
+        if ends {
+            spans.push(&text[from..at + c.len_utf8()]);
+            from = at + c.len_utf8();
+        }
+    }
+    spans.push(&text[from..]);
+    spans.into_iter().map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric))
 }
 
 /// Lowercase words with one space between, for comparing what was said.
@@ -789,6 +804,12 @@ mod tests {
         let before = "I have the GetSync app on my phone. I'm not really sure how to refresh it on a regular interval.";
         let piece = "But I don't understand how this is a shortfalling. I'm not sure how to refresh it on a regular interval.";
         assert_eq!(without_echo(piece, before), "But I don't understand how this is a shortfalling.");
+        // A full stop inside a word is not a sentence end: file names and
+        // numbers come through whole, whether or not anything is dropped.
+        let code = "Open main.rs and bump it to 3.5 first. Then run it.";
+        assert_eq!(without_echo(code, before), code);
+        let both = "Open main.rs and bump it to 3.5 first. I'm not sure how to refresh it on a regular interval.";
+        assert_eq!(without_echo(both, before), "Open main.rs and bump it to 3.5 first.");
         // All of it an echo: nothing is left.
         assert_eq!(without_echo("I'm not really sure how to refresh it on a regular interval.", before), "");
         // Short answers get said twice, and a new sentence that shares words stays.
