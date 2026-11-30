@@ -27,6 +27,11 @@ final class EditWatcher {
     }
 
     var onEdit: ((Edit) -> Void)?
+    #if FNSPEAK_CAPTURE
+    /// The watch ended with no fix reported. `gone`: the dictation left the
+    /// field as it was (sent or deleted). For the developer build's capture.
+    var onNoEdit: ((_ gone: Bool) -> Void)?
+    #endif
 
     /// First settled look after the user has had a moment to fix things.
     private let firstCheck: TimeInterval = 8
@@ -155,11 +160,17 @@ final class EditWatcher {
     }
 
     private func report(_ edit: EditTracker.Edit, raw: Bool) {
+        #if FNSPEAK_CAPTURE
+        watch = nil
+        #endif
         stop()
         onEdit?(Edit(inserted: edit.inserted, edited: edit.edited, secondsAfter: edit.secondsAfter, raw: raw))
     }
 
     private func stop() {
+        #if FNSPEAK_CAPTURE
+        if let w = watch { onNoEdit?(w.tracker.done) }
+        #endif
         timer?.invalidate()
         timer = nil
         watch = nil

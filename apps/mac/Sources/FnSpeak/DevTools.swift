@@ -37,6 +37,11 @@ enum DevTools {
 
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // What a normal launch with these settings would open (AppDelegate:
+        // onboarding until it's been finished once), and which build this is.
+        let opens = Preferences.shared.onboarded ? "home" : "onboarding"
+        try? "build \(BuildFlavor.name)\nonboarded \(Preferences.shared.onboarded)\nlaunch opens \(opens)\ndata \(ModelLocator.supportDirectory.path)\n"
+            .write(to: directory.appendingPathComponent("launch.txt"), atomically: true, encoding: .utf8)
         NSApp.setActivationPolicy(.regular)
         // Just the pill and its card: no engine, no windows, done in seconds.
         if ProcessInfo.processInfo.environment["FNSPEAK_SNAPSHOT_ONLY"] == "pill" {

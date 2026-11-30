@@ -21,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Meetings whose pill prompt was used or waved away.
     private var dismissedPrompts = Set<String>()
     private let editWatcher = EditWatcher()
+    #if FNSPEAK_CAPTURE
+    private lazy var capture = CaptureController { [overlay] in overlay.show(.message($0)) }
+    #endif
     private lazy var indexer = PersonalIndexer(engine: engine)
     private let notes = NotesController.shared
     private lazy var meetings = MeetingController(engine: engine, overlay: overlay)
@@ -123,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .init(id: "meeting", symbol: "record.circle", label: "Meeting",
                   hint: "Record and transcribe a meeting.") { [weak self] in self?.meetingFromPill() },
         ]
+        #if FNSPEAK_CAPTURE
+        overlay.actions.append(capture.pillAction)
+        capture.start()
+        #endif
         agendaObserver = UpcomingMeetings.shared.$today
             .combineLatest(UpcomingMeetings.shared.$later, UpcomingMeetings.shared.$hasCalendarAccess)
             .receive(on: DispatchQueue.main)
@@ -280,6 +287,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         let context = ContextReader.current()
+        #if FNSPEAK_CAPTURE
+        capture.dictationStarting(context: context)
+        #endif
         pendingContext = context
         pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
         // Transcribe while the user talks, so release has little left to do.
@@ -358,6 +368,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.phase = .idle
             switch result {
             case .success(let dictation):
+                #if FNSPEAK_CAPTURE
+                self.capture.dictationFinished(dictation, audio: audio, context: context, released: released)
+                #endif
                 Log.info("Dictation ok: stt \(dictation.sttMs) ms after release (\(dictation.sttLiveMs) ms while talking), cleanup \(dictation.cleanupMs) ms (\(dictation.cleanerLabel)\(dictation.partsReused > 0 ? ", \(dictation.partsReused) cleaned while talking" : "")), \(Int(Date().timeIntervalSince(released) * 1000)) ms from release to text")
                 // Levels and counts only, never the words.
                 Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), no speech \(dictation.noSpeech < 0 ? "n/a" : String(format: "%.2f", dictation.noSpeech)), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
@@ -374,6 +387,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if self.notes.insertDictation(standalone) {
                     InsertionMemory.forget()
+                    #if FNSPEAK_CAPTURE
+                    self.capture.dictationDelivered("notes")
+                    #endif
                     return self.overlay.show(.pasted)
                 }
                 // Nowhere to put it: keep the text on screen to copy, rather
@@ -384,6 +400,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Log.info("Nothing to paste into; opening the card")
                     RecentDictations.shared.add(dictation.text)
                     InsertionMemory.forget()
+                    #if FNSPEAK_CAPTURE
+                    self.capture.dictationDelivered("card")
+                    #endif
                     return self.copyBar.show(standalone.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
                 // The full stop is only replaced if the cursor is still right after it.
@@ -392,6 +411,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let typed = dictation.deleteBefore > 0 && !carriesOn ? standalone : dictation.insert
                 if dictation.deleteBefore > 0, !carriesOn { Log.debug("Cursor: moved since the key went down, so the last dictation was left as it was") }
                 TextInserter.insert(typed, bundleId: context.appId, replacingPrevious: carriesOn ? 1 : 0)
+                #if FNSPEAK_CAPTURE
+                self.capture.dictationTyped(typed, deleteBefore: carriesOn ? Int(dictation.deleteBefore) : 0,
+                                            delivery: delivery == .pasteOfferingCopy ? "paste_offering_copy" : "pasted")
+                #endif
                 if send { TextInserter.pressReturn() }
                 InsertionMemory.remember(typed, appId: context.appId, field: ContextReader.focusedTextElement())
                 // The raw swap puts back the full stop the comma replaced.
@@ -401,6 +424,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 RecentDictations.shared.add(dictation.text)
                 self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? standalone.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
             case .failure(let error):
+                #if FNSPEAK_CAPTURE
+                self.capture.dictationFailed(error, audio: audio, context: context)
+                #endif
                 Log.error("Dictation failed: \(error.localizedDescription)")
                 self.overlay.show(.error(Overlay.reason(for: error)))
             }
@@ -799,6 +825,9 @@ extension AppDelegate: NSMenuDelegate {
     /// Rebuilt on open so it always reflects the current state.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        #if FNSPEAK_CAPTURE
+        capture.addMenuItems(to: menu)
+        #endif
         let key = prefs.hotkey.displayName
         let status: String
         switch engine.status {

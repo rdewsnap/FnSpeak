@@ -65,6 +65,10 @@ struct PrivacyTab: View {
                      "No tracking, telemetry or crash reports. The app also goes online for a model download or an update check, when you click the button for one.")
             }
 
+            #if FNSPEAK_CAPTURE
+            CaptureSettingsSection()
+            #endif
+
             KitSection(title: "History") {
                 Stepper("Keep dictation history for \(prefs.historyDays) days", value: $prefs.historyDays, in: 1...365)
                     .onChange(of: prefs.historyDays) { engine.purgeHistory(olderThanDays: prefs.historyDays) { _ in } }
