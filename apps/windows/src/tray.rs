@@ -752,7 +752,7 @@ impl App {
             return respond(serde_json::json!({ "ok": true, "text": "", "raw": "" }));
         }
         let context =
-            Context { app_id: phone_protocol::APP_ID.into(), app_name, window_title: String::new(), url: None, text_before, style: None, screen_names: Vec::new() };
+            Context { app_id: phone_protocol::APP_ID.into(), app_name, window_title: String::new(), url: None, text_before, style: None, screen_names: Vec::new(), text_after: String::new(), last_insert: None };
         let received = Instant::now();
         let ms = audio.len() / 16;
         self.worker.send(Job::DictateClip {
@@ -993,7 +993,7 @@ impl App {
             url: None,
             text_before: String::new(),
             style,
-            screen_names: Vec::new(),
+            screen_names: Vec::new(), text_after: String::new(), last_insert: None,
         };
         // The text before the cursor and what has focus come from UI
         // Automation, which can be slow; the engine thread waits for them
