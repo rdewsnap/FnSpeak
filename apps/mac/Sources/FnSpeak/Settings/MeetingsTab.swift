@@ -60,7 +60,7 @@ struct MeetingsTab: View {
                         .font(.callout).foregroundStyle(.secondary)
                     ModelDownloadRow(item: .speakers, note: "Labels each voice on the other side as Speaker 1, Speaker 2 and so on, starting with your next meeting. Runs on this Mac.")
                 }
-                Text("Your microphone is recorded with echo cancellation so the call doesn't show up under “Me”. Dictation keeps working during a meeting.")
+                Text("When the call plays out loud, what your microphone picks up of it is kept out of “Me”. Dictation keeps working during a meeting.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 

@@ -96,32 +96,20 @@ final class MeetingAudio: NSObject, MicLender {
         AudioRecorder.lender = self
     }
 
-    /// Starts the mic engine, with echo cancellation only when the call is
-    /// coming out of something the mic can hear.
+    /// Starts the mic engine as a plain microphone. The system's echo
+    /// cancellation stays off: it turns every other app's sound down, the
+    /// call included, and puts the Mac's microphone in a voice mode the call
+    /// app hears too. The far side the mic picks up from the speakers is
+    /// taken out of the transcript afterwards, by comparing each mic line
+    /// with what the Mac played.
     private func startMicEngine() throws {
-        // Echo cancellation ducks every other app's sound, the call included,
-        // and puts the Mac's microphone in a voice mode the call app hears
-        // too. Over headphones there's no echo to cancel, so leave it off.
-        let route = OutputRoute.current()
         micRoute = Self.outputKey()
-        let attempts = route.mayEcho ? [true, true, false] : [false]
-        if !route.mayEcho { Log.info("Meeting: sound is going to headphones or Bluetooth, so no echo cancellation") }
-
-        // Echo cancellation sometimes fails to come up (Bluetooth headsets,
-        // another app holding the mic). Try it twice, then record without it
-        // so the meeting still starts.
-        var failure: Error?
-        for echoCancelling in attempts {
-            do {
-                try startEngine(echoCancelling: echoCancelling)
-                failure = nil
-                break
-            } catch {
-                failure = error
-                Log.error("Meeting: microphone didn't start\(echoCancelling ? " with echo cancellation" : "") (\(error.localizedDescription))")
-            }
+        do {
+            try startEngine()
+        } catch {
+            Log.error("Meeting: microphone didn't start (\(error.localizedDescription))")
+            throw error
         }
-        if let failure { throw failure }
     }
 
     private func stopMicEngine() {
@@ -154,9 +142,8 @@ final class MeetingAudio: NSObject, MicLender {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
 
-    /// Plugging in or pulling out headphones changes whether the mic can
-    /// hear the call, and stops the engine besides, so restart the mic for
-    /// the new output.
+    /// Plugging in or pulling out headphones stops the engine, so restart
+    /// the mic for the new output.
     private func watchOutput() {
         guard outputListener == nil else { return }
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.outputChanged() }
@@ -215,23 +202,11 @@ final class MeetingAudio: NSObject, MicLender {
         }
     }
 
-    private func startEngine(echoCancelling: Bool) throws {
+    private func startEngine() throws {
         AudioDevices.apply(selected: Preferences.shared.microphoneId, to: mic)
         let input = mic.inputNode
-        if echoCancelling {
-            do {
-                try input.setVoiceProcessingEnabled(true)
-                // Voice processing ducks other audio by default; the call is that audio.
-                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-            } catch {
-                Log.error("Meeting: echo cancellation unavailable (\(error.localizedDescription)); recording the mic as is")
-            }
-            // Voice processing runs input and output together, so the output has to be in the graph.
-            _ = mic.mainMixerNode
-            mic.mainMixerNode.outputVolume = 0
-        } else {
-            try? input.setVoiceProcessingEnabled(false)
-        }
+        // Off is the default, but an engine keeps the mode it was last in.
+        try? input.setVoiceProcessingEnabled(false)
 
         let format = input.outputFormat(forBus: 0)
         micResampler = Resampler(from: format)
