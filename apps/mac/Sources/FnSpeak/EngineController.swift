@@ -175,6 +175,8 @@ final class EngineController: ObservableObject {
         queue.async {
             self.lastLive = nil
             engine.setCleanWhileTalking(enabled: inParts)
+            // Words between pauses only matter when they're shown.
+            engine.setShowWhileTalking(enabled: onLive != nil)
             // Parts cleaned along the way need to know what "send it" means.
             engine.setSendCommand(enabled: send)
             do {
@@ -214,6 +216,8 @@ final class EngineController: ObservableObject {
             completion(.failure(FnSpeakError.Setup("Speech model is still loading")))
             return
         }
+        // Not behind the queue: a pass for show still running on it stops.
+        engine.letGoDictation()
         let send = prefs.allowSendCommand
         queue.async {
             engine.setSendCommand(enabled: send)

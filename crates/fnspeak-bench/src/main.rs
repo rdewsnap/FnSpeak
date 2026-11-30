@@ -85,6 +85,11 @@ struct Args {
     /// the clip is still coming in, as the app's "Clean up while I talk".
     #[arg(long, requires = "live")]
     clean_while_talking: bool,
+    /// With --live: transcribe during unbroken speech for the live words
+    /// too, as the app does when it shows them. With --realtime, each clip
+    /// also records how long after its first speech the first words showed.
+    #[arg(long, requires = "live")]
+    show_while_talking: bool,
     /// Leave out what FnSpeak knows about each app (its commands, symbols
     /// and vocabulary), to see what that layer adds.
     #[arg(long)]
@@ -345,29 +350,36 @@ fn main() -> Result<()> {
             pipeline.apps.enabled = !args.no_app_knowledge;
             pipeline.set_cleaner(cleaner);
             pipeline.clean_while_talking = args.clean_while_talking;
+            pipeline.show_while_talking = args.show_while_talking;
 
             let mut score = Score::default();
             for clip in clips.iter() {
                 let Some(audio) = &clip.audio else { continue };
                 let samples = trim_tail(load_wav(&base.join(audio))?, args.release_tail_ms);
-                let (r, release_ms) = if args.realtime {
+                let (r, release_ms, first_words_ms) = if args.realtime {
                     run_realtime(&mut pipeline, &clip.context, &samples)?
                 } else {
                     let mut session = pipeline.begin_dictation(&clip.context)?;
-                    // A tenth of a second at a time, like the microphone tap.
+                    // A tenth of a second at a time, like the microphone tap,
+                    // each heard by the watch first as the app's recorder does.
+                    let watch = session.watch();
+                    let mut heard = 0;
                     for chunk in samples.chunks(SAMPLE_RATE as usize / 10) {
+                        watch.hear(heard, chunk);
+                        heard += chunk.len();
                         session.push(&mut pipeline, chunk)?;
                     }
+                    watch.let_go();
                     let started = Instant::now();
                     let r = session.finish(&mut pipeline)?;
-                    (r, started.elapsed().as_secs_f64() * 1000.0)
+                    (r, started.elapsed().as_secs_f64() * 1000.0, None)
                 };
                 score.add(clip, &r.text, r.timings.stt_ms, r.timings.cleanup_ms, r.fallback_reason.is_some());
                 details.push(serde_json::json!({
                     "system": label, "id": clip.id, "raw": r.raw, "output": r.text,
                     "reference": clip.reference, "fallback": r.fallback_reason,
                     "after_release_ms": r.timings.total_ms, "while_talking_ms": r.timings.stt_live_ms,
-                    "release_to_text_ms": release_ms, "stt_ms": r.timings.stt_ms, "cleanup_ms": r.timings.cleanup_ms,
+                    "release_to_text_ms": release_ms, "first_words_ms": first_words_ms, "stt_ms": r.timings.stt_ms, "cleanup_ms": r.timings.cleanup_ms,
                     "audio_ms": samples.len() as u64 * 1000 / SAMPLE_RATE as u64,
                     "skipped_cleanup": r.skipped_cleanup, "cleaner": r.cleaner, "parts_reused": r.timings.parts_reused,
                 }));
@@ -400,8 +412,10 @@ const APP_PIECE: usize = 4_000;
 /// Feed `samples` to a live session on a worker thread at real speed, the
 /// way the app's engine queue gets them, then finish it. The milliseconds
 /// run from handing over the last piece (the key coming up) to the text,
-/// so a pass still running when the speaker stops is counted.
-fn run_realtime(pipeline: &mut Pipeline, ctx: &DictationContext, samples: &[f32]) -> Result<(DictationResult, f64)> {
+/// so a pass still running when the speaker stops is counted. Also returns
+/// how long after the first loud frame the session's live words first had
+/// something in them, the way the app asks after each piece, if they ever did.
+fn run_realtime(pipeline: &mut Pipeline, ctx: &DictationContext, samples: &[f32]) -> Result<(DictationResult, f64, Option<f64>)> {
     enum Msg {
         Piece(Vec<f32>),
         Finish,
@@ -409,14 +423,23 @@ fn run_realtime(pipeline: &mut Pipeline, ctx: &DictationContext, samples: &[f32]
     let (tx, rx) = mpsc::channel::<Msg>();
     let (done_tx, done_rx) = mpsc::channel::<Result<DictationResult>>();
     let (watch_tx, watch_rx) = mpsc::channel();
+    let (words_tx, words_rx) = mpsc::channel::<Instant>();
     std::thread::scope(|scope| {
         scope.spawn(move || {
             let run = || -> Result<DictationResult> {
                 let mut session = pipeline.begin_dictation(ctx)?;
                 let _ = watch_tx.send(session.watch());
+                let mut shown = false;
                 for msg in rx {
                     match msg {
-                        Msg::Piece(piece) => session.push(pipeline, &piece)?,
+                        Msg::Piece(piece) => {
+                            session.push(pipeline, &piece)?;
+                            let live = session.live_text();
+                            if !shown && !(live.settled.trim().is_empty() && live.pending.trim().is_empty()) {
+                                shown = true;
+                                let _ = words_tx.send(Instant::now());
+                            }
+                        }
                         Msg::Finish => return Ok(session.finish(pipeline)?),
                     }
                 }
@@ -438,10 +461,25 @@ fn run_realtime(pipeline: &mut Pipeline, ctx: &DictationContext, samples: &[f32]
             let _ = tx.send(Msg::Piece(piece.to_vec()));
         }
         let released = Instant::now();
+        // The app tells the session straight away, not behind the queue.
+        if let Some(watch) = &watch {
+            watch.let_go();
+        }
         let _ = tx.send(Msg::Finish);
         let result = done_rx.recv()??;
-        Ok((result, released.elapsed().as_secs_f64() * 1000.0))
+        let release_ms = released.elapsed().as_secs_f64() * 1000.0;
+        let first_speech_ms = first_loud_sample(samples) as f64 * 1000.0 / SAMPLE_RATE as f64;
+        let first_words_ms = words_rx.try_recv().ok().map(|at| at.duration_since(start).as_secs_f64() * 1000.0 - first_speech_ms);
+        Ok((result, release_ms, first_words_ms))
     })
+}
+
+/// Where the first loud 20 ms frame starts, judged as `last_loud_sample` does.
+fn first_loud_sample(samples: &[f32]) -> usize {
+    let frame = SAMPLE_RATE as usize / 50;
+    let rms = |a: &[f32]| (a.iter().map(|s| s * s).sum::<f32>() / a.len().max(1) as f32).sqrt();
+    let line = (samples.chunks(frame).map(rms).fold(0.0f32, f32::max) / 10.0).clamp(0.002, 0.008);
+    samples.chunks(frame).position(|f| rms(f) >= line).map_or(0, |i| i * frame)
 }
 
 /// Where the last loud 20 ms frame ends, judged the way a dictation session

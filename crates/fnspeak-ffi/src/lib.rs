@@ -881,6 +881,16 @@ impl FnSpeakEngine {
         }
     }
 
+    /// The key came up on the running dictation. Call it straight away,
+    /// from any thread, before `finish_dictation`: a pass that's only for
+    /// showing words stops, so it doesn't hold up the text.
+    pub fn let_go_dictation(&self) {
+        let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(watch) = watch {
+            watch.let_go();
+        }
+    }
+
     /// What the running dictation has heard so far, or nil when none is
     /// running (or it goes to FnSpeak Cloud, which sends nothing back
     /// until the end).
@@ -965,6 +975,14 @@ impl FnSpeakEngine {
     /// has the rest to clean. Takes effect from the next `begin_dictation`.
     pub fn set_clean_while_talking(&self, enabled: bool) {
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).clean_while_talking = enabled;
+    }
+
+    /// While the speaker talks without pausing, transcribe every second and
+    /// a half for `live_text` too, not only at pauses. For shells that show
+    /// live words; costs speech-to-text while talking, never the text.
+    /// Takes effect from the next `begin_dictation`.
+    pub fn set_show_while_talking(&self, enabled: bool) {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).show_while_talking = enabled;
     }
 
     /// Let "send it" / "send that" at the end of a dictation set
