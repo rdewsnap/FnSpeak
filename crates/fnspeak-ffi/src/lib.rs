@@ -27,6 +27,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 uniffi::setup_scaffolding!();
 
 pub mod lists;
+// The developer build's capture of each dictation's steps; not in customer builds.
+#[cfg(feature = "capture")]
+mod capture;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FnSpeakError {
@@ -394,6 +397,8 @@ pub struct Dictation {
 
 impl From<DictationResult> for Dictation {
     fn from(r: DictationResult) -> Self {
+        #[cfg(feature = "capture")]
+        capture::note_result(&r);
         Dictation {
             raw: r.raw,
             text: r.text,
@@ -760,6 +765,8 @@ impl FnSpeakEngine {
         });
         let stt = stt?;
         let cleaner = cleaner.map_err(|_| FnSpeakError::Setup("the cleanup model crashed while starting".into()))??;
+        #[cfg(feature = "capture")]
+        let (stt, cleaner) = (capture::tap_stt(stt), capture::tap_cleaner(cleaner));
 
         let mut pipeline = Pipeline::new(stt, vocab, mode).with_history(history);
         // Snippets are optional: without the store, dictation just doesn't expand them.
@@ -913,6 +920,8 @@ impl FnSpeakEngine {
 
     pub fn configure_cleanup(&self, mode: Mode, local: Option<LocalModel>, cloud: Option<CloudConfig>) -> Result<(), FnSpeakError> {
         let cleaner = build_cleaner(mode.into(), local.as_ref(), cloud.as_ref())?;
+        #[cfg(feature = "capture")]
+        let cleaner = capture::tap_cleaner(cleaner);
         *self.summary_model.lock().unwrap_or_else(|e| e.into_inner()) = summary_model(mode.into(), local.as_ref());
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         p.mode = mode.into();
@@ -1006,6 +1015,8 @@ impl FnSpeakEngine {
 
     pub fn set_speech_engine(&self, speech: SpeechEngine) -> Result<(), FnSpeakError> {
         let stt = build_stt(&speech)?;
+        #[cfg(feature = "capture")]
+        let stt = capture::tap_stt(stt);
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).set_stt(stt);
         Ok(())
     }

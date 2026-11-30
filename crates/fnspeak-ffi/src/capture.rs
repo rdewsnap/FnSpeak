@@ -1,0 +1,275 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What each step of a dictation produced, for the developer build's capture.
+//! Only compiled with the `capture` feature; the customer build has none of it.
+//!
+//! The speech engine and the cleanup model are wrapped in taps that note
+//! what they returned. The shell calls `capture_reset` when a dictation
+//! starts and `capture_take_details` once it's done. Meeting transcription
+//! goes through `transcribe_timed`, which isn't noted, so a meeting running
+//! alongside doesn't end up in a dictation's pieces.
+
+use fnspeak_core::cleanup::{Cleaner, CleanupError, CleanupRequest, Llm};
+use fnspeak_core::stt::{Abort, SttEngine, SttError, SttHints, TimedWord};
+use fnspeak_core::DictationResult;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
+
+/// One pass of the speech engine over part or all of the recording.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CapturePass {
+    /// `whole` for a clip transcribed in one go, `continuing` for a piece
+    /// of a dictation transcribed at a pause or at the end.
+    pub kind: String,
+    pub samples: u64,
+    pub text: Option<String>,
+    pub error: Option<String>,
+}
+
+/// One request to the cleanup model and its answer before the guardrail.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CaptureCleanupTurn {
+    pub cleaner: String,
+    /// What the model was given: the transcript after the rules.
+    pub input: String,
+    pub answer: Option<String>,
+    pub error: Option<String>,
+    pub ms: u64,
+}
+
+/// Everything noted for the last dictation.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct CaptureDetails {
+    /// The same as the dictation's `raw`, to match the two up.
+    pub raw: String,
+    /// After the rule-based filter and vocabulary fixes.
+    pub filtered: String,
+    pub app_families: Vec<String>,
+    pub passes: Vec<CapturePass>,
+    pub cleanup_turns: Vec<CaptureCleanupTurn>,
+}
+
+#[derive(Default)]
+struct Tap {
+    armed: bool,
+    passes: Vec<CapturePass>,
+    turns: Vec<CaptureCleanupTurn>,
+    last: Option<CaptureDetails>,
+}
+
+fn tap() -> MutexGuard<'static, Tap> {
+    static TAP: OnceLock<Mutex<Tap>> = OnceLock::new();
+    TAP.get_or_init(|| Mutex::new(Tap::default())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A dictation is starting: forget what was noted before and note from now.
+#[uniffi::export]
+pub fn capture_reset() {
+    let mut t = tap();
+    *t = Tap { armed: true, ..Tap::default() };
+}
+
+/// What was noted for the dictation that finished last, once.
+#[uniffi::export]
+pub fn capture_take_details() -> Option<CaptureDetails> {
+    tap().last.take()
+}
+
+/// The writing style the core picks for an app when none was chosen in
+/// settings, as its lowercase name (`casual`, `professional`, `email`,
+/// `code`, `notes`).
+#[uniffi::export]
+pub fn capture_style_for(app_id: String, url: Option<String>) -> String {
+    let ctx = fnspeak_core::DictationContext { app_id, url, ..Default::default() };
+    format!("{:?}", ctx.style()).to_lowercase()
+}
+
+/// Called as each dictation result leaves the core.
+pub(crate) fn note_result(r: &DictationResult) {
+    let mut t = tap();
+    if !t.armed {
+        return;
+    }
+    t.armed = false;
+    let passes = std::mem::take(&mut t.passes);
+    let cleanup_turns = std::mem::take(&mut t.turns);
+    t.last = Some(CaptureDetails {
+        raw: r.raw.clone(),
+        filtered: r.filtered.clone(),
+        app_families: r.app_families.clone(),
+        passes,
+        cleanup_turns,
+    });
+}
+
+fn note_pass(kind: &str, samples: usize, result: &Result<String, SttError>) {
+    let mut t = tap();
+    if !t.armed {
+        return;
+    }
+    let (text, error) = match result {
+        Ok(text) => (Some(text.clone()), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    t.passes.push(CapturePass { kind: kind.into(), samples: samples as u64, text, error });
+}
+
+fn note_turn(cleaner: String, input: &str, result: &Result<String, CleanupError>, ms: u64) {
+    let mut t = tap();
+    if !t.armed {
+        return;
+    }
+    let (answer, error) = match result {
+        Ok(text) => (Some(text.clone()), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    t.turns.push(CaptureCleanupTurn { cleaner, input: input.to_string(), answer, error, ms });
+}
+
+/// Wrap a speech engine so its passes are noted.
+pub(crate) fn tap_stt(inner: Box<dyn SttEngine>) -> Box<dyn SttEngine> {
+    Box::new(TapStt { inner })
+}
+
+/// Wrap a cleanup model so its answers are noted.
+pub(crate) fn tap_cleaner(inner: Option<Box<dyn Cleaner>>) -> Option<Box<dyn Cleaner>> {
+    inner.map(|inner| Box::new(TapCleaner { inner }) as Box<dyn Cleaner>)
+}
+
+struct TapStt {
+    inner: Box<dyn SttEngine>,
+}
+
+impl SttEngine for TapStt {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn transcribe(&mut self, audio: &[f32], hints: &SttHints) -> Result<String, SttError> {
+        let result = self.inner.transcribe(audio, hints);
+        note_pass("whole", audio.len(), &result);
+        result
+    }
+
+    // Meetings: passed straight through, not noted.
+    fn transcribe_timed(&mut self, audio: &[f32], hints: &SttHints) -> Result<(String, Vec<TimedWord>), SttError> {
+        self.inner.transcribe_timed(audio, hints)
+    }
+
+    fn transcribe_continuing(&mut self, audio: &[f32], hints: &SttHints, preceding: &str) -> Result<String, SttError> {
+        let result = self.inner.transcribe_continuing(audio, hints, preceding);
+        note_pass("continuing", audio.len(), &result);
+        result
+    }
+
+    fn last_no_speech(&self) -> Option<f32> {
+        self.inner.last_no_speech()
+    }
+
+    fn set_abort(&mut self, abort: Option<Abort>) {
+        self.inner.set_abort(abort)
+    }
+}
+
+struct TapCleaner {
+    inner: Box<dyn Cleaner>,
+}
+
+impl Cleaner for TapCleaner {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        let started = Instant::now();
+        let result = self.inner.clean(req);
+        note_turn(self.inner.name(), req.transcript, &result, started.elapsed().as_millis() as u64);
+        result
+    }
+
+    fn llm(&self) -> Option<Box<dyn Llm>> {
+        self.inner.llm()
+    }
+
+    // Parts cleaned while the speaker talks are noted too.
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
+        self.inner.fork().map(|inner| Box::new(TapCleaner { inner }) as Box<dyn Cleaner>)
+    }
+}
+
+/// The tap is one per process: these tests take turns with it.
+#[cfg(test)]
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnspeak_core::stt::FixedTranscript;
+    use fnspeak_core::DictationContext;
+
+    struct Echo;
+    impl Cleaner for Echo {
+        fn name(&self) -> String {
+            "echo".into()
+        }
+        fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+            Ok(format!("{}!", req.transcript))
+        }
+    }
+
+    fn result(raw: &str) -> DictationResult {
+        let mut p = fnspeak_core::Pipeline::new(
+            Box::new(FixedTranscript(raw.into())),
+            fnspeak_core::vocab::VocabIndex::open(":memory:").unwrap(),
+            fnspeak_core::CleanupMode::FilterOnly,
+        );
+        p.clean(raw, &DictationContext::default()).unwrap()
+    }
+
+    #[test]
+    fn notes_passes_and_answers_between_reset_and_result() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        capture_reset();
+        let mut stt = tap_stt(Box::new(FixedTranscript("hello there".into())));
+        stt.transcribe_continuing(&[0.0; 160], &SttHints::default(), "").unwrap();
+        stt.transcribe(&[0.0; 320], &SttHints::default()).unwrap();
+        // A meeting's pass isn't noted.
+        stt.transcribe_timed(&[0.0; 480], &SttHints::default()).unwrap();
+        let mut cleaner = tap_cleaner(Some(Box::new(Echo))).unwrap();
+        let ctx = DictationContext::default();
+        let req =
+            CleanupRequest { transcript: "hello there", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
+        assert_eq!(cleaner.clean(&req).unwrap(), "hello there!");
+        note_result(&result("hello there"));
+
+        let details = capture_take_details().expect("details for the dictation");
+        assert_eq!(details.raw, "hello there");
+        assert_eq!(details.passes.iter().map(|p| (p.kind.as_str(), p.samples)).collect::<Vec<_>>(), [("continuing", 160), ("whole", 320)]);
+        assert_eq!(details.cleanup_turns.len(), 1);
+        assert_eq!(details.cleanup_turns[0].answer.as_deref(), Some("hello there!"));
+        assert_eq!(details.cleanup_turns[0].input, "hello there");
+        // Taken once.
+        assert!(capture_take_details().is_none());
+    }
+
+    #[test]
+    fn names_the_style_the_core_would_pick() {
+        assert_eq!(capture_style_for("com.apple.Terminal".into(), None), "code");
+        assert_eq!(capture_style_for("com.apple.mail".into(), None), "email");
+    }
+
+    #[test]
+    fn nothing_is_noted_without_a_reset() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        capture_reset();
+        note_result(&result("first"));
+        let _ = capture_take_details();
+        // Disarmed: a dictation that wasn't started through the shell's
+        // capture (the phone link) leaves nothing behind.
+        let mut stt = tap_stt(Box::new(FixedTranscript("phone".into())));
+        stt.transcribe(&[0.0; 160], &SttHints::default()).unwrap();
+        note_result(&result("phone"));
+        assert!(capture_take_details().is_none());
+    }
+}
