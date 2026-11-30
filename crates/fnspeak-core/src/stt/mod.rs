@@ -265,40 +265,48 @@ pub fn sanitize(text: &str, sound: &SoundCheck) -> String {
     text
 }
 
+/// Words in a note that name a sound rather than something said.
+const SOUNDS: &[&str] = &[
+    "music",
+    "laugh",
+    "applause",
+    "sigh",
+    "cough",
+    "silence",
+    "inaudible",
+    "noise",
+    "beep",
+    "click",
+    "typing",
+    "breath",
+    "clears throat",
+    "static",
+    "blank",
+    "crosstalk",
+    "sniff",
+    "gasp",
+    "chuckl",
+];
+
 /// Sounds the recognizer describes when it hears something that isn't
 /// speech, as film subtitles do: "*sad music*", "[BLANK_AUDIO]", "(laughs)".
-/// Nobody dictates these. Starred and square-bracketed notes always go; a
-/// round-bracketed one only when it names a sound, since people do speak in
-/// brackets.
+/// Nobody dictates these. Starred notes of plain words that hug them and
+/// square-bracketed notes always go; a round-bracketed one, or stars that
+/// don't hug the words, only when it names a sound, since people do speak
+/// in brackets and code has stars. A single starred word inside a sentence is
+/// a word the speaker leaned on, not a note, and is kept without its stars.
 fn strip_sound_notes(text: &str) -> String {
-    const SOUNDS: &[&str] = &[
-        "music",
-        "laugh",
-        "applause",
-        "sigh",
-        "cough",
-        "silence",
-        "inaudible",
-        "noise",
-        "beep",
-        "click",
-        "typing",
-        "breath",
-        "clears throat",
-        "static",
-        "blank",
-        "crosstalk",
-        "sniff",
-        "gasp",
-        "chuckl",
-    ];
-    if !text.contains(['*', '[', '(']) {
-        return text.to_string();
+    let text = drop_starred(text, |inner| {
+        let words = inner.split_whitespace().count();
+        (1..=6).contains(&words) && inner.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '_' || c == '\'')
+    });
+    if !text.contains(['[', '(', '*']) {
+        return text;
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['*', '[', '(']) {
-        let open = rest[at..].chars().next().unwrap_or('*');
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(['[', '(', '*']) {
+        let open = rest[at..].chars().next().unwrap_or('[');
         let close = match open {
             '[' => ']',
             '(' => ')',
@@ -310,7 +318,9 @@ fn strip_sound_notes(text: &str) -> String {
             let words = n.split_whitespace().count();
             let plain = n.chars().all(|c| c.is_alphabetic() || c == ' ' || c == '_' || c == '\'');
             let lower = n.to_lowercase();
-            (1..=6).contains(&words) && plain && (open != '(' || SOUNDS.iter().any(|s| lower.contains(s)))
+            // Stars left after the pass above don't hug words ("* sad music *",
+            // "*laughs*then"): only a sound is sure to be a note there.
+            (1..=6).contains(&words) && plain && (open == '[' || SOUNDS.iter().any(|s| lower.contains(s)))
         });
         match note {
             Some(n) if is_note => {
@@ -339,8 +349,20 @@ const STARRED_MAX_WORDS: usize = 40;
 /// when it hugs words, `*like this*`, with a space or the edge of the text
 /// outside each star and only words and sentence punctuation inside, so
 /// `*args`, `2 * 3`, `a*b*c` and `*.rs` stay. A hyphen Whisper left on the
-/// word before, where the speaker was cut off, goes with it.
+/// word before, where the speaker was cut off, goes with it. The one
+/// exception is a single word inside a sentence, "I *really* mean it":
+/// Whisper marking a word that was said, so the word stays.
 pub fn drop_starred_text(text: &str) -> String {
+    drop_starred(text, |inner| {
+        inner.chars().all(|c| c.is_alphanumeric() || c == ' ' || ",.;:!?'’\"-".contains(c))
+            && inner.chars().any(char::is_alphabetic)
+            && inner.split_whitespace().count() <= STARRED_MAX_WORDS
+    })
+}
+
+/// Starred passages whose inside `takes` dropped, and a starred word inside
+/// a sentence unstarred; see [`drop_starred_text`].
+fn drop_starred(text: &str, takes: impl Fn(&str) -> bool) -> String {
     if !text.contains('*') {
         return text.to_string();
     }
@@ -350,19 +372,26 @@ pub fn drop_starred_text(text: &str) -> String {
         let before = if at > 0 { rest[..at].chars().next_back() } else { out.chars().next_back() };
         let opens = before.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '"' | '“'))
             && rest[at + 1..].chars().next().is_some_and(|c| !c.is_whitespace() && c != '*');
-        let Some(len) = opens.then(|| starred_span(&rest[at + 1..])).flatten() else {
+        let Some(len) = opens.then(|| starred_span(&rest[at + 1..], &takes)).flatten() else {
             out.push_str(&rest[..at + 1]);
             rest = &rest[at + 1..];
             continue;
         };
         out.push_str(&rest[..at]);
+        let inner = &rest[at + 1..at + 1 + len];
+        let after = &rest[at + 1 + len + 1..];
+        if is_emphasis(&out, inner, after) {
+            out.push_str(inner);
+            rest = after;
+            continue;
+        }
         let trimmed = out.trim_end().len();
         out.truncate(trimmed);
         // "the- *...*": the hyphen marked where the made-up text cut in.
         if out.ends_with('-') && out[..out.len() - 1].chars().next_back().is_some_and(char::is_alphabetic) {
             out.pop();
         }
-        rest = rest[at + 1 + len + 1..].trim_start();
+        rest = after.trim_start();
         // "Okay, *sighs*, let's go": one comma, not two.
         if out.ends_with([',', '.', '!', '?', ';', ':']) {
             rest = rest.trim_start_matches([',', '.', '!', '?', ';', ':']).trim_start();
@@ -379,17 +408,39 @@ pub fn drop_starred_text(text: &str) -> String {
     out
 }
 
+/// Whether a starred `inner`, with `before` and `after` it, is one word the
+/// speaker leaned on: a single word that names no sound, with a word (or a
+/// comma) before it in the same sentence and the sentence going on after
+/// it, in a lowercase word or its closing punctuation. In the bench and the
+/// dictation history every starred word that stood alone, came after a
+/// full stop or ended the text was a sound or a word Whisper made up
+/// (`*Police*`, `... expensive. *Bang*`); the one inside a sentence was
+/// said ("he just went *moosh* and spat it out").
+fn is_emphasis(before: &str, inner: &str, after: &str) -> bool {
+    let word = inner.chars().any(char::is_alphabetic) && inner.chars().all(|c| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-'));
+    let lower = inner.to_lowercase();
+    let in_sentence = before.trim_end().chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == ',');
+    let goes_on = match after.chars().next() {
+        Some(c) if ".,!?;:".contains(c) => true,
+        // The next word, or the next starred word ("so *very* *very* good").
+        Some(c) if c.is_whitespace() => {
+            let next = after.trim_start();
+            next.strip_prefix('*').unwrap_or(next).chars().next().is_some_and(|c| c.is_lowercase() || c.is_ascii_digit())
+        }
+        _ => false,
+    };
+    word && in_sentence && goes_on && !SOUNDS.iter().any(|s| lower.contains(s))
+}
+
 /// How long the starred passage at the start of `after` (the text just past
-/// an opening star) is, up to its closing star, if it is one.
-fn starred_span(after: &str) -> Option<usize> {
+/// an opening star) is, up to its closing star, if it hugs words and
+/// `takes` its inside.
+fn starred_span(after: &str, takes: impl Fn(&str) -> bool) -> Option<usize> {
     let close = after.find('*')?;
     let inner = &after[..close];
     let hugs = inner.chars().next_back().is_some_and(|c| !c.is_whitespace())
         && after[close + 1..].chars().next().is_none_or(|c| c.is_whitespace() || ",.;:!?)\"”".contains(c));
-    let prose = inner.chars().all(|c| c.is_alphanumeric() || c == ' ' || ",.;:!?'’\"-".contains(c))
-        && inner.chars().any(char::is_alphabetic)
-        && inner.split_whitespace().count() <= STARRED_MAX_WORDS;
-    (hugs && prose).then_some(close)
+    (hugs && takes(inner)).then_some(close)
 }
 
 /// Fixed output, for tests and for scoring transcripts produced elsewhere.
@@ -627,6 +678,63 @@ mod tests {
             "",
         ] {
             assert_eq!(drop_starred_text(said), said);
+        }
+    }
+
+    #[test]
+    fn a_starred_word_inside_a_sentence_was_said() {
+        // Whisper stars a word the speaker leaned on; the word was said.
+        for (heard, typed) in [
+            ("I *really* mean it.", "I really mean it."),
+            ("That's *huge*.", "That's huge."),
+            ("Well, *honestly* it's fine.", "Well, honestly it's fine."),
+            // From the AMI meeting set: a sound the speaker made as a word.
+            ("and he just went *moosh* and spat it all out", "and he just went moosh and spat it all out"),
+            ("it was so *very* *very* good", "it was so very very good"),
+        ] {
+            assert_eq!(sanitize(heard, &speech()), typed, "sanitize: {heard}");
+            assert_eq!(drop_starred_text(heard), typed, "drop_starred_text: {heard}");
+        }
+        // Not plain words, so sanitize leaves it for the cleanup step.
+        assert_eq!(drop_starred_text("take the *1st* one"), "take the 1st one");
+    }
+
+    #[test]
+    fn starred_notes_and_made_up_spans_still_go() {
+        for (heard, typed) in [
+            // Sound notes, wherever they sit.
+            ("we watched it *laughs* again", "we watched it again"),
+            ("Okay, *sighs*, let's go.", "Okay, let's go."),
+            // From the history and the bench: a word alone, or after the
+            // sentence ended, is Whisper's own.
+            ("*Police*", ""),
+            ("*Pickle*", ""),
+            ("popcorn is not that expensive. *Bang*", "popcorn is not that expensive."),
+            ("for the grandparents, I think. *painful*", "for the grandparents, I think."),
+            ("But... *snort* *snort* Feels like a Java course.", "But... Feels like a Java course."),
+            ("We shipped it *Bang*", "We shipped it"),
+            // Two or more starred words: never seen as emphasis, always made up.
+            ("*sad music* Eventually it's Ed.", "Eventually it's Ed."),
+            ("and then *door closes* we left", "and then we left"),
+            ("create *makes a lot of money* portal accounts", "create portal accounts"),
+            // Stars that don't hug the words still go when they name a sound.
+            ("* sad music * hello", "hello"),
+            ("*sad music*Eventually it's Ed.", "Eventually it's Ed."),
+            ("Okay*laughs* go", "Okay go"),
+        ] {
+            assert_eq!(sanitize(heard, &speech()), typed, "sanitize: {heard}");
+        }
+        assert_eq!(drop_starred_text("popcorn is not that expensive. *Bang*"), "popcorn is not that expensive.");
+        assert_eq!(drop_starred_text("and then *door closes* we left"), "and then we left");
+        assert_eq!(drop_starred_text("*Police*"), "");
+    }
+
+    #[test]
+    fn sanitize_leaves_starred_code_alone() {
+        for said in
+            ["call it with *args and **kwargs", "Rate it 2 * 3 * 4.", "glob it with *.rs and *.toml", "the pointer is *ptr then *ptr2"]
+        {
+            assert_eq!(sanitize(said, &speech()), said);
         }
     }
 

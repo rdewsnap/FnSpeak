@@ -36,6 +36,13 @@ fn starred_made_up_text_is_not_typed() {
 }
 
 #[test]
+fn a_starred_word_inside_a_sentence_is_typed_without_stars() {
+    assert_eq!(typed("I *really* mean it."), "I really mean it.");
+    assert_eq!(typed("We watched it *laughs* again."), "We watched it again.");
+    assert_eq!(typed("That was the plan. *Bang*"), "That was the plan.");
+}
+
+#[test]
 fn starred_text_stays_in_code_and_raw() {
     let heard = "rename it to *args, *I'm sorry, I'm sorry* and go";
     assert!(typed_in(Style::Code, heard).contains("*I'm sorry, I'm sorry*"));
