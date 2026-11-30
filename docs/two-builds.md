@@ -255,10 +255,12 @@ defaults, not yours) with an empty data folder:
     ditto build/FnSpeak.app "$T/FnSpeak.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fnspeak.FnSpeak.freshcheck" "$T/FnSpeak.app/Contents/Info.plist"
     codesign --force --deep --sign - "$T/FnSpeak.app"
+    # Its own process name, so a quit meant for the real app can't reach it.
+    ln "$T/FnSpeak.app/Contents/MacOS/FnSpeak" "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     # As on a new Mac: nothing to bring over from the app's old FnSpeak name.
     defaults write com.fnspeak.FnSpeak.freshcheck migratedFromFnSpeak -bool true
     CFFIXED_USER_HOME="$T/home" FNSPEAK_DATA_DIR="$T/data" FNSPEAK_SNAPSHOTS="$T/shots" \
-        "$T/FnSpeak.app/Contents/MacOS/FnSpeak"
+        "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     defaults delete com.fnspeak.FnSpeak.freshcheck
 
 `launch.txt` in the snapshot folder says which build it is, whether
