@@ -390,7 +390,14 @@ mod tests {
     }
 
     fn request() -> HostedRequest {
-        HostedRequest { text_before: "Dear Sam,".into(), app_name: "Mail".into(), style: "prose".into(), vocabulary: vec!["Corvane".into()] }
+        HostedRequest {
+            text_before: "Dear Sam,".into(),
+            app_name: "Mail".into(),
+            app_id: "com.apple.mail".into(),
+            style: "prose".into(),
+            vocabulary: vec!["Corvane".into()],
+            ..Default::default()
+        }
     }
 
     fn speech() -> Vec<f32> {
@@ -425,6 +432,8 @@ mod tests {
         assert_eq!(streams[0].audio, pcm16(&audio), "every sample, in order, as PCM16");
         let sent: Value = serde_json::from_str(&request().json()).unwrap();
         assert_eq!(sent["language"], "en");
+        assert_eq!(sent["app_id"], "com.apple.mail");
+        assert_eq!(streams[0].texts[0]["context"]["app_id"], "com.apple.mail", "in the early context too");
         assert_eq!(streams[0].end.as_ref(), Some(&sent), "the upload's context");
         assert_eq!(streams[0].texts.first(), Some(&json!({ "context": sent })), "the context comes first");
         assert_eq!(streams[0].audio_before_context, Some(0), "before any audio");

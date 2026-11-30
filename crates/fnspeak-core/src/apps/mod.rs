@@ -322,34 +322,7 @@ impl AppKnowledge {
     /// The families for this context, most specific first: the page or the
     /// tool inside the app, then the app itself.
     fn matching(&self, ctx: &DictationContext) -> Vec<&Family> {
-        let app = ctx.app_id.to_lowercase();
-        let base = (!app.is_empty())
-            .then(|| {
-                self.families.iter().find(|f| {
-                    f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase()))
-                })
-            })
-            .flatten();
-        let mut found: Vec<&Family> = Vec::new();
-        if let Some(url) = ctx.url.as_deref() {
-            found.extend(self.families.iter().find(|f| f.sites.iter().any(|s| url.contains(s.as_str()))));
-        }
-        if found.is_empty() && !ctx.window_title.is_empty() {
-            if let Some(base) = base {
-                let inside = |f: &Family| if f.inside.is_empty() { base.id == BROWSERS } else { f.inside.contains(&base.id) };
-                found.extend(
-                    self.families
-                        .iter()
-                        .find(|f| f.id != base.id && inside(f) && f.titles.iter().any(|t| ctx.window_title.contains(t.as_str()))),
-                );
-            }
-        }
-        if let Some(base) = base {
-            if !found.iter().any(|f| f.id == base.id) {
-                found.push(base);
-            }
-        }
-        found
+        matching_in(&self.families, ctx)
     }
 
     /// The style these apps are written in, when a family sets one.
@@ -530,6 +503,126 @@ fn extend_unique(into: &mut Vec<String>, from: &[String]) {
     }
 }
 
+/// [`AppKnowledge::matching`] over any list of families.
+fn matching_in<'a>(families: &'a [Family], ctx: &DictationContext) -> Vec<&'a Family> {
+    let base = app_family(families, &ctx.app_id);
+    let mut found: Vec<&Family> = Vec::new();
+    if let Some(url) = ctx.url.as_deref() {
+        found.extend(site_family(families, url));
+    }
+    if found.is_empty() && !ctx.window_title.is_empty() {
+        if let Some(base) = base {
+            found.extend(title_family(families, base, &ctx.window_title).map(|(f, _)| f));
+        }
+    }
+    if let Some(base) = base {
+        if !found.iter().any(|f| f.id == base.id) {
+            found.push(base);
+        }
+    }
+    found
+}
+
+/// The family that lists this app, by bundle id or prefix.
+fn app_family<'a>(families: &'a [Family], app_id: &str) -> Option<&'a Family> {
+    let app = app_id.to_lowercase();
+    if app.is_empty() {
+        return None;
+    }
+    families
+        .iter()
+        .find(|f| f.apps.iter().any(|a| a.to_lowercase() == app) || f.app_prefixes.iter().any(|p| app.starts_with(&p.to_lowercase())))
+}
+
+/// The first family with a site in this address.
+fn site_family<'a>(families: &'a [Family], url: &str) -> Option<&'a Family> {
+    families.iter().find(|f| f.sites.iter().any(|s| url.contains(s.as_str())))
+}
+
+/// The first family, other than the app's own, whose window-title words are
+/// in `title` and count inside the app's family, with the words matched.
+fn title_family<'a>(families: &'a [Family], base: &Family, title: &str) -> Option<(&'a Family, &'a str)> {
+    let inside = |f: &Family| if f.inside.is_empty() { base.id == BROWSERS } else { f.inside.contains(&base.id) };
+    families
+        .iter()
+        .filter(|f| f.id != base.id && inside(f))
+        .find_map(|f| f.titles.iter().find(|t| title.contains(t.as_str())).map(|t| (f, t.as_str())))
+}
+
+/// What of the page goes to FnSpeak Cloud with a dictation, so the server
+/// can pick the app's family the way the Mac does. Window titles and
+/// addresses can hold private text (a document's name, a coding agent's
+/// task, a search), so only what one of the built-in family rules needs is
+/// sent, and only when it picks a family: of the address, only the site
+/// rule it met, written out as an address (`https://github.com`,
+/// `https://docs.google.com/document`, `https://site.atlassian.net` for a
+/// company's own Jira), so no part of the user's own host or path goes;
+/// and of the title
+/// only the words a family rule matched (`Claude Code`, ` - Google Docs`),
+/// and only when the address picked nothing, as the server only looks at
+/// the title then. The user's own family files never reach the server, so
+/// only the built-in ones count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudPage {
+    pub url: Option<String>,
+    pub window_title: Option<String>,
+}
+
+pub fn page_for_cloud(ctx: &DictationContext) -> CloudPage {
+    let families = BUILTIN_FAMILIES.as_slice();
+    if let Some(url) = ctx.url.as_deref().and_then(|u| site_address(families, u)) {
+        return CloudPage { url: Some(url), window_title: None };
+    }
+    let window_title = app_family(families, &ctx.app_id)
+        .filter(|_| !ctx.window_title.is_empty())
+        .and_then(|base| title_family(families, base, &ctx.window_title))
+        .map(|(_, words)| words.to_string());
+    CloudPage { url: None, window_title }
+}
+
+/// The site rule a web address belongs to, written out as an address of its
+/// own: `https://docs.google.com/document` for any Google Doc,
+/// `https://site.atlassian.net/wiki` for any company's Confluence. Nothing
+/// of the user's address is in it but which rule it met. A rule counts only
+/// when the address's host is the rule's host or ends in `.` and it (a rule
+/// starting with a dot is a suffix), and the path starts with the rule's
+/// folders, so `github.company.example` or `intranet.example/notion.so`
+/// meet no rule. `None` when no rule is met, the address isn't a web
+/// address, or the written-out address wouldn't pick the same family where
+/// a rule is matched as text, as the server does.
+fn site_address(families: &[Family], url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.starts_with('[') {
+        return None;
+    }
+    let folders: Vec<&str> = path.split('/').filter(|f| !f.is_empty()).collect();
+    let (family, rule_host, rule_path) = families.iter().find_map(|f| {
+        f.sites.iter().find_map(|site| {
+            let rule = site.trim_start_matches("//");
+            let (rule_host, rule_path) = rule.split_once('/').unwrap_or((rule, ""));
+            let host_ok = if rule_host.starts_with('.') {
+                host.ends_with(rule_host)
+            } else {
+                host == rule_host || host.strip_suffix(rule_host).is_some_and(|sub| sub.ends_with('.'))
+            };
+            let wanted: Vec<&str> = rule_path.split('/').filter(|f| !f.is_empty()).collect();
+            let path_ok = folders.len() >= wanted.len() && folders.iter().zip(&wanted).all(|(a, b)| a.eq_ignore_ascii_case(b));
+            (host_ok && path_ok && !rule_host.is_empty()).then_some((f, rule_host, rule_path))
+        })
+    })?;
+    let placeholder = if rule_host.starts_with('.') { "site" } else { "" };
+    let path = if rule_path.is_empty() { String::new() } else { format!("/{rule_path}") };
+    let written = format!("https://{placeholder}{rule_host}{path}");
+    site_family(families, &written).filter(|f| f.id == family.id).map(|_| written)
+}
+
 /// The style the built-in families give an app, for callers without an
 /// [`AppKnowledge`] to hand.
 pub fn builtin_style(app_id: &str, url: Option<&str>) -> Option<Style> {
@@ -604,6 +697,109 @@ mod tests {
         // A page title means nothing outside a browser.
         assert_eq!(k.resolve(&ctx("com.apple.mail", "Re: the plan - Google Docs", None)).ids[0], "mail");
         assert_eq!(k.resolve(&ctx("com.example.unknown", "", None)).ids, ["common"]);
+    }
+
+    fn page(app: &str, title: &str, url: Option<&str>) -> CloudPage {
+        page_for_cloud(&ctx(app, title, url))
+    }
+
+    fn sent(url: Option<&str>, title: Option<&str>) -> CloudPage {
+        CloudPage { url: url.map(String::from), window_title: title.map(String::from) }
+    }
+
+    #[test]
+    fn cloud_gets_only_the_part_of_the_page_a_family_needs() {
+        // A site known by its host: the address up to the host.
+        assert_eq!(
+            page(
+                "com.google.Chrome",
+                "Fix it · Issue #12 · me/secret-repo · GitHub",
+                Some("https://github.com/me/secret-repo/issues/12?q=x#c")
+            ),
+            sent(Some("https://github.com"), None)
+        );
+        assert_eq!(page("com.apple.Safari", "", Some("https://x.com/someone/status/1")), sent(Some("https://x.com"), None));
+        assert_eq!(page("com.apple.Safari", "", Some("HTTPS://WWW.Figma.com:443/design/abc")), sent(Some("https://figma.com"), None));
+        // A company's own subdomain stays home.
+        assert_eq!(
+            page("com.google.Chrome", "", Some("https://acme.atlassian.net/wiki/spaces/X")),
+            sent(Some("https://site.atlassian.net/wiki"), None)
+        );
+        assert_eq!(
+            page("com.google.Chrome", "", Some("https://acme.atlassian.net/browse/ENG-1")),
+            sent(Some("https://site.atlassian.net"), None)
+        );
+        // A site known by its first folder keeps that folder and no more.
+        assert_eq!(
+            page("com.google.Chrome", "", Some("https://docs.google.com/document/d/abc123/edit")),
+            sent(Some("https://docs.google.com/document"), None)
+        );
+        assert_eq!(page("com.google.Chrome", "", Some("https://claude.ai/code/session_9")), sent(Some("https://claude.ai/code"), None));
+        assert_eq!(page("com.google.Chrome", "", Some("https://claude.ai/chat/42")), sent(Some("https://claude.ai"), None));
+        // Sign-in details in the address never go.
+        assert_eq!(page("com.google.Chrome", "", Some("https://me:pw@github.com/x")), sent(Some("https://github.com"), None));
+        // A page no family knows: nothing of it is sent.
+        assert_eq!(page("com.google.Chrome", "My bank - Statement", Some("https://bank.example/acct/1")), sent(None, None));
+        assert_eq!(page("com.google.Chrome", "", Some("file:///Users/me/notes.html")), sent(None, None));
+        assert_eq!(page("com.google.Chrome", "", Some("not a url")), sent(None, None));
+        // A rule's text inside some other host or path is not that site.
+        for url in [
+            "https://github.company.example/team/secret",
+            "https://notion.something.internal/page",
+            "https://drive.apple.example/x",
+            "https://mail.google.com.evil/x",
+            "https://notx.com/home",
+            "https://intranet.example/notion.so/secret",
+            "https://foo.example/x@github.com/y",
+            "https://[::1]:8080/github.com",
+            "https://user:pa/ss@github.com/x",
+            "https://www.google.com/search?q=github.com",
+        ] {
+            assert_eq!(page("com.google.Chrome", "", Some(url)), sent(None, None), "{url}");
+        }
+    }
+
+    #[test]
+    fn cloud_gets_only_the_words_of_a_title_a_family_matches() {
+        // A coding agent in a terminal: the rule's words, not the task.
+        assert_eq!(page("com.mitchellh.ghostty", "✳ Fix the login bug for Acme", None), sent(None, Some("✳")));
+        assert_eq!(page("com.apple.Terminal", "Claude Code — ~/secret", None), sent(None, Some("Claude Code")));
+        // A browser page known by its title when there is no address.
+        assert_eq!(page("com.google.Chrome", "Q3 layoffs plan - Google Docs - Google Chrome", None), sent(None, Some(" - Google Docs")));
+        // A title that picks no family, or that means nothing in this app.
+        assert_eq!(page("com.apple.Terminal", "ryan@mac: ~/taxes", None), sent(None, None));
+        assert_eq!(page("com.apple.mail", "Re: the plan - Google Docs", None), sent(None, None));
+        // With an address that picks a family the title isn't needed.
+        assert_eq!(
+            page("com.google.Chrome", "Inbox (3) - me@x.com - Gmail", Some("https://mail.google.com/mail/u/0")),
+            sent(Some("https://mail.google.com"), None)
+        );
+    }
+
+    #[test]
+    fn what_cloud_is_sent_picks_the_same_families() {
+        let k = AppKnowledge::builtin();
+        for (app, title, url) in [
+            ("com.google.Chrome", "", Some("https://acme.atlassian.net/wiki/spaces/X/pages/1")),
+            ("com.google.Chrome", "", Some("https://acme.atlassian.net/browse/ENG-1")),
+            ("com.google.Chrome", "", Some("https://mail.google.com/chat/u/0/#chat/space/1")),
+            ("com.google.Chrome", "", Some("https://docs.google.com/spreadsheets/d/1/edit")),
+            ("com.google.Chrome", "", Some("https://chatgpt.com/codex/tasks/1")),
+            ("com.google.Chrome", "Standup - Slack", None),
+            ("com.microsoft.VSCode", "main.rs — Codex", None),
+            ("com.apple.Safari", "", Some("https://www.figma.com/design/abc/Thing")),
+        ] {
+            let full = ctx(app, title, url);
+            let page = page_for_cloud(&full);
+            let reduced = DictationContext {
+                app_id: app.into(),
+                window_title: page.window_title.clone().unwrap_or_default(),
+                url: page.url.clone(),
+                ..Default::default()
+            };
+            assert_eq!(k.resolve(&reduced).ids, k.resolve(&full).ids, "{app} {title} {url:?} sent as {page:?}");
+            assert!(page.url.is_some() || page.window_title.is_some(), "{app} {title} {url:?}");
+        }
     }
 
     #[test]

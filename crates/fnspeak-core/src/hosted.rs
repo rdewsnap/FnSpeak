@@ -246,6 +246,16 @@ const DICTATION_LANGUAGE: &str = "en";
 pub struct HostedRequest {
     pub text_before: String,
     pub app_name: String,
+    /// The app's bundle id (or Windows exe name), so the server picks the
+    /// app's family by id rather than guessing from `app_name` ("Code" is
+    /// VS Code). Not sent when empty.
+    pub app_id: String,
+    /// What of the page a built-in family needs to be picked, from
+    /// [`crate::apps::page_for_cloud`]: the address cut to its host (or host
+    /// and first folder), or the words a window-title rule matched. Nothing
+    /// when no family needs it.
+    pub url: Option<String>,
+    pub window_title: Option<String>,
     pub style: String,
     pub vocabulary: Vec<String>,
 }
@@ -254,9 +264,13 @@ impl HostedRequest {
     pub fn new(ctx: &DictationContext, vocabulary: &[String]) -> Self {
         let chars: Vec<char> = ctx.text_before.chars().collect();
         let tail: String = chars[chars.len().saturating_sub(TEXT_BEFORE_CHARS)..].iter().collect();
+        let page = crate::apps::page_for_cloud(ctx);
         HostedRequest {
             text_before: tail,
             app_name: ctx.app_name.clone(),
+            app_id: ctx.app_id.trim().to_string(),
+            url: page.url,
+            window_title: page.window_title,
             style: ctx.style().instructions().to_string(),
             vocabulary: vocabulary.iter().take(VOCABULARY_TERMS).cloned().collect(),
         }
@@ -264,7 +278,9 @@ impl HostedRequest {
 
     /// The context as the host takes it, in the upload's `context` part and
     /// the stream's context frames. `language` is always English: cleanup
-    /// has only been tested on English.
+    /// has only been tested on English. `app_id`, `url` and `window_title`
+    /// only go when there is something in them; servers from before them
+    /// pass over fields they don't know.
     fn json(&self) -> String {
         let mut ctx = json!({
             "text_before": self.text_before,
@@ -274,6 +290,15 @@ impl HostedRequest {
         });
         if !self.vocabulary.is_empty() {
             ctx["vocabulary"] = json!(self.vocabulary);
+        }
+        if !self.app_id.is_empty() {
+            ctx["app_id"] = json!(self.app_id);
+        }
+        if let Some(url) = self.url.as_deref().filter(|u| !u.is_empty()) {
+            ctx["url"] = json!(url);
+        }
+        if let Some(title) = self.window_title.as_deref().filter(|t| !t.is_empty()) {
+            ctx["window_title"] = json!(title);
         }
         ctx.to_string()
     }
@@ -859,7 +884,14 @@ mod tests {
     }
 
     fn request() -> HostedRequest {
-        HostedRequest { text_before: "Dear Sam,".into(), app_name: "Mail".into(), style: "prose".into(), vocabulary: vec!["Corvane".into()] }
+        HostedRequest {
+            text_before: "Dear Sam,".into(),
+            app_name: "Mail".into(),
+            app_id: "com.apple.mail".into(),
+            style: "prose".into(),
+            vocabulary: vec!["Corvane".into()],
+            ..Default::default()
+        }
     }
 
     fn speech() -> Vec<f32> {
@@ -898,6 +930,43 @@ mod tests {
         assert_eq!(ctx["style"], "prose");
         assert_eq!(ctx["vocabulary"], json!(["Corvane"]));
         assert_eq!(ctx["language"], "en", "cleanup is only tested on English");
+        assert_eq!(ctx["app_id"], "com.apple.mail", "the server picks the app's family by it");
+        assert!(ctx.get("url").is_none() && ctx.get("window_title").is_none(), "nothing of a page no family needs");
+    }
+
+    #[test]
+    fn the_request_carries_the_app_and_only_what_a_family_needs_of_the_page() {
+        let code = DictationContext {
+            app_id: "com.microsoft.VSCode".into(),
+            app_name: "Code".into(),
+            window_title: "secret.rs — acme-payroll".into(),
+            ..Default::default()
+        };
+        let sent: Value = serde_json::from_str(&HostedRequest::new(&code, &[]).json()).unwrap();
+        assert_eq!(sent["app_id"], "com.microsoft.VSCode");
+        assert_eq!(sent["app_name"], "Code");
+        assert!(sent.get("window_title").is_none() && sent.get("url").is_none(), "{sent}");
+
+        let agent = DictationContext {
+            app_id: "com.mitchellh.ghostty".into(),
+            window_title: "✳ Rotate the prod keys".into(),
+            ..Default::default()
+        };
+        let sent: Value = serde_json::from_str(&HostedRequest::new(&agent, &[]).json()).unwrap();
+        assert_eq!(sent["window_title"], "✳");
+
+        let page = DictationContext {
+            app_id: "com.google.Chrome".into(),
+            window_title: "Plan - Google Docs - Google Chrome".into(),
+            url: Some("https://docs.google.com/document/d/abc/edit?usp=sharing".into()),
+            ..Default::default()
+        };
+        let sent: Value = serde_json::from_str(&HostedRequest::new(&page, &[]).json()).unwrap();
+        assert_eq!(sent["url"], "https://docs.google.com/document");
+        assert!(sent.get("window_title").is_none());
+
+        // An app the Mac can't name sends no id at all, as before.
+        assert!(serde_json::from_str::<Value>(&HostedRequest::default().json()).unwrap().get("app_id").is_none());
     }
 
     #[test]

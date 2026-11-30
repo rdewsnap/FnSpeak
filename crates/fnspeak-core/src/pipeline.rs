@@ -3025,6 +3025,22 @@ mod tests {
     }
 
     #[test]
+    fn cloud_is_told_which_app_the_dictation_is_for() {
+        let host = host_answering(r#"{"text":"Rename it.","raw":"rename it","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let ctx = DictationContext {
+            app_id: "com.microsoft.VSCode".into(),
+            app_name: "Code".into(),
+            window_title: "payroll.rs — acme".into(),
+            ..Default::default()
+        };
+        p.dictate(&speech(), &ctx).unwrap();
+        let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
+        assert!(body.contains(r#""app_id":"com.microsoft.VSCode""#), "{body}");
+        assert!(!body.contains("payroll") && !body.contains("window_title"), "{body}");
+    }
+
+    #[test]
     fn cloud_falls_back_to_this_mac_when_the_host_is_down() {
         let host = StandIn::start();
         host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
