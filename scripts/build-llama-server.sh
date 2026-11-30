@@ -26,7 +26,7 @@ git -C "$SRC" checkout -q FETCH_HEAD
 
 cmake -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF -DGGML_METAL_EMBED_LIBRARY=ON \
-    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON > /dev/null
+    -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF > /dev/null
 cmake --build "$SRC/build" --target llama-server -j "$(sysctl -n hw.ncpu)" > /dev/null
 
 cp "$SRC/build/bin/llama-server" "$ROOT/build/llama-server"
