@@ -1233,6 +1233,10 @@ impl FnSpeakEngine {
  *            summarize_meeting(id) to retry a summary,
  *            export_meeting_markdown(id). Afterwards: rename_meeting,
  *            update_meeting_participants, set_action_item_done.
+ *            attach_meeting_calendar_event(id, ...) when the meeting's
+ *            invite is found after it started; it and
+ *            update_meeting_participants also reset how many far-side
+ *            voices the meeting being recorded expects.
  *            rename_meeting_speaker works during and after a meeting.
  * Live view: set_meeting_listener; segment() is called on a background
  *            thread as each utterance is transcribed. Segments can arrive
@@ -1660,8 +1664,11 @@ impl FnSpeakEngine {
         // similarity scores (no audio, words or fingerprints) in Diagnostics.
         let diagnostics = fnspeak_core::speakers::diagnostics_file(&self.data_dir.join("Diagnostics"), meeting.id);
         // The invite lists everyone but the user: that many voices at most.
-        let invited = Some(participants.len()).filter(|&n| n > 0);
-        let labeller = fnspeak_core::speakers::voice_labeller(self.speaker_model.as_deref(), Some(diagnostics), invited);
+        let labeller = fnspeak_core::speakers::voice_labeller(
+            self.speaker_model.as_deref(),
+            Some(diagnostics),
+            far_side_people(&meeting.participants),
+        );
         *current = Some(MeetingSession::start(
             meeting.id,
             self.notes.clone(),
@@ -1785,7 +1792,33 @@ impl FnSpeakEngine {
     /// Replace the participant list. Blank names are dropped.
     pub fn update_meeting_participants(&self, id: i64, participants: Vec<String>) -> Result<Meeting, FnSpeakError> {
         let participants: Vec<String> = participants.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-        self.store().set_participants(id, &participants).map_err(|e| missing_meeting(e, id))?;
+        let meeting = self.store().set_participants(id, &participants).map_err(|e| missing_meeting(e, id))?;
+        self.expect_far_side(&meeting);
+        self.full_meeting(id)
+    }
+
+    /// A meeting turned out to be this calendar event, found after it
+    /// started (the invite was in the future when recording began, or was
+    /// found by the call's link). Stores the event id. The attendees go on
+    /// the meeting only if nobody is on it yet, never over names the user
+    /// typed. `event_title` replaces the meeting's title only while it is
+    /// still `placeholder_title`, the one the app made up. While the
+    /// meeting records, voices are sorted out at the end expecting as many
+    /// far-side people as the meeting then lists.
+    pub fn attach_meeting_calendar_event(
+        &self,
+        id: i64,
+        calendar_event_id: String,
+        event_title: String,
+        attendees: Vec<String>,
+        placeholder_title: Option<String>,
+    ) -> Result<Meeting, FnSpeakError> {
+        let attendees: Vec<String> = attendees.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        let meeting = self
+            .store()
+            .attach_calendar_event(id, &calendar_event_id, &event_title, &attendees, placeholder_title.as_deref())
+            .map_err(|e| missing_meeting(e, id))?;
+        self.expect_far_side(&meeting);
         self.full_meeting(id)
     }
 
@@ -1848,6 +1881,24 @@ fn missing_meeting(e: notes::Error, id: i64) -> FnSpeakError {
         notes::Error::QueryReturnedNoRows => FnSpeakError::Meeting(format!("no meeting {id}, or no such action item")),
         other => storage_err(other),
     }
+}
+
+impl FnSpeakEngine {
+    /// When `meeting` is the one recording, tell its labeller how many
+    /// people are on the far side now.
+    fn expect_far_side(&self, meeting: &notes::Meeting) {
+        if let Some(session) = self.meeting.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if session.meeting_id() == meeting.id {
+                session.expect_voices(far_side_people(&meeting.participants));
+            }
+        }
+    }
+}
+
+/// The invite lists everyone but the user: that many voices at most on the
+/// far side. `None` when nobody is listed.
+fn far_side_people(participants: &[String]) -> Option<usize> {
+    Some(participants.len()).filter(|&n| n > 0)
 }
 
 /// Text the vocabulary index scans for hints during a meeting.
@@ -2130,6 +2181,40 @@ mod tests {
         engine.cancel_dictation();
         assert_eq!(engine.live_text(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_calendar_event_attaches_to_the_meeting_being_recorded() {
+        let dir = std::env::temp_dir().join(format!("fnspeak-ffi-invite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = FnSpeakEngine::text_only(dir.display().to_string()).unwrap();
+        let placeholder = "Meeting Nov 30, 2026 at 9:58 AM".to_string();
+        let started = engine.start_meeting(placeholder.clone(), None, vec![]).unwrap();
+        let attached = engine
+            .attach_meeting_calendar_event(
+                started.id,
+                "evt-1".into(),
+                "Design review".into(),
+                vec![" Priya ".into(), "".into(), "Sam".into()],
+                Some(placeholder.clone()),
+            )
+            .unwrap();
+        assert_eq!(attached.calendar_event_id.as_deref(), Some("evt-1"));
+        assert_eq!(attached.title, "Design review");
+        assert_eq!(attached.participants, ["Priya", "Sam"]);
+        // Edited by hand while it records: kept, and a later invite doesn't undo it.
+        engine.update_meeting_participants(started.id, vec!["Priya".into()]).unwrap();
+        let again = engine.attach_meeting_calendar_event(started.id, "evt-2".into(), "Other".into(), vec!["Zed".into()], None).unwrap();
+        assert_eq!((again.title.as_str(), again.participants.clone()), ("Design review", vec!["Priya".to_string()]));
+        assert!(matches!(engine.attach_meeting_calendar_event(9999, "e".into(), "t".into(), vec![], None), Err(FnSpeakError::Meeting(_))));
+        engine.finish_meeting().ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn far_side_people_counts_the_invite() {
+        assert_eq!(far_side_people(&[]), None);
+        assert_eq!(far_side_people(&["Ana".into(), "Ben".into()]), Some(2));
     }
 
     #[test]

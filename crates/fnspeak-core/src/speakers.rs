@@ -141,6 +141,12 @@ pub trait SpeakerLabeller: Send {
     fn voices(&self) -> Vec<Voice> {
         Vec::new()
     }
+
+    /// How many people are on the far side, now that it's known: the
+    /// meeting's invite turned up after it started, or someone edited who
+    /// is in it. `None` when nobody knows. Only the pass after the meeting
+    /// uses it; live labels don't change.
+    fn expect_voices(&mut self, _far_side_people: Option<usize>) {}
 }
 
 struct Cluster {
@@ -247,6 +253,10 @@ impl SpeakerLabeller for VoiceLabeller {
             diagnostics.turn(started_ms, duration_ms, decision, self.last, &scores, embedding);
         }
         self.last.map(speaker_label)
+    }
+
+    fn expect_voices(&mut self, far_side_people: Option<usize>) {
+        self.second.max_voices = far_side_people.filter(|&n| n > 0);
     }
 
     fn second_pass(&mut self) -> Option<Relabelling> {
@@ -1076,6 +1086,29 @@ mod tests {
         assert_eq!(voices(&joined, Some(2)), 3);
         // An invite with nobody on it doesn't make two big voices one.
         assert_eq!(voices(&scrap, Some(0)), 2);
+    }
+
+    #[test]
+    fn the_expected_voices_can_change_while_the_meeting_runs() {
+        let mut heard = Vec::new();
+        for i in 0..6 {
+            heard.push(said(ANA, 12_000, 0.01 * i as f32));
+            heard.push(said(BEN, 12_000, 0.01 * i as f32));
+        }
+        heard.push(said(CAT, 7000, 0.0));
+        let mut l = labeller();
+        l.heard = heard;
+        assert_eq!(l.second_pass().unwrap().voices.len(), 3);
+        // The invite turned up late: two people on the far side.
+        l.expect_voices(Some(2));
+        assert_eq!(l.second_pass().unwrap().voices.len(), 2);
+        // Started with an invite, then everyone was taken off it.
+        let mut invited = labeller().with_second_pass(SecondPassConfig { max_voices: Some(2), ..Default::default() });
+        invited.heard = l.heard.clone();
+        invited.expect_voices(Some(0));
+        assert_eq!(invited.second_pass().unwrap().voices.len(), 3);
+        invited.expect_voices(None);
+        assert_eq!(invited.second_pass().unwrap().voices.len(), 3);
     }
 
     #[test]

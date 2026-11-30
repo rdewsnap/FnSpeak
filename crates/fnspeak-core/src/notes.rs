@@ -474,6 +474,39 @@ impl NotesStore {
         self.meeting_row(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
+    /// Attach the calendar event a meeting turned out to be, found after it
+    /// started. The event's attendees go on the meeting only when nobody is
+    /// on it yet, so names the user typed are never replaced. Its title
+    /// replaces the meeting's only while the meeting still has
+    /// `placeholder_title`, the one it was given for want of a better; a
+    /// title the user typed stays.
+    pub fn attach_calendar_event(
+        &self,
+        id: i64,
+        event_id: &str,
+        event_title: &str,
+        attendees: &[String],
+        placeholder_title: Option<&str>,
+    ) -> Result<Meeting> {
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute("UPDATE meetings SET calendar_event_id = ?2 WHERE id = ?1", params![id, event_id])?;
+        if changed == 0 {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        if !attendees.is_empty() {
+            tx.execute(
+                "UPDATE meetings SET participants_json = ?2 WHERE id = ?1 AND participants_json IN ('[]', '')",
+                params![id, to_json(attendees)],
+            )?;
+        }
+        let event_title = event_title.trim();
+        if let (Some(placeholder), false) = (placeholder_title, event_title.is_empty()) {
+            tx.execute("UPDATE meetings SET title = ?3 WHERE id = ?1 AND title = ?2", params![id, placeholder, event_title])?;
+        }
+        tx.commit()?;
+        self.meeting_row(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
+    }
+
     /// Names the user gave voices in a meeting still being recorded, as
     /// label ("Speaker 2") → name.
     pub fn speaker_names(&self, meeting_id: i64) -> Result<BTreeMap<String, String>> {
@@ -866,6 +899,40 @@ mod tests {
             .append_segment(m.id, 754_000, 760_000, SPEAKER_OTHERS, "i'll draft the release notes", "I'll draft the release notes")
             .unwrap();
         m
+    }
+
+    #[test]
+    fn a_calendar_event_found_late_fills_in_only_what_the_user_left() {
+        let store = NotesStore::in_memory().unwrap();
+        let ana = vec!["Ana".to_string()];
+        let invite = vec!["Priya".to_string(), "Sam".to_string()];
+
+        // Started with nothing: the event fills it all in.
+        let m = store.start_meeting("Meeting Nov 30, 2026 at 9:58 AM", None, &[]).unwrap();
+        let m = store.attach_calendar_event(m.id, "evt-9", "Weekly sync", &invite, Some("Meeting Nov 30, 2026 at 9:58 AM")).unwrap();
+        assert_eq!(
+            (m.calendar_event_id.as_deref(), m.title.as_str(), m.participants.clone()),
+            (Some("evt-9"), "Weekly sync", invite.clone())
+        );
+
+        // A typed title and typed names stay.
+        let m = store.start_meeting("Hiring chat", None, &ana).unwrap();
+        let m = store.attach_calendar_event(m.id, "evt-10", "Interview loop", &invite, Some("Meeting Nov 30, 2026 at 9:58 AM")).unwrap();
+        assert_eq!(
+            (m.calendar_event_id.as_deref(), m.title.as_str(), m.participants.clone()),
+            (Some("evt-10"), "Hiring chat", ana.clone())
+        );
+
+        // No placeholder means the title was typed; an event without
+        // attendees or a title leaves those alone.
+        let m = store.start_meeting("Meeting", None, &[]).unwrap();
+        let m = store.attach_calendar_event(m.id, "evt-11", "Standup", &invite, None).unwrap();
+        assert_eq!(m.title, "Meeting");
+        let m = store.start_meeting("Meeting X", None, &[]).unwrap();
+        let m = store.attach_calendar_event(m.id, "evt-12", "  ", &[], Some("Meeting X")).unwrap();
+        assert_eq!((m.title.as_str(), m.participants.len()), ("Meeting X", 0));
+
+        assert!(matches!(store.attach_calendar_event(9999, "evt", "T", &[], None), Err(rusqlite::Error::QueryReturnedNoRows)));
     }
 
     #[test]

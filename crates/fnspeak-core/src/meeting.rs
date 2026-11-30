@@ -311,6 +311,8 @@ impl Segmenter {
 
 enum Msg {
     Audio(AudioSource, Vec<f32>),
+    /// How many people are on the far side, learned mid-meeting.
+    ExpectVoices(Option<usize>),
     Finish,
 }
 
@@ -401,6 +403,12 @@ impl MeetingSession {
         }
     }
 
+    /// Expect this many people on the far side when the voices are sorted
+    /// out at the end (see [`SpeakerLabeller::expect_voices`]). Never blocks.
+    pub fn expect_voices(&self, far_side_people: Option<usize>) {
+        let _ = self.tx.send(Msg::ExpectVoices(far_side_people));
+    }
+
     /// Transcribe everything still queued or buffered, then stop. Blocks
     /// until the backlog is done.
     pub fn finish(mut self) -> SessionReport {
@@ -451,7 +459,17 @@ impl Worker {
     fn run(mut self, rx: Receiver<Msg>, config: VadConfig) -> SessionReport {
         let mut mic = Segmenter::new(config);
         let mut system = Segmenter::new(if self.labeller.is_some() { config.far_side() } else { config });
-        while let Ok(Msg::Audio(source, samples)) = rx.recv() {
+        loop {
+            let (source, samples) = match rx.recv() {
+                Ok(Msg::Audio(source, samples)) => (source, samples),
+                Ok(Msg::ExpectVoices(people)) => {
+                    if let Some(labeller) = self.labeller.as_mut() {
+                        labeller.expect_voices(people);
+                    }
+                    continue;
+                }
+                Ok(Msg::Finish) | Err(_) => break,
+            };
             match source {
                 AudioSource::Mic => {
                     self.echo.push_mic(&samples);
@@ -926,6 +944,41 @@ mod tests {
         let speakers: Vec<&str> = segments.iter().map(|s| s.speaker.as_str()).collect();
         // No label for the last one: it falls back to plain "others".
         assert_eq!(speakers, vec!["Speaker 1", "me", "Speaker 2", "others"]);
+    }
+
+    #[test]
+    fn expected_voices_reach_the_labeller_before_the_end() {
+        /// Writes down what it's told to expect, and when the end came.
+        struct Expecting(Arc<Mutex<Vec<String>>>);
+        impl SpeakerLabeller for Expecting {
+            fn label(&mut self, _audio: &[f32], _started_ms: i64) -> Option<String> {
+                None
+            }
+            fn expect_voices(&mut self, far_side_people: Option<usize>) {
+                self.0.lock().unwrap().push(format!("{far_side_people:?}"));
+            }
+            fn second_pass(&mut self) -> Option<Relabelling> {
+                self.0.lock().unwrap().push("second pass".into());
+                None
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Standup", None, &[]).unwrap();
+        let session = MeetingSession::start(
+            meeting.id,
+            store,
+            Box::new(Counter(0)),
+            Some(Box::new(Expecting(log.clone()))),
+            None,
+            VadConfig::default(),
+        );
+        session.feed(AudioSource::System, concat(&[tone(1000), silence(1000)]));
+        session.expect_voices(Some(1));
+        session.feed(AudioSource::System, concat(&[tone(1000), silence(1000)]));
+        session.expect_voices(Some(3));
+        session.finish();
+        assert_eq!(*log.lock().unwrap(), ["Some(1)", "Some(3)", "second pass"]);
     }
 
     #[test]
