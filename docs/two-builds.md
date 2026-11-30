@@ -82,16 +82,20 @@ A record (`schema: 1`):
     "model_answer": "So the build is green.",
     "model_turns": [ { "cleaner": "local", "input": "…", "answer": "…", "error": null, "ms": 412 } ],
     "final": "So the build is green.",
-    "inserted": " So the build is green."
+    "inserted": " So the build is green.",
+    "typed": " So the build is green."
   },
   "cleanup": { "outcome": "used", "reason": null, "cleaner": "local", "cloud_fallback": null,
                "parts_reused": 0, "expanded_snippets": 0, "skipped": false },
   "timings": { "stt_ms": 180, "stt_live_ms": 900, "cleanup_ms": 420, "total_ms": 610, "release_to_text_ms": 650 },
-  "delivery": "typed",
+  "delivery": "pasted",
+  "delete_before": 0,
+  "carried_on": false,
+  "screen_names": 3,
   "error": null,
   "edit": { "state": "edited", "before": "So the build is green.", "after": "So the build is red.",
-            "corrected": "So the build is red.", "spill": false, "looks": 3, "final": true,
-            "looked_at": "2026-11-29T14:32:19Z" },
+            "corrected": "So the build is red.", "spill": false, "seconds_after": 2.5,
+            "seen_at": "2026-11-29T14:32:19Z" },
   "flag": "unreviewed",
   "note": null
 }
@@ -113,42 +117,60 @@ Field notes:
   including passes at a pause that were later redone because the speaker
   carried on. FnSpeak Cloud dictations have no pieces or model turns (both
   happen on the server); `raw`, `final` and `inserted` are still there.
-- `delivery` is `typed` when the text was inserted into a field, `not_typed`
-  when it went to the notes bar or the copy bar, or there was nothing to type,
-  and `failed` when the dictation failed (`error` says why; the audio is kept).
-- `edit` is filled in by looking at the field again (see below). `state` is
-  `unchanged`, `edited`, `continued` (more was typed straight after it),
-  `gone` (the field is empty: sent or cleared) or `replaced` (something else is
-  there now, fewer than half the dictated words left). `after` is kept only for
-  `edited`; for the rest it would be the user's own writing.
+- `text.inserted` is what the core said to insert; `text.typed` is what was
+  actually typed (without the opening comma when the dictation would have
+  carried on the last one but the cursor had moved).
+- `delivery` is `pasted`, `paste_offering_copy` (pasted, with Copy offered on
+  the pill in case it went nowhere), `card` (nowhere to paste: the copy card in
+  the pill), `notes` (the notes bar), `not_typed` (nothing to type) or `failed`
+  (`error` says why; the audio is kept).
+- `delete_before` is how many characters were deleted before typing, and
+  `carried_on` says the dictation carried on the last one (its full stop
+  became a comma).
+- `screen_names` is how many on-screen names the app passed with the
+  dictation, a count only; the names are never stored. The core drops them for
+  FnSpeak Cloud and own-key cleanup.
+- `edit` is the correction watcher's verdict (see below). `state` is `edited`,
+  `continued` (more was typed straight after it), `replaced` (something else is
+  there now, fewer than half the dictated words left), `gone` (the dictation
+  left the field as typed, sent or deleted, with no fix seen) or `no_fix` (still
+  there unfixed, or the field closed, when the watch ended). `after` is kept
+  only for `edited`; for the rest it would be the user's own writing.
 - `flag` is `unreviewed` until Ryan marks it `good` or `bad`. A dictation left
   alone is not evidence it was right.
 
 ### Manual edits
 
 The developer build runs its own copy of the app's correction watcher
-(`EditWatcher`) after every typed dictation, whether or not "learn from
-corrections" is on, through a small `onLook` hook on that class. It looks at
-the field 8 seconds after insertion, every 4 seconds after that while the field
-keeps focus, when focus leaves the field or the app, and one last time when
-the next dictation starts or after 2 minutes. Each look compares the field with
-how it was right after insertion and keeps the region between the unchanged
-text before and after the dictation. That region before and after is stored as
-`edit.before` / `edit.after`; `edit.corrected` is the part that stands for the
-dictated text (equal to `after` unless the edit reached into text around it).
-`spill` is set when the edit reached into the text around the dictation and
-couldn't be separated from it, or when the result is much longer than what was
-said (a fix followed by new writing can't be told apart); spilled edits aren't
-used for training. A fix followed by sending (the field empties) keeps the fix.
+(`EditWatcher` with its `EditTracker`) after every pasted dictation, whether
+or not "learn from corrections" is on, and records the same verdict the
+learning gets, through a small `onNoEdit` hook for the watches that end
+without one. Small fields are read twice a second; an edit counts once it has
+held still for two looks, or, when the dictation leaves the field (a chat
+box sent with Return), the last edit that held still before it went. Bigger
+fields (documents) are looked at 8 seconds after insertion and every 4
+seconds after that. The watch also looks when focus leaves the field or the
+app, and one last time when the next dictation starts or after 2 minutes.
+
+The tracker compares the field with how it was right after insertion and
+keeps the region between the unchanged text before and after the dictation.
+That region before and after is stored as `edit.before` / `edit.after`;
+`edit.corrected` is the part that stands for the dictated text (equal to
+`after` unless the edit reached into text around it), and `seconds_after` is
+how long after typing the fix was first seen. `spill` is set when the edit
+reached into the text around the dictation and couldn't be separated from
+it, or when the result is much longer than what was said (a fix followed by
+new writing can't be told apart); spilled edits aren't used for training.
 
 Limits: apps that don't expose their text through Accessibility (some
-Electron apps, terminals that draw their own text) give no looks, so `edit`
+Electron apps, terminals that draw their own text) give no verdict, so `edit`
 stays null; the field must still have focus 0.6 s after insertion for the
-watch to start; edits made more than 2 minutes later, or after the next
-dictation, are not seen; a chat message fixed and sent within 8 seconds is
-seen only as `gone` (the first look comes after 8 seconds unless focus
-leaves); text retyped wholesale shows up as `replaced`; Swap to Raw after a
-dictation isn't recorded.
+watch to start; one verdict per dictation, so a second fix after the first
+one settled isn't seen; edits made more than 2 minutes later, or after the
+next dictation, are not seen; a fix typed and sent within one half-second
+look is seen as `gone`; in a large document a fix is only taken at the
+slower looks; text retyped wholesale shows up as `replaced`; Swap to Raw after
+a dictation isn't recorded.
 
 ### Flags and notes
 
@@ -164,14 +186,14 @@ dictation isn't recorded.
 - Never captured: password fields (`AXSecureTextField` role or subrole,
   checked when the dictation starts and again when it ends, along with the app
   in front), apps excluded from dictation, and apps on the capture exclude
-  list. A skipped dictation also stops flags, notes and field looks landing on
+  list. A skipped dictation also stops flags, notes and the edit verdict landing on
   the one before it. Limits: an app that doesn't report Accessibility roles
   can't show a password field as one, and a terminal's `sudo` or ssh password
   prompt isn't marked as a password field. The exclude list starts with the common password managers and
   Keychain Access; terminals and coding agents are captured. This default is
   not settled: change it in Settings → Privacy → Developer capture.
 - Capture → Pause Capture in the menu bar menu stops capture without stopping
-  dictation, including the dictation under way and the looks at the last one.
+  dictation, including the dictation under way and the edit verdict for the last one.
 - Retention (default 90 days) is applied at launch, every 6 hours, and as soon
   as the setting is shortened. "Delete All Captures" removes the folder.
 - The folder and day folders are `0700` and every file `0600`: readable only by
