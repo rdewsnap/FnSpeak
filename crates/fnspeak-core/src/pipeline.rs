@@ -195,6 +195,12 @@ pub struct Pipeline {
     /// moment a pause or the key coming up needs the engine. Off, the pill
     /// waits for the first pause. For shells that show live words.
     pub show_while_talking: bool,
+    /// Hand the text to the cleaner even when it reads as clean. For a
+    /// FnSpeak Cloud answer the host says it cleaned: a stream stitched
+    /// from pieces that each end in a full stop reads as clean, and the
+    /// host's merged text is the one to type. A command is still typed as
+    /// the rules wrote it. Set only for the length of one `clean`.
+    pub always_model: bool,
 }
 
 impl Pipeline {
@@ -212,6 +218,7 @@ impl Pipeline {
             hosted: None,
             clean_while_talking: false,
             show_while_talking: false,
+            always_model: false,
         }
     }
 
@@ -338,7 +345,11 @@ impl Pipeline {
                 let raw = sanitize(&answer.raw, &sound);
                 let text = if answer.cleaned { Some(answer.text) } else { None };
                 let previous = self.cleaner.replace(Box::new(HostCleaner { text, send: self.send_command }));
+                // A stitched stream's raw text can read as clean; what the
+                // host cleaned is still the text to type.
+                let always = std::mem::replace(&mut self.always_model, answer.cleaned);
                 let result = self.clean(&raw, ctx);
+                self.always_model = always;
                 self.cleaner = previous;
                 let mut result = result?;
                 result.timings.stt_ms = host_ms;
@@ -592,7 +603,11 @@ impl Pipeline {
         let sound_alikes = if wants_model && !applied.verbatim { self.vocab.sound_alikes_in(&packed)? } else { Vec::new() };
         let nothing_to_do = wants_model
             && (applied.verbatim
-                || (untouched && !paused && sound_alikes.is_empty() && !needs_model(&result.filtered, ctx.style(), &suggestions)));
+                || (!self.always_model
+                    && untouched
+                    && !paused
+                    && sound_alikes.is_empty()
+                    && !needs_model(&result.filtered, ctx.style(), &suggestions)));
         match self.cleaner.as_mut() {
             Some(_) if nothing_to_do => result.skipped_cleanup = true,
             Some(cleaner) if wants_model && !filtered.is_empty() => {
@@ -3065,6 +3080,45 @@ mod tests {
         assert_eq!(r.insert, "Hello there");
         assert_eq!(r.cloud_fallback, None);
         assert_eq!(calls(&local), 0);
+    }
+
+    #[test]
+    fn cloud_cleaned_text_is_used_when_its_raw_reads_clean() {
+        // A stream stitched from pieces: each piece ends in a full stop and
+        // starts with a capital, so the joined raw text reads as clean. The
+        // host merged and cleaned it, and its text is what gets typed.
+        let answer = r#"{"text":"Drafting proposals for customers.","raw":"Drafting proposals. For customers.","cleaned":true}"#;
+        let host = host_answering(answer);
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(
+            (r.insert.as_str(), r.cleaner.as_deref(), r.skipped_cleanup),
+            ("Drafting proposals for customers.", Some("fnspeak-cloud"), false)
+        );
+
+        // The same through a stream.
+        let host = host_streaming(answer);
+        let (mut p, _) = cloud("", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(2.0));
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!((r.insert.as_str(), r.cleaner.as_deref()), ("Drafting proposals for customers.", Some("fnspeak-cloud")));
+
+        // Uncleaned, the raw text still skips the model as before.
+        let host =
+            host_answering(r#"{"text":"Drafting proposals. For customers.","raw":"Drafting proposals. For customers.","cleaned":false}"#);
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!((r.insert.as_str(), r.cleaner, r.skipped_cleanup), ("Drafting proposals. For customers.", None, true));
+    }
+
+    #[test]
+    fn cloud_cleaned_text_still_leaves_a_command_alone() {
+        let host = host_answering(r#"{"text":"GoalClear","raw":"Slash goal clear.","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let ctx = DictationContext { app_id: "com.anthropic.claudefordesktop".into(), ..Default::default() };
+        let r = p.dictate(&speech(), &ctx).unwrap();
+        assert_eq!((r.insert.as_str(), r.cleaner, r.skipped_cleanup), ("/goal clear", None, true));
     }
 
     #[test]
