@@ -6,6 +6,9 @@
 #
 #   scripts/notarize.sh build/FnSpeak.app    # re-sign (hardened runtime), notarize, staple
 #   scripts/notarize.sh build/FnSpeak-0.1.0.dmg   # sign the disk image, notarize, staple
+#   scripts/notarize.sh build-tester/FnSpeak.app  # the same for a tester build
+#
+# Developer builds are refused; customer and tester builds are accepted.
 #
 # Environment (the same names the release workflow takes from repo secrets):
 #   APPLE_ID                      Apple ID used for notarytool
@@ -105,10 +108,11 @@ submit_and_staple() {
 case "$TARGET" in
     *.app)
         APP="${TARGET%/}"
-        # Only the customer build is ever packaged or notarized: the developer build
-        # captures dictations. Bundles from before the flavour was recorded pass.
+        # Only the customer and tester builds are ever notarized: the developer
+        # build captures the owner's dictations. Bundles from before the
+        # flavour was recorded pass.
         flavor="$(/usr/libexec/PlistBuddy -c 'Print :FnSpeakBuildFlavor' "$APP/Contents/Info.plist" 2>/dev/null || true)"
-        if [[ -n "$flavor" && "$flavor" != customer ]]; then
+        if [[ -n "$flavor" && "$flavor" != customer && "$flavor" != tester ]]; then
             echo "refusing: $APP is a $flavor build; build the customer one with scripts/build-mac.sh" >&2
             exit 1
         fi

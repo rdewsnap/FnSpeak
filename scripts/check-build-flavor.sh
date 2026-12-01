@@ -4,17 +4,19 @@
 
 # Check that a built FnSpeak binary is the flavour it claims to be: a
 # customer build must have no capture code in it at all, a developer build
-# must have it. Run by scripts/build-mac.sh after every build.
+# must have it, and a tester build must have it plus Report a Problem, which
+# the other two must not have. Run by scripts/build-mac.sh after every build.
 #
 #   scripts/check-build-flavor.sh customer  <FnSpeak binary> <libfnspeak_ffi.dylib>
 #   scripts/check-build-flavor.sh developer <FnSpeak binary> <libfnspeak_ffi.dylib>
+#   scripts/check-build-flavor.sh tester    <FnSpeak binary> <libfnspeak_ffi.dylib>
 set -euo pipefail
 
 FLAVOR="${1:-}"
 BIN="${2:-}"
 LIB="${3:-}"
 if [[ -z "$FLAVOR" || ! -f "$BIN" || ! -f "$LIB" ]]; then
-    echo "usage: $0 <customer|developer> <FnSpeak binary> <libfnspeak_ffi.dylib>" >&2
+    echo "usage: $0 <customer|developer|tester> <FnSpeak binary> <libfnspeak_ffi.dylib>" >&2
     exit 2
 fi
 
@@ -31,6 +33,10 @@ rust_hits="$(nm -U "$LIB" | grep -cE 'fnspeak_ffi7capture|func_capture_' || true
 # caller and left no symbol of its own.
 MARKERS='capture\.paused|capture\.excludedApps|com\.fnspeak\.capture|metadata_never_index|index\.jsonl'
 string_hits="$(strings -a "$BIN" | grep -cE "$MARKERS" || true)"
+# The tester build's problem report: its types, and the heading of the
+# README it writes into every report.
+report_hits="$(nm -U "$BIN" | grep -cE '7FnSpeak[0-9]+ProblemReport' || true)"
+report_string_hits="$(strings -a "$BIN" | grep -cE 'FnSpeak problem report' || true)"
 
 case "$FLAVOR" in
     customer)
@@ -40,17 +46,36 @@ case "$FLAVOR" in
             nm -U "$LIB" | grep -E 'fnspeak_ffi7capture|func_capture_' | head -5 >&2 || true
             exit 1
         fi
-        echo "customer build: no capture symbols or strings"
+        if [[ "$report_hits" != 0 || "$report_string_hits" != 0 ]]; then
+            echo "customer build has the tester's problem report in it: $report_hits symbols, $report_string_hits strings" >&2
+            exit 1
+        fi
+        echo "customer build: no capture or problem report symbols or strings"
         ;;
     developer)
         if [[ "$swift_hits" == 0 || "$rust_hits" == 0 || "$string_hits" == 0 ]]; then
             echo "developer build is missing its capture code: $swift_hits Swift and $rust_hits Rust symbols" >&2
             exit 1
         fi
+        if [[ "$report_hits" != 0 || "$report_string_hits" != 0 ]]; then
+            echo "developer build has the tester's problem report in it: $report_hits symbols, $report_string_hits strings" >&2
+            exit 1
+        fi
         echo "developer build: $swift_hits Swift and $rust_hits Rust capture symbols, $string_hits capture strings"
         ;;
+    tester)
+        if [[ "$swift_hits" == 0 || "$rust_hits" == 0 || "$string_hits" == 0 ]]; then
+            echo "tester build is missing its capture code: $swift_hits Swift and $rust_hits Rust symbols" >&2
+            exit 1
+        fi
+        if [[ "$report_hits" == 0 || "$report_string_hits" == 0 ]]; then
+            echo "tester build is missing its problem report: $report_hits symbols, $report_string_hits strings" >&2
+            exit 1
+        fi
+        echo "tester build: $swift_hits Swift and $rust_hits Rust capture symbols, $string_hits capture strings, $report_hits problem report symbols"
+        ;;
     *)
-        echo "flavour must be customer or developer, not '$FLAVOR'" >&2
+        echo "flavour must be customer, developer or tester, not '$FLAVOR'" >&2
         exit 2
         ;;
 esac

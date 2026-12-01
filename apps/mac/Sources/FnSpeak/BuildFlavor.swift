@@ -3,17 +3,24 @@
 
 import Foundation
 
-/// Which of the two builds this is. Every release is built twice: the
-/// customer build everyone gets, and the owner's developer build, which also
-/// captures his dictations on his Mac (docs/two-builds.md). Set at compile
-/// time by scripts/build-mac.sh (`FNSPEAK_BUILD=developer`); there is no
-/// setting that turns a customer build into a developer one.
+/// Which build this is: the customer build everyone gets, the owner's
+/// developer build, which also captures his dictations on his Mac, or a
+/// tester's build, which is the customer app plus capture and Report a
+/// Problem (docs/two-builds.md). Set at compile time by scripts/build-mac.sh
+/// (`FNSPEAK_BUILD=developer` or `tester`); there is no setting that turns a
+/// customer build into either.
 enum BuildFlavor {
-    #if FNSPEAK_CAPTURE
+    #if FNSPEAK_TESTER
+    static let isDeveloper = false
+    static let isTester = true
+    static let name = "tester"
+    #elseif FNSPEAK_CAPTURE
     static let isDeveloper = true
+    static let isTester = false
     static let name = "developer"
     #else
     static let isDeveloper = false
+    static let isTester = false
     static let name = "customer"
     #endif
 

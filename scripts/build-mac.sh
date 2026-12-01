@@ -11,28 +11,32 @@
 #                                         # also bundle a self-contained llama-server
 #   FNSPEAK_BUILD=developer scripts/build-mac.sh
 #                                         # the owner's build, which captures dictations
+#   FNSPEAK_BUILD=tester scripts/build-mac.sh
+#                                         # a tester's build: customer app plus capture
+#                                         # and Report a Problem
 #   scripts/build-mac.sh --test           # build, then run `swift test` for this flavour
 #
 # Environment:
-#   FNSPEAK_BUILD  customer (default) or developer. Every release is built
-#              both ways; see docs/two-builds.md. The customer build has no
-#              capture code compiled in at all; the developer build adds the
-#              `capture` cargo feature and the FNSPEAK_CAPTURE Swift condition.
+#   FNSPEAK_BUILD  customer (default), developer or tester; see
+#              docs/two-builds.md. The customer build has no capture code
+#              compiled in at all; the developer build adds the `capture`
+#              cargo feature and the FNSPEAK_CAPTURE Swift condition; the
+#              tester build adds both plus FNSPEAK_TESTER.
 #              The flavour is written to Info.plist as FnSpeakBuildFlavor and
 #              checked against the binary after every build.
 #   FEATURES   same as --features (default "mac": Whisper + Parakeet + Metal)
 #   SIGN_ID    codesign identity (default "-", ad-hoc)
 #   OUT_DIR    where FnSpeak.app is written (default build/, or
-#              build-developer/ for the developer build)
+#              build-developer/ or build-tester/ for those builds)
 #   FNSPEAK_ICON_COMPOSER  1 to also compile Support/Icon/AppIcon.icon into
 #              Assets.car (needs Xcode 26; see apps/mac/Support/Icon/ICON-COMPOSER.md)
 #
-# A signed, notarized customer DMG for a tester (needs a Developer ID
-# certificate and notary login; notarizing uploads the app to Apple):
-#   LLAMA_SERVER=build/llama-server scripts/build-mac.sh
-#   scripts/notarize.sh build/FnSpeak.app
-#   scripts/make-dmg.sh build/FnSpeak.app build/FnSpeak-tester.dmg
-#   scripts/notarize.sh build/FnSpeak-tester.dmg
+# A signed, notarized tester DMG (needs a Developer ID certificate and
+# notary login; notarizing uploads the app to Apple):
+#   LLAMA_SERVER=build/llama-server FNSPEAK_BUILD=tester scripts/build-mac.sh
+#   scripts/notarize.sh build-tester/FnSpeak.app
+#   scripts/make-dmg.sh build-tester/FnSpeak.app build-tester/FnSpeak-Tester.dmg
+#   scripts/notarize.sh build-tester/FnSpeak-Tester.dmg
 # The details, and what each step needs, are in docs/two-builds.md.
 set -euo pipefail
 
@@ -46,7 +50,7 @@ SKIP_BUNDLE=0
 RUN_TESTS=0
 export PATH="$HOME/.cargo/bin:$PATH"
 
-usage() { sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '5,40p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -60,9 +64,10 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-# The developer build adds capture to the Rust core and the Swift app, and
-# builds Swift in a folder of its own so the two flavours don't keep
-# rebuilding each other.
+# The developer and tester builds add capture to the Rust core and the
+# Swift app; the tester build also compiles in Report a Problem. Each builds
+# Swift in a folder of its own so the flavours don't keep rebuilding each
+# other.
 SWIFT_ARGS=()
 case "$FNSPEAK_BUILD" in
     customer) ;;
@@ -70,14 +75,20 @@ case "$FNSPEAK_BUILD" in
         FEATURES="${FEATURES:+$FEATURES,}capture"
         SWIFT_ARGS=(--scratch-path "$APP_SRC/.build-developer" -Xswiftc -DFNSPEAK_CAPTURE)
         ;;
-    *) echo "FNSPEAK_BUILD must be customer or developer, not '$FNSPEAK_BUILD'" >&2; exit 2 ;;
+    tester)
+        FEATURES="${FEATURES:+$FEATURES,}capture"
+        SWIFT_ARGS=(--scratch-path "$APP_SRC/.build-tester" -Xswiftc -DFNSPEAK_CAPTURE -Xswiftc -DFNSPEAK_TESTER)
+        ;;
+    *) echo "FNSPEAK_BUILD must be customer, developer or tester, not '$FNSPEAK_BUILD'" >&2; exit 2 ;;
 esac
-# The developer build goes to a folder of its own, so it can't be picked up
-# by make-dmg.sh or notarize.sh in place of the customer one.
+# The developer and tester builds go to folders of their own, so neither
+# can be picked up in place of the customer one.
 if [[ -n "$OUT_DIR_SET" ]]; then
     OUT_DIR="$OUT_DIR_SET"
 elif [[ "$FNSPEAK_BUILD" == developer ]]; then
     OUT_DIR="$ROOT/build-developer"
+elif [[ "$FNSPEAK_BUILD" == tester ]]; then
+    OUT_DIR="$ROOT/build-tester"
 else
     OUT_DIR="$ROOT/build"
 fi

@@ -9,14 +9,29 @@ import XCTest
 /// scripts/check-build-flavor.sh, which build-mac.sh runs every time.
 final class BuildFlavorTests: XCTestCase {
     func testTheFlavourMatchesTheCompileCondition() {
-        #if FNSPEAK_CAPTURE
+        #if FNSPEAK_TESTER
+        XCTAssertFalse(BuildFlavor.isDeveloper)
+        XCTAssertTrue(BuildFlavor.isTester)
+        XCTAssertEqual(BuildFlavor.name, "tester")
+        #elseif FNSPEAK_CAPTURE
         XCTAssertTrue(BuildFlavor.isDeveloper)
+        XCTAssertFalse(BuildFlavor.isTester)
         XCTAssertEqual(BuildFlavor.name, "developer")
         #else
         XCTAssertFalse(BuildFlavor.isDeveloper)
+        XCTAssertFalse(BuildFlavor.isTester)
         XCTAssertEqual(BuildFlavor.name, "customer")
         #endif
     }
+
+    #if FNSPEAK_TESTER
+    /// A tester build is only ever built with capture on.
+    func testTheTesterBuildCaptures() {
+        #if !FNSPEAK_CAPTURE
+        XCTFail("FNSPEAK_TESTER without FNSPEAK_CAPTURE")
+        #endif
+    }
+    #endif
 
     #if !FNSPEAK_CAPTURE
     /// The test bundle links the app's code: in a customer build none of the
@@ -36,6 +51,9 @@ final class BuildFlavorTests: XCTestCase {
         // ...and none of capture's.
         let hits = output.split(separator: "\n").filter { $0.range(of: #"7FnSpeak[0-9]+[Cc]apture"#, options: .regularExpression) != nil }
         XCTAssertEqual(hits, [], "capture code in a customer build")
+        // ...nor the tester build's problem report.
+        let report = output.split(separator: "\n").filter { $0.range(of: #"7FnSpeak[0-9]+ProblemReport"#, options: .regularExpression) != nil }
+        XCTAssertEqual(report, [], "problem report code in a customer build")
     }
 
     /// The file the code of `type` was loaded from.

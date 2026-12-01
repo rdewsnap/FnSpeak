@@ -22,14 +22,15 @@ enum Diagnostics {
         }
     }
 
-    private static func build(settings: [String: Any], system: String, destination: URL) throws {
+    /// Internal so tests can check what goes in; `logDirectory` is the app's own.
+    static func build(settings: [String: Any], system: String, destination: URL, logDirectory: URL = Log.directory) throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("FnSpeak-diagnostics-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
 
         for name in ["fnspeak.log", "fnspeak.log.1"] {
-            let source = Log.directory.appendingPathComponent(name)
+            let source = logDirectory.appendingPathComponent(name)
             if fm.fileExists(atPath: source.path) { try fm.copyItem(at: source, to: folder.appendingPathComponent(name)) }
         }
         let json = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys])
@@ -49,7 +50,8 @@ enum Diagnostics {
 
     /// Preferences with nothing secret in them: the API key is reduced to
     /// whether one is set, and URLs lose credentials and queries.
-    private static func settingsSnapshot() -> [String: Any] {
+    /// `apiKeySet` is replaced in tests, which mustn't read the Keychain.
+    static func settingsSnapshot(apiKeySet: () -> Bool = { !(Preferences.shared.apiKey ?? "").isEmpty }) -> [String: Any] {
         let prefs = Preferences.shared
         return [
             "runsOn": prefs.runsOn,
@@ -59,7 +61,7 @@ enum Diagnostics {
             "cloudModel": prefs.cloudModel,
             "cloudLightModel": prefs.cloudLightModel,
             "customEndpoint": redacted(prefs.customBaseURL),
-            "apiKeySet": !(prefs.apiKey ?? "").isEmpty,
+            "apiKeySet": apiKeySet(),
             "hotkey": prefs.hotkey.displayName,
             "triggerStyle": prefs.triggerStyle,
             "escapeCancels": prefs.escapeCancels,
