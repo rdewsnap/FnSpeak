@@ -169,6 +169,61 @@ final class Overlay {
         }
     }
 
+    /// What the listening pill shows and how wide its text is. With words
+    /// on the way it's one layout from the first moment: "…" at once, then
+    /// the words, its width following them on one line up to the full
+    /// width, then two lines cut from the front. Without them, "Listening".
+    struct ListeningLayout: Equatable {
+        enum Content: Equatable {
+            case label(String)
+            case words(LiveWords)
+        }
+        let content: Content
+        /// The width of the words, or of the label as it's drawn.
+        let textWidth: CGFloat
+        let lines: Int
+        /// Hands-free with words: "fn to finish", small and dimmed after them.
+        let hint: String?
+        let hintWidth: CGFloat
+
+        /// Before anything's been heard.
+        static let waiting = LiveWords(settled: "", pending: "…")
+        /// The widest the words get, which is the width they always had.
+        static func fullWidth(scale: CGFloat) -> CGFloat { min(330 * scale, 360) }
+        static func fontSize(scale: CGFloat) -> CGFloat { 12 * scale }
+        static func hintFontSize(scale: CGFloat) -> CGFloat { 10.5 * scale }
+        /// Between the words and the hint, as between the bars and the words.
+        static func spacing(scale: CGFloat) -> CGFloat { 8 * scale }
+
+        /// One line of `text` in the pill's font, rounded up so the drawn
+        /// text never needs to wrap.
+        static func width(of text: String, fontSize: CGFloat, weight: NSFont.Weight = .medium) -> CGFloat {
+            let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+            return ((text as NSString).size(withAttributes: [.font: font]).width + 1).rounded(.up)
+        }
+
+        static func make(expectingWords: Bool, live: LiveWords, handsFree: Bool, hotkey: String, scale: CGFloat) -> ListeningLayout {
+            let size = fontSize(scale: scale)
+            guard expectingWords || !live.isEmpty else {
+                let label = handsFree ? "Listening — press \(hotkey) to finish" : "Listening"
+                return ListeningLayout(content: .label(label), textWidth: width(of: label, fontSize: size), lines: 1, hint: nil, hintWidth: 0)
+            }
+            let hint = handsFree ? "\(hotkey) to finish" : nil
+            let hintWidth = hint.map { width(of: $0, fontSize: hintFontSize(scale: scale)) } ?? 0
+            // The hint takes its room out of the words, so the pill is never
+            // wider than it was without one.
+            let cap = fullWidth(scale: scale) - (hint == nil ? 0 : hintWidth + spacing(scale: scale))
+            let words = live.isEmpty ? waiting : live
+            let gap = words.settled.isEmpty || words.pending.isEmpty ? "" : " "
+            let oneLine = width(of: words.settled + gap + words.pending, fontSize: size)
+            if oneLine <= cap {
+                return ListeningLayout(content: .words(words), textWidth: oneLine, lines: 1, hint: hint, hintWidth: hintWidth)
+            }
+            return ListeningLayout(content: .words(words.fitting(width: cap, fontSize: size)), textWidth: cap, lines: 2,
+                                   hint: hint, hintWidth: hintWidth)
+        }
+    }
+
     /// A question the idle pill asks before doing something a stray click
     /// shouldn't do on its own, like recording when no call is on.
     struct Confirmation: Equatable {
@@ -193,6 +248,9 @@ final class Overlay {
         @Published var level: Float = 0
         /// What the dictation has heard so far, while listening.
         @Published var live = LiveWords.none
+        /// This dictation will send words as it hears them, so the pill
+        /// starts with "…" instead of "Listening".
+        @Published var expectingWords = false
         @Published var scale: CGFloat = 1
         @Published var alignment: Alignment = .bottom
         /// Degrees the pill is turned from upright, while it swings round to
@@ -500,13 +558,15 @@ final class Overlay {
 
     /// For DevTools: the pill in one of its working states, on nothing, so it
     /// can be laid over other artwork.
-    static func previewView(state: State, level: Float = 0, live: LiveWords = .none, alignment: Alignment = .bottom,
-                            pastedCopy: Bool = false, copied: Bool = false, scale: CGFloat = 1) -> NSView {
+    static func previewView(state: State, level: Float = 0, live: LiveWords = .none, expectingWords: Bool = false,
+                            alignment: Alignment = .bottom, pastedCopy: Bool = false, copied: Bool = false,
+                            scale: CGFloat = 1) -> NSView {
         let model = Model()
         model.alignment = alignment
         model.state = state
         model.level = level
         model.live = live
+        model.expectingWords = expectingWords
         model.scale = scale
         model.pastedCopy = pastedCopy
         model.pastedCopied = copied
@@ -735,6 +795,14 @@ final class Overlay {
 
     func setLevel(_ level: Float) {
         model.level = level
+    }
+
+    /// Set before showing `.listening`: whether this dictation will send
+    /// words while it's heard. Off when the setting is, and on FnSpeak
+    /// Cloud, which sends nothing until release.
+    var expectingWords: Bool {
+        get { model.expectingWords }
+        set { if model.expectingWords != newValue { model.expectingWords = newValue } }
     }
 
     /// The words heard so far. Ignored unless the pill is listening.
@@ -1173,10 +1241,19 @@ private struct PillView: View {
             switch model.state {
             case .listening(let handsFree):
                 LevelBars(level: model.level, scale: model.scale)
-                if model.live.isEmpty {
-                    Text(handsFree ? "Listening — press \(Preferences.shared.hotkey.displayName) to finish" : "Listening")
-                } else {
-                    liveWords
+                let layout = listeningLayout(handsFree: handsFree)
+                switch layout.content {
+                case .label(let text):
+                    Text(text)
+                case .words(let words):
+                    liveWords(words, layout: layout)
+                }
+                if let hint = layout.hint {
+                    Text(hint)
+                        .font(.system(size: Overlay.ListeningLayout.hintFontSize(scale: model.scale), weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             case .working:
                 PillSpinner(scale: model.scale)
@@ -1225,6 +1302,8 @@ private struct PillView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
         .padding(Overlay.edgeInset)
         .animation(.easeOut(duration: 0.12), value: model.state)
+        // The pill's width follows the words as they come.
+        .animation(.easeOut(duration: 0.18), value: model.live)
     }
 }
 
@@ -1275,24 +1354,31 @@ extension PillView {
     /// A capsule, or a rounded card once there are words on two lines.
     fileprivate var pillBackground: RoundedRectangle {
         let words: Bool
-        if case .listening = model.state { words = !model.live.isEmpty } else { words = false }
+        if case .listening = model.state { words = model.expectingWords || !model.live.isEmpty } else { words = false }
         return RoundedRectangle(cornerRadius: (words ? 14 : 100) * model.scale, style: .continuous)
     }
 
+    fileprivate func listeningLayout(handsFree: Bool) -> Overlay.ListeningLayout {
+        Overlay.ListeningLayout.make(expectingWords: model.expectingWords, live: model.live, handsFree: handsFree,
+                                     hotkey: Preferences.shared.hotkey.displayName, scale: model.scale)
+    }
+
     /// The words heard so far: settled ones in white, the rest dimmed until
-    /// they settle. Two lines at most, ending at the latest word.
-    fileprivate var liveWords: some View {
-        let width = min(330 * model.scale, 360)
-        let live = model.live.fitting(width: width, fontSize: 12 * model.scale)
+    /// they settle, and a dimmed "…" before the first. On one line the text
+    /// is as wide as its words, so the pill grows with them; past the full
+    /// width it's two lines at most, ending at the latest word.
+    fileprivate func liveWords(_ live: Overlay.LiveWords, layout: Overlay.ListeningLayout) -> some View {
         let gap = live.settled.isEmpty || live.pending.isEmpty ? "" : " "
+        let oneLine = layout.lines == 1
         return (Text(live.settled + gap) + Text(live.pending).foregroundColor(.white.opacity(0.5)))
-            .lineLimit(2)
+            .lineLimit(oneLine ? 1 : 2)
             .truncationMode(.head)
             .multilineTextAlignment(.leading)
-            // One width from the first word, so the pill doesn't jitter as
-            // words arrive; room for the bars and padding at every size.
-            .frame(width: width, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            // A new word appears at once while the width eases out to fit it;
+            // on one line the text never wraps while the width catches up.
+            .contentTransition(.identity)
+            .fixedSize(horizontal: oneLine, vertical: true)
+            .frame(width: layout.textWidth, alignment: .leading)
             .accessibilityHidden(true)
     }
 }

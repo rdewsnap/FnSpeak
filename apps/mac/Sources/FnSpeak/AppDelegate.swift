@@ -336,6 +336,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             silentSince = nil
             Sounds.start()
             phase = .listening
+            // Words only come with the setting on, a live session, and not on Cloud.
+            overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
             overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
             return true
         } catch {
