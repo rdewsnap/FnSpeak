@@ -201,6 +201,10 @@ pub struct Pipeline {
     /// host's merged text is the one to type. A command is still typed as
     /// the rules wrote it. Set only for the length of one `clean`.
     pub always_model: bool,
+    /// The cleanup model on this computer, loaded alongside FnSpeak Cloud as
+    /// its offline backup. A dictation the host can't take is cleaned with
+    /// it; without one it gets the rule-based filter.
+    pub offline_cleaner: Option<Box<dyn Cleaner>>,
 }
 
 impl Pipeline {
@@ -219,6 +223,7 @@ impl Pipeline {
             clean_while_talking: false,
             show_while_talking: false,
             always_model: false,
+            offline_cleaner: None,
         }
     }
 
@@ -360,9 +365,16 @@ impl Pipeline {
                 let raw = sanitize(&self.stt.transcribe(audio, &hints)?, &sound);
                 let no_speech = self.stt.last_no_speech();
                 let stt_ms = started.elapsed().as_millis() as u64;
-                let mode = std::mem::replace(&mut self.mode, CleanupMode::FilterOnly);
+                // The offline cleanup model if one is loaded, else the filter.
+                let offline = self.offline_cleaner.take();
+                let fallback = if offline.is_some() { CleanupMode::Local } else { CleanupMode::FilterOnly };
+                let mode = std::mem::replace(&mut self.mode, fallback);
+                let cloud_cleaner = offline.map(|local| self.cleaner.replace(local));
                 let result = self.clean(&raw, ctx);
                 self.mode = mode;
+                if let Some(cloud_cleaner) = cloud_cleaner {
+                    self.offline_cleaner = std::mem::replace(&mut self.cleaner, cloud_cleaner);
+                }
                 let mut result = result?;
                 result.cloud_fallback = Some(e.code().into());
                 result.no_speech = no_speech;
@@ -3061,6 +3073,34 @@ mod tests {
         assert_eq!(r.cloud_fallback.as_deref(), Some("host_error"));
         assert_eq!(calls(&local), 1);
         assert_eq!(p.mode, CleanupMode::Cloud, "the next dictation tries the cloud again");
+    }
+
+    #[test]
+    fn cloud_fallback_cleans_with_the_offline_model_when_one_is_loaded() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(502, r#"{"error":{}}"#)]);
+        let (mut p, _) = cloud("um so we should we should ship it friday", &host);
+        p.offline_cleaner = Some(Box::new(Echo("So we should ship it Friday.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.insert, "So we should ship it Friday.");
+        assert_eq!(r.cleaner.as_deref(), Some("echo"));
+        assert_eq!(r.mode, CleanupMode::Local);
+        assert_eq!(r.cloud_fallback.as_deref(), Some("host_error"));
+        assert_eq!(p.mode, CleanupMode::Cloud, "the next dictation tries the cloud again");
+        assert!(p.offline_cleaner.is_some(), "kept for the next time");
+        assert!(p.cleaner.is_none(), "the cloud's own cleaner is put back");
+    }
+
+    #[test]
+    fn cloud_fallback_without_an_offline_model_stays_on_the_filter() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(502, r#"{"error":{}}"#)]);
+        let (mut p, _) = cloud("um hello there", &host);
+        assert!(p.offline_cleaner.is_none());
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!((r.insert.as_str(), r.mode, r.cleaner), ("Hello there", CleanupMode::FilterOnly, None));
     }
 
     #[test]

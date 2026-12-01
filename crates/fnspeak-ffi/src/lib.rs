@@ -986,6 +986,26 @@ impl FnSpeakEngine {
         Ok(())
     }
 
+    /// Load the cleanup model on this computer as FnSpeak Cloud's offline
+    /// backup, or let it go with `None`. A dictation Cloud can't take is
+    /// then cleaned with it instead of only the rule-based filter. Starts a
+    /// cleanup server, so it takes a few seconds; call it off the main thread.
+    pub fn set_offline_cleanup(&self, local: Option<LocalModel>) -> Result<(), FnSpeakError> {
+        let cleaner = match local {
+            Some(local) => build_cleaner(CleanupMode::Local, Some(&LocalModel { light_model_path: None, ..local }), None)?,
+            None => None,
+        };
+        #[cfg(feature = "capture")]
+        let cleaner = capture::tap_cleaner(cleaner);
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).offline_cleaner = cleaner;
+        Ok(())
+    }
+
+    /// Whether an offline cleanup model is loaded.
+    pub fn has_offline_cleanup(&self) -> bool {
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).offline_cleaner.is_some()
+    }
+
     /// The last step of `clean_text` on its own: snippets expanded and the
     /// text fitted to the cursor. For a shell that applies rules of its own
     /// to `Dictation::text` first.
@@ -2373,7 +2393,7 @@ mod tests {
         assert!(!engine.has_local_speech());
         // Everything that isn't audio works as usual.
         assert!(engine.history(None, 10).unwrap().is_empty());
-        assert_eq!(engine.rule_text("hello there".into(), context()).unwrap().text.is_empty(), false);
+        assert!(!engine.rule_text("hello there".into(), context()).unwrap().text.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2422,16 +2442,40 @@ mod tests {
     }
 
     #[test]
-    fn a_speech_model_added_later_is_used_without_a_restart() {
-        let (engine, dir) = cloud_only("added", Mode::FilterOnly);
-        assert!(!engine.has_local_speech());
-        // Without a speech engine compiled in, the swap itself fails and nothing changes.
-        match engine.set_speech_engine(SpeechEngine::Whisper { model_path: "/nowhere.bin".into() }) {
-            Ok(()) => assert!(engine.has_local_speech()),
-            Err(_) => assert!(!engine.has_local_speech()),
-        }
+    fn swapping_the_speech_engine_moves_the_flag_with_it() {
+        let dir = std::env::temp_dir().join(format!("fnspeak-ffi-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // An engine with a recognizer of its own: audio is heard here.
+        let engine = FnSpeakEngine::text_only(dir.display().to_string()).unwrap();
+        assert!(engine.has_local_speech());
+        engine.begin_dictation(context()).unwrap();
+        engine.cancel_dictation();
+        // Taken away: dictation now needs FnSpeak Cloud, and says so.
         engine.set_speech_engine(SpeechEngine::CloudOnly).unwrap();
         assert!(!engine.has_local_speech());
+        assert_eq!(needs_model(engine.begin_dictation(context())), NO_CLOUD);
+        // A model that won't load changes nothing: still cloud-only, still a clear failure.
+        assert!(engine.set_speech_engine(SpeechEngine::Whisper { model_path: "/nowhere/ggml.bin".into() }).is_err());
+        assert!(!engine.has_local_speech());
+        assert_eq!(needs_model(engine.dictate(speech(), context())), NO_CLOUD);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offline_cleanup_model_that_wont_start_leaves_none() {
+        let (engine, dir) = cloud_only("offline-cleanup", Mode::Cloud);
+        assert!(!engine.has_offline_cleanup());
+        let local = LocalModel {
+            server_binary: "/nowhere/llama-server".into(),
+            model_path: "/nowhere/model.gguf".into(),
+            light_model_path: None,
+            summary_model_path: None,
+            cleanup_only: true,
+        };
+        assert!(engine.set_offline_cleanup(Some(local)).is_err());
+        assert!(!engine.has_offline_cleanup());
+        engine.set_offline_cleanup(None).unwrap();
+        assert!(!engine.has_offline_cleanup());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
