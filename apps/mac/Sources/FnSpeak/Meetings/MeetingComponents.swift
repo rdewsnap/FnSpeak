@@ -158,6 +158,47 @@ struct SpeakerLabel<Content: View>: View {
     }
 }
 
+/// Whether the live transcript follows new lines. It does while you're at
+/// the bottom, or a line or two from it. Scroll up and it stays where you
+/// are; scroll back down, or jump to the latest line, and it follows again.
+///
+/// Scrolling up is told apart by the scroll position going up. New lines
+/// landing below only move the end away, and the view's own scroll down to
+/// them only moves the position down, so neither counts. The transcript's
+/// height isn't used: a lazy stack re-measures rows as they scroll into view.
+struct TranscriptFollow {
+    /// How close to the end still counts as at the bottom: about two lines.
+    static let slack: CGFloat = 44
+
+    private(set) var following = true
+    private var last: (offset: CGFloat, viewport: CGFloat)?
+
+    /// Scroll to the newest line when one comes in.
+    var shouldScrollToLatest: Bool { following }
+    /// Offer the arrow that jumps back down.
+    var showsJumpButton: Bool { !following }
+
+    /// A look at the scroll view: how far it's scrolled from the top, how
+    /// far the end of the transcript is below the visible bottom (negative
+    /// when it all fits), and the view's height.
+    mutating func observe(offset: CGFloat, distanceFromBottom distance: CGFloat, viewportHeight: CGFloat) {
+        defer { last = (offset, viewportHeight) }
+        if distance <= Self.slack {
+            following = true
+            return
+        }
+        // The view changed size: the gap isn't the user's doing.
+        guard let last, last.viewport == viewportHeight else { return }
+        if offset < last.offset - 0.5 { following = false }
+    }
+
+    /// The arrow was clicked: follow again from here.
+    mutating func jumpToLatest() {
+        following = true
+        last = nil
+    }
+}
+
 /// One line of transcript: time, who, and what was said.
 struct MeetingSegmentRow: View {
     let segment: Segment

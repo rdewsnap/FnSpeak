@@ -438,47 +438,7 @@ private struct MeetingDockContent: View {
     }
 
     private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                    if controller.segments.isEmpty {
-                        Text(controller.phase == .recording
-                             ? "The transcript appears here as people speak."
-                             : "Nothing was transcribed.")
-                            .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
-                    }
-                    ForEach(controller.segments, id: \.id) { segment in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: Theme.Space.s) {
-                                SpeakerLabel(speaker: segment.speaker, participants: controller.speakerChoicesSource,
-                                             onRename: controller.speakerMeetingId.map { id in
-                                                 { from, to in controller.renameSpeaker(from, to: to, in: id) { _ in } }
-                                             }) {
-                                    Text(MeetingController.speakerName(segment.speaker))
-                                        .font(Theme.Fonts.caption.weight(.semibold))
-                                        .foregroundStyle(MeetingSegmentRow.color(for: segment.speaker))
-                                }
-                                Text(MeetingController.timestamp(ms: segment.startedMs))
-                                    .font(Theme.Fonts.caption.monospacedDigit())
-                                    .foregroundStyle(Theme.textFaint)
-                            }
-                            Text(segment.text.isEmpty ? segment.raw : segment.text)
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.text)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .id(segment.id)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Theme.Space.xl)
-            }
-            .onChange(of: controller.segments.count) {
-                guard controller.phase == .recording, let last = controller.segments.last else { return }
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(last.id, anchor: .bottom) }
-            }
-        }
+        LiveTranscript(controller: controller)
     }
 
     /// One pad for the meeting: type anything, any time. It's saved with
@@ -606,4 +566,122 @@ private struct MeetingDockContent: View {
             if controller.phase != .processing { Rectangle().fill(Theme.line).frame(height: 1) }
         }
     }
+}
+
+// MARK: - Live transcript
+
+/// The transcript as it's spoken. It follows new lines while you're at the
+/// bottom; scroll up to read back and it stays put, with an arrow to jump
+/// down to the latest line (see `TranscriptFollow`).
+private struct LiveTranscript: View {
+    @ObservedObject var controller: MeetingController
+    /// Kept out of view state: every scroll step updates it, and only
+    /// `following` should redraw anything.
+    @State private var follow = Follow()
+    @State private var following = true
+
+    private final class Follow { var rule = TranscriptFollow() }
+
+    private static let space = "live-transcript"
+    private static let end = "live-transcript-end"
+
+    /// Changes when a line comes in, or the newest one is rewritten as it's tidied.
+    private var latest: [Int] {
+        let last = controller.segments.last
+        return [controller.segments.count, last?.text.count ?? 0, last?.raw.count ?? 0]
+    }
+
+    var body: some View {
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        lines
+                        // Outside the lazy stack, so it's always laid out to scroll to.
+                        Color.clear.frame(height: 1).id(Self.end)
+                    }
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: TranscriptFrameKey.self, value: geo.frame(in: .named(Self.space)))
+                    })
+                }
+                .coordinateSpace(name: Self.space)
+                .onPreferenceChange(TranscriptFrameKey.self) { frame in
+                    follow.rule.observe(offset: -frame.minY, distanceFromBottom: frame.maxY - outer.size.height,
+                                        viewportHeight: outer.size.height)
+                    if following != follow.rule.following { following = follow.rule.following }
+                }
+                .onChange(of: latest) {
+                    guard controller.phase == .recording, follow.rule.shouldScrollToLatest else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                }
+                .onAppear {
+                    // Back on this tab: start at the latest line, following.
+                    follow.rule.jumpToLatest()
+                    following = true
+                    guard controller.phase == .recording else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(Self.end, anchor: .bottom) }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if controller.phase == .recording, !following, !controller.segments.isEmpty {
+                        Button {
+                            follow.rule.jumpToLatest()
+                            following = true
+                            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "arrow.down")
+                        }
+                        .buttonStyle(KitButtonStyle(kind: .secondary, size: .small))
+                        .kitTip("Jump to the latest line", side: .above, anchor: .trailing)
+                        .accessibilityLabel("Jump to the latest line")
+                        .padding(Theme.Space.l)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: following)
+            }
+        }
+    }
+
+    private var lines: some View {
+        LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+            if controller.segments.isEmpty {
+                Text(controller.phase == .recording
+                     ? "The transcript appears here as people speak."
+                     : "Nothing was transcribed.")
+                    .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
+            }
+            ForEach(controller.segments, id: \.id) { segment in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Theme.Space.s) {
+                        SpeakerLabel(speaker: segment.speaker, participants: controller.speakerChoicesSource,
+                                     onRename: controller.speakerMeetingId.map { id in
+                                         { from, to in controller.renameSpeaker(from, to: to, in: id) { _ in } }
+                                     }) {
+                            Text(MeetingController.speakerName(segment.speaker))
+                                .font(Theme.Fonts.caption.weight(.semibold))
+                                .foregroundStyle(MeetingSegmentRow.color(for: segment.speaker))
+                        }
+                        Text(MeetingController.timestamp(ms: segment.startedMs))
+                            .font(Theme.Fonts.caption.monospacedDigit())
+                            .foregroundStyle(Theme.textFaint)
+                    }
+                    Text(segment.text.isEmpty ? segment.raw : segment.text)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .id(segment.id)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Theme.Space.xl)
+    }
+}
+
+/// Where the transcript sits in its scroll view, passed up to tell how far
+/// the end is below the visible bottom.
+private struct TranscriptFrameKey: PreferenceKey {
+    static var defaultValue = CGRect.zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
