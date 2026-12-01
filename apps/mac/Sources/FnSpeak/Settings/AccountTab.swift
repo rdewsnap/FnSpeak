@@ -159,18 +159,14 @@ struct AccountTab: View {
     // MARK: - Plan
 
     /// Shown only when the server describes a plan. Its words and buttons
-    /// come from the server.
+    /// come from the server. The server's `detail` and `progress` (how much
+    /// of the month's allowance is used) are still read but not shown:
+    /// FnSpeak Cloud has no usage limits to count against. If the server
+    /// does turn a request away, that error still comes through as before.
     @ViewBuilder private var planSection: some View {
         if let plan = account.plan, let summary = plan.summary {
             KitSection(title: "Plan") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(summary)
-                    if let detail = plan.detail {
-                        Text(detail)
-                            .font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                Text(summary)
                 ForEach(plan.actions ?? []) { action in
                     Button(action.title) { account.open(action) }
                 }
