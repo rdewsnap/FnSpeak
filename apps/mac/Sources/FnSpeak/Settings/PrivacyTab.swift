@@ -12,6 +12,9 @@ struct PrivacyTab: View {
     @State private var confirmClearHistory = false
     @State private var confirmDeleteVocabulary = false
     @State private var notice: String?
+    /// Custom was picked while the number still matches a preset, so the
+    /// number entry stays open until another choice is made.
+    @State private var customPicked = false
 
     var body: some View {
         KitForm {
@@ -77,8 +80,16 @@ struct PrivacyTab: View {
             #endif
 
             KitSection(title: "History") {
-                Stepper("Keep dictation history for \(prefs.historyDays) days", value: $prefs.historyDays, in: 1...365)
-                    .onChange(of: prefs.historyDays) { engine.purgeHistory(olderThanDays: prefs.historyDays) { _ in } }
+                KitPicker("Keep dictation history", selection: keepChoice) {
+                    ForEach(HistoryKeep.presets, id: \.self) { days in
+                        Text(HistoryKeep.label(days: days)).tag(HistoryKeep.days(days))
+                    }
+                    Text("Custom…").tag(HistoryKeep.custom)
+                }
+                .onChange(of: prefs.historyDays) { engine.purgeHistory(olderThanDays: prefs.historyDays) { _ in } }
+                if keepChoice.wrappedValue == .custom {
+                    Stepper("Keep for \(HistoryKeep.label(days: prefs.historyDays).lowercased())", value: $prefs.historyDays, in: HistoryKeep.range)
+                }
                 Text("History is the text only, stored on this Mac, and older entries are deleted automatically.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Clear history…") { confirmClearHistory = true }
@@ -114,6 +125,18 @@ struct PrivacyTab: View {
                 if let notice { Text(notice).font(.callout).foregroundStyle(.secondary) }
             }
         }
+    }
+
+    /// The history dropdown over the stored number of days.
+    private var keepChoice: Binding<HistoryKeep> {
+        Binding(
+            get: { customPicked ? .custom : HistoryKeep.choice(for: prefs.historyDays) },
+            set: { choice in
+                customPicked = choice == .custom
+                let days = HistoryKeep.days(for: choice, current: prefs.historyDays)
+                if days != prefs.historyDays { prefs.historyDays = days }
+            }
+        )
     }
 
     /// Notes and meetings are going to the account's server.
@@ -152,6 +175,39 @@ struct PrivacyTab: View {
                 }
                 Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// How long dictation history is kept, as the dropdown offers it. The stored
+/// preference is still a plain number of days from 1 to 365; there is no
+/// "forever", since 0 means delete everything.
+enum HistoryKeep: Hashable {
+    case days(Int)
+    case custom
+
+    static let presets = [1, 7, 30, 90, 365]
+    /// What the custom number entry allows, as before.
+    static let range = 1...365
+
+    /// The choice that shows for a stored number of days.
+    static func choice(for days: Int) -> HistoryKeep {
+        presets.contains(days) ? .days(days) : .custom
+    }
+
+    /// The number of days to store for a choice. Custom keeps what's there.
+    static func days(for choice: HistoryKeep, current: Int) -> Int {
+        switch choice {
+        case .days(let days): return days
+        case .custom: return min(max(current, range.lowerBound), range.upperBound)
+        }
+    }
+
+    static func label(days: Int) -> String {
+        switch days {
+        case 1: return "1 day"
+        case 365: return "1 year"
+        default: return "\(days) days"
         }
     }
 }
