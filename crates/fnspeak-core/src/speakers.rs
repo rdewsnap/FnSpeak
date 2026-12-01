@@ -147,6 +147,47 @@ pub trait SpeakerLabeller: Send {
     /// is in it. `None` when nobody knows. Only the pass after the meeting
     /// uses it; live labels don't change.
     fn expect_voices(&mut self, _far_side_people: Option<usize>) {}
+
+    /// How every utterance of the meeting went, both sides, once it's over
+    /// and before [`finish`](Self::finish). For the diagnostics file.
+    fn utterances(&mut self, _counts: &[UtteranceCounts]) {}
+}
+
+/// Counts and times for one meeting utterance, mic or far side: how loud it
+/// was, what the echo check made of it, how many words it came to and what
+/// became of it. Numbers only, never audio or words, so it can sit in the
+/// diagnostics file next to the scores. A line nobody said, or a phrase
+/// written twice, can then be traced to the sound that made it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UtteranceCounts {
+    /// "mic" or "far".
+    pub source: &'static str,
+    pub started_ms: i64,
+    pub duration_ms: i64,
+    /// From [`crate::stt::sound_check`] on the audio transcribed: 20 ms
+    /// frames, those loud enough to be sound, those over the softer voice
+    /// line, and the room's and loudest frame's level (RMS).
+    pub frames: usize,
+    pub sound_frames: usize,
+    pub voice_frames: usize,
+    pub room: f32,
+    pub loudest: f32,
+    /// What the echo check said about a mic utterance.
+    pub echo: Option<crate::echo::Verdict>,
+    /// How much of a mic utterance the far side's utterances overlap, ms.
+    pub far_ms: i64,
+    /// Words in the raw transcript and in the stored line.
+    pub raw_words: usize,
+    pub words: usize,
+    /// Words at the end of the raw transcript that say again the words just
+    /// before them, and where in the utterance that second copy starts, ms,
+    /// when the speech engine gave word times.
+    pub repeated_tail: usize,
+    pub repeat_at_ms: Option<i64>,
+    /// "stored", "empty" (transcribed to nothing), "echo" (dropped by the
+    /// audio check), "echo words" or "echo words later" (dropped for the far
+    /// side's words, as it came or once the meeting ended), "failed".
+    pub outcome: &'static str,
 }
 
 struct Cluster {
@@ -274,6 +315,12 @@ impl SpeakerLabeller for VoiceLabeller {
         }
     }
 
+    fn utterances(&mut self, counts: &[UtteranceCounts]) {
+        if let Some(diagnostics) = self.diagnostics.as_mut() {
+            diagnostics.utterances(counts);
+        }
+    }
+
     fn voices(&self) -> Vec<Voice> {
         self.clusters
             .iter()
@@ -285,10 +332,12 @@ impl SpeakerLabeller for VoiceLabeller {
 
 /// A plain-text record of how one meeting's far-side utterances scored, for
 /// choosing [`SPEAKER_MATCH_THRESHOLD`] from real calls. One line per
-/// utterance as it happens, then at the end how the voices and the
+/// utterance as it happens, then at the end every utterance's counts on
+/// both sides (see [`UtteranceCounts`]) and how the voices and the
 /// utterances compare with each other.
 ///
-/// It holds similarity scores, times and labels. Never audio, never words,
+/// It holds similarity scores, counts, levels, times and labels. Never
+/// audio, never words,
 /// and never the fingerprints themselves, so a voice can't be rebuilt or
 /// recognised from it. The words are in the transcript; `start_ms` lines the
 /// two up.
@@ -356,6 +405,47 @@ impl Diagnostics {
         for (turn, spans) in relabelling.spans.iter().enumerate() {
             let stretches: Vec<String> = spans.iter().map(|s| format!("{}-{} {}", s.from_ms, s.to_ms, speaker_label(s.voice))).collect();
             out.push_str(&format!("{turn}\t{}\n", stretches.join(", ")));
+        }
+        self.append(&out);
+    }
+
+    fn utterances(&mut self, counts: &[UtteranceCounts]) {
+        let mut out = String::from(
+            "\n# utterances on both sides, in the order they were handled: counts, levels and times only\n\
+             # sound = 20 ms frames, those over the sound line, those over the voice line, room and loudest RMS\n\
+             # echo = the mic check's decision, share explained, correlation, lag_ms, own_ms, gain_db\n\
+             # far_ms = far-side speech under a mic utterance; repeated = words at the end said twice, where the copy starts\n\
+             source\tstart_ms\tduration_ms\tframes\tsound_frames\tvoice_frames\troom\tloudest\techo\techo_share\tcorrelation\tlag_ms\town_ms\tgain_db\tfar_ms\traw_words\twords\trepeated\trepeat_at_ms\toutcome\n",
+        );
+        for c in counts {
+            let echo = match &c.echo {
+                Some(v) => {
+                    let decision = match v.decision {
+                        crate::echo::Decision::Keep => "keep",
+                        crate::echo::Decision::Drop => "drop",
+                        crate::echo::Decision::Trim(..) => "trim",
+                    };
+                    format!("{decision}\t{:.2}\t{:.2}\t{}\t{}\t{:.1}", v.echo_share, v.correlation, v.lag_ms, v.own_ms, v.gain_db)
+                }
+                None => "-\t-\t-\t-\t-\t-".to_string(),
+            };
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{echo}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                c.source,
+                c.started_ms,
+                c.duration_ms,
+                c.frames,
+                c.sound_frames,
+                c.voice_frames,
+                c.room,
+                c.loudest,
+                c.far_ms,
+                c.raw_words,
+                c.words,
+                c.repeated_tail,
+                c.repeat_at_ms.map_or("-".to_string(), |ms| ms.to_string()),
+                c.outcome,
+            ));
         }
         self.append(&out);
     }
@@ -1283,6 +1373,61 @@ mod tests {
         let left = std::fs::read_dir(&folder).unwrap().count();
         assert_eq!(left, DIAGNOSTICS_KEPT + 1, "ten diagnostics files and the unrelated one");
         assert!(folder.join("unrelated.txt").exists());
+    }
+
+    #[test]
+    fn diagnostics_record_every_utterances_counts() {
+        use crate::echo::{Decision, Verdict};
+        let dir = tempfile::tempdir().unwrap();
+        let file = diagnostics_file(dir.path(), 7);
+        let mut l = labeller().with_diagnostics(&file);
+        l.label(&utterance(ANA, 3000), 1_800);
+        let mic = UtteranceCounts {
+            source: "mic",
+            started_ms: 6_447_780,
+            duration_ms: 3_560,
+            frames: 178,
+            sound_frames: 120,
+            voice_frames: 150,
+            room: 0.0012,
+            loudest: 0.081,
+            echo: Some(Verdict {
+                decision: Decision::Keep,
+                echo_share: 0.31,
+                correlation: 0.22,
+                lag_ms: 140,
+                own_ms: 2100,
+                gain_db: -14.0,
+            }),
+            far_ms: 780,
+            raw_words: 16,
+            words: 16,
+            repeated_tail: 0,
+            repeat_at_ms: None,
+            outcome: "stored",
+        };
+        let far = UtteranceCounts {
+            source: "far",
+            started_ms: 1_800,
+            duration_ms: 3_000,
+            outcome: "stored",
+            words: 4,
+            raw_words: 5,
+            ..Default::default()
+        };
+        l.utterances(&[far, mic]);
+        l.finish();
+        let done = std::fs::read_to_string(&file).unwrap();
+        assert!(done.contains("# utterances on both sides"), "{done}");
+        assert!(done.contains("far\t1800\t3000\t0\t0\t0\t0.0000\t0.0000\t-\t-\t-\t-\t-\t-\t0\t5\t4\t0\t-\tstored\n"), "{done}");
+        assert!(
+            done.contains(
+                "mic\t6447780\t3560\t178\t120\t150\t0.0012\t0.0810\tkeep\t0.31\t0.22\t140\t2100\t-14.0\t780\t16\t16\t0\t-\tstored\n"
+            ),
+            "{done}"
+        );
+        // Written before the voices, which close the file.
+        assert!(done.find("# utterances on both sides") < done.find("# voices"), "{done}");
     }
 
     #[test]

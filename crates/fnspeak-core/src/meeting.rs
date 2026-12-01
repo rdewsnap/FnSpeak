@@ -27,12 +27,12 @@
 //! Audio callbacks only copy samples into a channel. Cutting and
 //! transcription happen on the session's own worker thread.
 
-use crate::echo::{self, Decision, EchoCheck};
+use crate::echo::{self, Decision, EchoCheck, Verdict};
 use crate::notes::{NotesStore, Segment, SPEAKER_ME, SPEAKER_OTHERS};
 use crate::pipeline::Pipeline;
 use crate::speaker_names::{self, Line};
-use crate::speakers::{speaker_label, split_words, Relabelling, SpeakerLabeller, Voice};
-use crate::stt::{TimedWord, SAMPLE_RATE};
+use crate::speakers::{speaker_label, split_words, Relabelling, SpeakerLabeller, UtteranceCounts, Voice};
+use crate::stt::{sound_check, TimedWord, SAMPLE_RATE};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -384,6 +384,9 @@ impl MeetingSession {
                     mic_heard: 0,
                     far_lines: Vec::new(),
                     mic_lines: Vec::new(),
+                    counts: None,
+                    far_spans: Vec::new(),
+                    mic_counts: HashMap::new(),
                     report: SessionReport::default(),
                 }
                 .run(rx, config)
@@ -448,7 +451,44 @@ struct Worker {
     far_lines: Vec<(i64, i64, String)>,
     /// Stored mic segments: (id, started_ms, ended_ms, text).
     mic_lines: Vec<(i64, i64, i64, String)>,
+    /// How each utterance went, for the labeller's diagnostics. Only kept
+    /// when there's a labeller to hand them to.
+    counts: Option<Vec<UtteranceCounts>>,
+    /// Every far-side utterance's (started_ms, ended_ms), text or not.
+    far_spans: Vec<(i64, i64)>,
+    /// Stored mic segment id -> its entry in `counts`.
+    mic_counts: HashMap<i64, usize>,
     report: SessionReport,
+}
+
+/// The longest phrase looked for when counting a repeated ending.
+const REPEAT_MAX_WORDS: usize = 8;
+
+/// How many words at the end of `text` say again the words just before
+/// them ("... I don't know. I don't know." ends with 3), and the index (in
+/// `text`'s whitespace-separated words) where that second copy starts.
+/// Case and punctuation don't count. 0 and `None` when nothing repeats.
+fn repeated_tail_at(text: &str) -> (usize, Option<usize>) {
+    let keys: Vec<(usize, String)> = text
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, w)| {
+            (i, w.replace('\u{2019}', "'").chars().filter(|c| c.is_alphanumeric() || *c == '\'').collect::<String>().to_lowercase())
+        })
+        .filter(|(_, k)| !k.is_empty())
+        .collect();
+    let n = keys.len();
+    let same = |a: &[(usize, String)], b: &[(usize, String)]| a.iter().zip(b).all(|(x, y)| x.1 == y.1);
+    match (1..=REPEAT_MAX_WORDS.min(n / 2)).rev().find(|&k| same(&keys[n - 2 * k..n - k], &keys[n - k..])) {
+        Some(k) => (k, Some(keys[n - k].0)),
+        None => (0, None),
+    }
+}
+
+/// [`repeated_tail_at`]'s count alone.
+#[cfg(test)]
+fn repeated_tail(text: &str) -> usize {
+    repeated_tail_at(text).0
 }
 
 /// A mic utterance waits at most this long (in mic samples past its end)
@@ -459,6 +499,9 @@ impl Worker {
     fn run(mut self, rx: Receiver<Msg>, config: VadConfig) -> SessionReport {
         let mut mic = Segmenter::new(config);
         let mut system = Segmenter::new(if self.labeller.is_some() { config.far_side() } else { config });
+        if self.labeller.is_some() {
+            self.counts = Some(Vec::new());
+        }
         loop {
             let (source, samples) = match rx.recv() {
                 Ok(Msg::Audio(source, samples)) => (source, samples),
@@ -479,7 +522,7 @@ impl Worker {
                 AudioSource::System => {
                     self.echo.push_system(&samples);
                     for utterance in system.push(&samples) {
-                        self.handle(AudioSource::System, utterance);
+                        self.handle(AudioSource::System, utterance, None);
                     }
                 }
             }
@@ -487,10 +530,19 @@ impl Worker {
         }
         self.waiting_mic.extend(mic.flush());
         if let Some(utterance) = system.flush() {
-            self.handle(AudioSource::System, utterance);
+            self.handle(AudioSource::System, utterance, None);
         }
         self.handle_waiting_mic(true);
         self.drop_echoed_lines();
+        if let Some(mut counts) = self.counts.take() {
+            for c in counts.iter_mut().filter(|c| c.source == "mic") {
+                let (from, to) = (c.started_ms, c.started_ms + c.duration_ms);
+                c.far_ms = self.far_spans.iter().map(|&(a, b)| (b.min(to) - a.max(from)).max(0)).sum();
+            }
+            if let Some(labeller) = self.labeller.as_mut() {
+                labeller.utterances(&counts);
+            }
+        }
         if let Some(labeller) = self.labeller.as_mut() {
             // Everything has been heard now, so say again who said what.
             let relabelling = labeller.second_pass();
@@ -514,23 +566,29 @@ impl Worker {
                 break;
             }
             let Some(utterance) = self.waiting_mic.pop_front() else { break };
-            if let Some(utterance) = self.without_echo(utterance) {
-                self.handle(AudioSource::Mic, utterance);
+            let (kept, verdict) = self.without_echo(utterance);
+            if let Some(utterance) = kept {
+                self.handle(AudioSource::Mic, utterance, Some(verdict));
             }
         }
     }
 
     /// The mic utterance with the far side heard again left out: none of it
-    /// if that's all it was.
-    fn without_echo(&mut self, utterance: Utterance) -> Option<Utterance> {
+    /// if that's all it was. Also what the echo check made of it.
+    fn without_echo(&mut self, utterance: Utterance) -> (Option<Utterance>, Verdict) {
         let start = utterance.start_sample;
         let verdict = self.echo.assess(start..start + utterance.audio.len() as u64);
         let ms = |samples: usize| (samples as u64 * 1000 / SAMPLE_RATE as u64) as i64;
-        match verdict.decision {
+        let kept = match verdict.decision {
             Decision::Keep => Some(utterance),
             Decision::Drop => {
                 self.report.echo_dropped += 1;
                 self.report.echo_dropped_ms += ms(utterance.audio.len());
+                let mut note = self.note(AudioSource::Mic, &utterance, Some(verdict.clone()));
+                if let Some(note) = note.as_mut() {
+                    note.outcome = "echo";
+                }
+                self.keep_note(note);
                 None
             }
             Decision::Trim(from, to) => {
@@ -539,7 +597,37 @@ impl Worker {
                 self.report.echo_trimmed_ms += ms(utterance.audio.len() - (b - a));
                 Some(Utterance { start_sample: from, audio: utterance.audio[a..b].to_vec() })
             }
-        }
+        };
+        (kept, verdict)
+    }
+
+    /// The counts for an utterance about to be handled, when they're being
+    /// kept: its times and levels, so far.
+    fn note(&self, source: AudioSource, utterance: &Utterance, echo: Option<Verdict>) -> Option<UtteranceCounts> {
+        self.counts.as_ref()?;
+        let sound = sound_check(&utterance.audio);
+        Some(UtteranceCounts {
+            source: match source {
+                AudioSource::Mic => "mic",
+                AudioSource::System => "far",
+            },
+            started_ms: utterance.started_ms(),
+            duration_ms: utterance.ended_ms() - utterance.started_ms(),
+            frames: sound.frames,
+            sound_frames: sound.sound_frames,
+            voice_frames: sound.voice_frames,
+            room: sound.room,
+            loudest: sound.loudest,
+            echo,
+            ..Default::default()
+        })
+    }
+
+    /// Keep an utterance's counts; returns where they went.
+    fn keep_note(&mut self, note: Option<UtteranceCounts>) -> Option<usize> {
+        let (counts, note) = (self.counts.as_mut()?, note?);
+        counts.push(note);
+        Some(counts.len() - 1)
     }
 
     fn far_lines(&self) -> Vec<(i64, i64, &str)> {
@@ -561,6 +649,9 @@ impl Worker {
                     Ok(true) => {
                         self.report.echo_text_dropped += 1;
                         self.report.segments = self.report.segments.saturating_sub(1);
+                        if let (Some(counts), Some(&at)) = (self.counts.as_mut(), self.mic_counts.get(&id)) {
+                            counts[at].outcome = "echo words later";
+                        }
                     }
                     Ok(false) => {}
                     Err(e) => errors.push(e.to_string()),
@@ -586,24 +677,52 @@ impl Worker {
         }
     }
 
-    fn handle(&mut self, source: AudioSource, utterance: Utterance) {
+    fn handle(&mut self, source: AudioSource, utterance: Utterance, echo: Option<Verdict>) {
+        let (started_ms, ended_ms) = (utterance.started_ms(), utterance.ended_ms());
+        if source == AudioSource::System {
+            self.far_spans.push((started_ms, ended_ms));
+        }
+        let mut note = self.note(source, &utterance, echo);
         let (raw, text, words) = match self.transcriber.transcribe_timed(&utterance.audio) {
             Ok(t) => t,
-            Err(e) => return self.fail(e),
+            Err(e) => {
+                if let Some(note) = note.as_mut() {
+                    note.outcome = "failed";
+                }
+                self.keep_note(note);
+                return self.fail(e);
+            }
         };
+        if let Some(note) = note.as_mut() {
+            note.raw_words = raw.split_whitespace().count();
+            note.words = text.split_whitespace().count();
+            let (repeated, at) = repeated_tail_at(&raw);
+            note.repeated_tail = repeated;
+            // Word times are the raw text's words, one for one, when given.
+            note.repeat_at_ms = at.filter(|_| words.len() == note.raw_words).map(|i| (words[i].start.max(0.0) * 1000.0).round() as i64);
+            note.outcome = "stored";
+        }
         if text.trim().is_empty() {
+            if let Some(note) = note.as_mut() {
+                note.outcome = "empty";
+            }
+            self.keep_note(note);
             return;
         }
-        let (started_ms, ended_ms) = (utterance.started_ms(), utterance.ended_ms());
         match source {
             AudioSource::System => self.far_lines.push((started_ms, ended_ms, text.clone())),
             // What the far side has said so far may already show it's echo.
             AudioSource::Mic if echo::repeats_far_side(started_ms, ended_ms, &text, &self.far_lines()) => {
                 self.report.echo_text_dropped += 1;
+                if let Some(note) = note.as_mut() {
+                    note.outcome = "echo words";
+                }
+                self.keep_note(note);
                 return;
             }
             AudioSource::Mic => {}
         }
+        let noted = self.keep_note(note);
         // Only speech that made it to text gets a voice: noise that
         // transcribed to nothing shouldn't count as someone speaking.
         let labelled = source == AudioSource::System && self.labeller.is_some();
@@ -633,12 +752,20 @@ impl Worker {
                 self.report.segments += 1;
                 if source == AudioSource::Mic {
                     self.mic_lines.push((segment.id, segment.started_ms, segment.ended_ms, segment.text.clone()));
+                    if let Some(at) = noted {
+                        self.mic_counts.insert(segment.id, at);
+                    }
                 }
                 if let Some(listener) = &self.listener {
                     listener.segment(&segment);
                 }
             }
-            Err(e) => self.fail(e.to_string()),
+            Err(e) => {
+                if let (Some(counts), Some(at)) = (self.counts.as_mut(), noted) {
+                    counts[at].outcome = "failed";
+                }
+                self.fail(e.to_string())
+            }
         }
     }
 
@@ -1332,5 +1459,131 @@ mod tests {
         speakers.sort();
         assert_eq!(speakers, ["me", "others"]);
         assert_eq!(report.echo_text_dropped, 0, "{report:?}");
+    }
+
+    #[test]
+    fn consecutive_utterances_never_share_audio() {
+        // Pauses of every length around the cut-off, breaths in a long
+        // monologue and bursts too short to keep: whatever the segmenter
+        // does, no sample goes into two utterances, so a phrase can't reach
+        // the transcript twice from here.
+        use crate::echo::tests::voice;
+        let mut parts = vec![silence(300)];
+        for (i, gap) in [100u32, 300, 650, 700, 750, 1200, 50, 400].iter().enumerate() {
+            parts.push(voice(800 + 900 * i as u32, 120.0 + 10.0 * i as f32, i as u64, 0.05));
+            parts.push(silence(*gap));
+        }
+        for i in 0..14 {
+            parts.push(voice(2700, 130.0, 20 + i, 0.05));
+            parts.push(silence(250));
+        }
+        parts.push(silence(1000));
+        let audio = concat(&parts);
+        for config in [VadConfig::default(), VadConfig::default().far_side()] {
+            for chunk in [160, 1000, 4096] {
+                let mut seg = Segmenter::new(config);
+                let mut utterances: Vec<Utterance> = audio.chunks(chunk).flat_map(|c| seg.push(c)).collect();
+                utterances.extend(seg.flush());
+                assert!(utterances.len() >= 4, "{}", utterances.len());
+                for pair in utterances.windows(2) {
+                    let end = pair[0].start_sample + pair[0].audio.len() as u64;
+                    assert!(end <= pair[1].start_sample, "overlap at {} ms", pair[1].started_ms());
+                }
+                for u in &utterances {
+                    let at = u.start_sample as usize;
+                    assert_eq!(u.audio, audio[at..at + u.audio.len()], "the samples are the stream's own");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_ending_is_counted() {
+        assert_eq!(repeated_tail("So I don't know. I don't know."), 3);
+        assert_eq!(repeated_tail("so i DON'T know, I don't know"), 3);
+        assert_eq!(repeated_tail("We should ship it on Friday."), 0);
+        assert_eq!(repeated_tail("Yeah yeah."), 1);
+        assert_eq!(repeated_tail(""), 0);
+        // The longest repeat wins: the whole sentence said twice.
+        assert_eq!(repeated_tail("move it to Tuesday move it to Tuesday"), 4);
+    }
+
+    /// Keeps what it's told about each utterance.
+    struct Notes(Arc<Mutex<Vec<UtteranceCounts>>>);
+    impl SpeakerLabeller for Notes {
+        fn label(&mut self, _audio: &[f32], _started_ms: i64) -> Option<String> {
+            Some("Speaker 1".into())
+        }
+        fn utterances(&mut self, counts: &[UtteranceCounts]) {
+            self.0.lock().unwrap().extend_from_slice(counts);
+        }
+    }
+
+    /// Hears "So I don't know. I don't know." in every utterance, a word a
+    /// fifth of a second.
+    struct SaysItTwice;
+    impl Transcriber for SaysItTwice {
+        fn transcribe(&mut self, _audio: &[f32]) -> Result<(String, String), String> {
+            let line = "So I don't know. I don't know.";
+            Ok((line.into(), line.into()))
+        }
+        fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
+            let (raw, text) = self.transcribe(audio)?;
+            let words = raw.split(' ').enumerate().map(|(i, w)| TimedWord { word: w.into(), start: i as f32 * 0.2 }).collect();
+            Ok((raw, text, words))
+        }
+    }
+
+    #[test]
+    fn each_utterance_leaves_its_counts_for_the_diagnostics() {
+        use crate::echo::tests::{speaker_to_mic, voice};
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("Call", None, &[]).unwrap();
+        let session = MeetingSession::start(
+            meeting.id,
+            store,
+            Box::new(SaysItTwice),
+            Some(Box::new(Notes(notes.clone()))),
+            None,
+            VadConfig::default(),
+        );
+        // The far side talks and is heard again by the mic; later the user
+        // talks over silence.
+        let far = voice(4000, 190.0, 7, 0.1);
+        let system = concat(&[silence(1000), far, silence(9000)]);
+        let echo = speaker_to_mic(&system, 120, -12.0);
+        let me = concat(&[silence(8000), voice(3000, 115.0, 11, 0.05), silence(3000)]);
+        let mic: Vec<f32> = echo.iter().zip(&me).map(|(a, b)| a + b).collect();
+        interleaved(&session, &mic, &system);
+        let report = session.finish();
+        assert_eq!(report.echo_dropped, 1, "{report:?}");
+
+        let notes = notes.lock().unwrap();
+        let far: Vec<&UtteranceCounts> = notes.iter().filter(|n| n.source == "far").collect();
+        let mic: Vec<&UtteranceCounts> = notes.iter().filter(|n| n.source == "mic").collect();
+        assert_eq!((far.len(), mic.len()), (1, 2), "{notes:?}");
+        assert_eq!(far[0].outcome, "stored");
+        assert!(far[0].echo.is_none());
+
+        // The echo: never transcribed, and the far side covered it.
+        let echoed = mic[0];
+        assert_eq!(echoed.outcome, "echo");
+        assert_eq!(echoed.echo.as_ref().map(|v| v.decision), Some(Decision::Drop));
+        assert_eq!((echoed.raw_words, echoed.words), (0, 0));
+        assert!(echoed.far_ms > 3000, "{echoed:?}");
+
+        // The user: kept, with no far side under it, and the repeat at its
+        // end counted and placed.
+        let mine = mic[1];
+        assert_eq!(mine.outcome, "stored");
+        assert_eq!(mine.echo.as_ref().map(|v| v.decision), Some(Decision::Keep));
+        assert_eq!(mine.far_ms, 0);
+        assert!((7700..=8000).contains(&mine.started_ms), "{mine:?}");
+        assert!(mine.duration_ms > 2800, "{mine:?}");
+        assert!(mine.sound_frames > 50 && mine.sound_frames <= mine.frames, "{mine:?}");
+        assert!(mine.loudest > mine.room, "{mine:?}");
+        assert_eq!((mine.raw_words, mine.words, mine.repeated_tail), (7, 7, 3));
+        assert_eq!(mine.repeat_at_ms, Some(800));
     }
 }
