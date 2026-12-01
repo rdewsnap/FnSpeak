@@ -1302,8 +1302,10 @@ private struct PillView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
         .padding(Overlay.edgeInset)
         .animation(.easeOut(duration: 0.12), value: model.state)
-        // The pill's width follows the words as they come.
-        .animation(.easeOut(duration: 0.18), value: model.live)
+        // The pill's width follows the words as they come. A spring with no
+        // bounce keeps its speed when the next word lands mid-move, so a run
+        // of words reads as one glide and not a series of steps.
+        .animation(.spring(response: 0.38, dampingFraction: 1), value: model.live)
     }
 }
 
@@ -1374,11 +1376,13 @@ extension PillView {
             .lineLimit(oneLine ? 1 : 2)
             .truncationMode(.head)
             .multilineTextAlignment(.leading)
-            // A new word appears at once while the width eases out to fit it;
-            // on one line the text never wraps while the width catches up.
+            // The pill leads and the words follow: the text is laid out at its
+            // full width at once (so it never wraps while the width catches
+            // up) but shows only as far as the pill has grown.
             .contentTransition(.identity)
             .fixedSize(horizontal: oneLine, vertical: true)
             .frame(width: layout.textWidth, alignment: .leading)
+            .clipped()
             .accessibilityHidden(true)
     }
 }
