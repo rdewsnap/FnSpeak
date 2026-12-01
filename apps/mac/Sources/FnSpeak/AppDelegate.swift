@@ -147,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }
         UpcomingMeetings.shared.start()
         ModelDownloader.shared.onReady = { [weak self] item in self?.modelArrived(item) }
+        moveOffParakeet()
 
         if prefs.onboarded {
             begin()
@@ -184,6 +185,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var launchedAtLogin: Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
         return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    /// Parakeet is no longer offered as a speech model. Anyone who had it
+    /// chosen is on Whisper from now on, and gets it through the one install
+    /// if it isn't here. Nothing else they set changes.
+    private func moveOffParakeet() {
+        guard let move = OfflineModels.moveOffParakeet(stored: prefs.speechEngine, isPresent: \.isPresent) else { return }
+        Log.info("Speech engine moved from Parakeet to Whisper\(move.install.isEmpty ? "" : "; downloading it")")
+        prefs.speechEngine = move.engine
+        ModelDownloader.shared.install(move.install)
+    }
+
+    /// The pill when a dictation can't happen on this Mac: why, and a
+    /// Download button for the models that would let it.
+    private func showOffline(_ code: String) {
+        overlay.showOffline(OfflineModels.message(for: code)) {
+            ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent))
+        }
     }
 
     private func begin() {
@@ -286,6 +305,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.show(.message("Dictation is off in \(front.localizedName ?? "this app")"))
             return false
         }
+        // No speech model here and no FnSpeak Cloud: say so now, not after
+        // the user has talked.
+        if let code = engine.blockedReason {
+            showOffline(code)
+            return false
+        }
         let context = ContextReader.current()
         #if FNSPEAK_CAPTURE
         capture.dictationStarting(context: context)
@@ -319,14 +344,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func modelArrived(_ item: ModelDownloader.Item) {
         guard started else { return }
         switch item {
-        case .whisper, .parakeet:
-            if !engine.isReady { engine.load() }
+        case .whisper:
+            if !engine.isReady { engine.load() } else { engine.adoptLocalSpeech() }
         case .cleanup, .general:
             if prefs.mode == "local" && !prefs.usesCloud {
                 if engine.isReady { engine.reconfigureCleanup() } else if engine.status != .loading { engine.load() }
             }
-        case .speakers:
-            break // The next meeting finds it on its own.
+        case .speakers, .parakeet:
+            break // The next meeting finds the speaker model on its own.
         }
     }
 
@@ -428,6 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.capture.dictationFailed(error, audio: audio, context: context)
                 #endif
                 Log.error("Dictation failed: \(error.localizedDescription)")
+                if case FnSpeakError.NeedsSpeechModel(let code) = error { return self.showOffline(code) }
                 self.overlay.show(.error(Overlay.reason(for: error)))
             }
         }
@@ -799,6 +825,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.reconfigureCleanup()
     }
 
+    @objc private func downloadOfflineModels() {
+        ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+    }
+
     @objc private func togglePause() {
         prefs.paused.toggle()
     }
@@ -853,6 +883,11 @@ extension AppDelegate: NSMenuDelegate {
         menu.addItem(withTitle: prefs.paused ? "Paused" : status, action: nil, keyEquivalent: "")
         if let warning = engine.cleanupWarning {
             menu.addItem(withTitle: warning, action: nil, keyEquivalent: "")
+        }
+        if engine.isReady, !engine.hasLocalSpeech {
+            let offline = NSMenuItem(title: "Download offline models…", action: #selector(downloadOfflineModels), keyEquivalent: "")
+            offline.target = self
+            menu.addItem(offline)
         }
         if let last = engine.lastDictation {
             let item = NSMenuItem(title: "Last: \(last.totalMs) ms (\(last.cleanerLabel))", action: nil, keyEquivalent: "")

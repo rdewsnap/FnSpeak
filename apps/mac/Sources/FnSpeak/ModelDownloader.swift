@@ -10,7 +10,11 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     static let shared = ModelDownloader()
 
     enum Item: String, CaseIterable, Identifiable {
-        case whisper, cleanup, parakeet, speakers
+        case whisper, cleanup, speakers
+        /// Not offered anywhere any more: local speech is Whisper. Kept so
+        /// code that still names it compiles and a folder already on disk
+        /// is still recognised (docs/cloud-only.md).
+        case parakeet
         /// The general model, wanted for meeting summaries because the
         /// cleanup download is a small model trained only for cleanup.
         case general
@@ -21,21 +25,29 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
             switch self {
             case .whisper: return "Speech model (Whisper large-v3-turbo)"
             case .cleanup: return "Cleanup model (FnSpeak, Qwen3 1.7B)"
-            case .parakeet: return "Faster speech model (Parakeet)"
+            case .parakeet: return "Speech model (not used)"
             case .speakers: return "Speaker model (CAM++)"
             case .general: return "Summary model (Qwen3 4B)"
             }
         }
 
         /// Shown next to the button, so nobody starts 2.5 GB by accident.
-        var size: String {
+        var size: String { Self.label(megabytes: megabytes) }
+
+        /// Roughly what the download weighs, for sizes and shared progress.
+        var megabytes: Int {
             switch self {
-            case .whisper: return "550 MB"
-            case .cleanup: return "1.1 GB"
-            case .general: return "2.5 GB"
-            case .parakeet: return "650 MB"
-            case .speakers: return "28 MB"
+            case .whisper: return 550
+            case .cleanup: return 1_100
+            case .general: return 2_500
+            case .parakeet: return 650
+            case .speakers: return 28
             }
+        }
+
+        /// "550 MB", "1.1 GB".
+        static func label(megabytes: Int) -> String {
+            megabytes < 1_000 ? "\(megabytes) MB" : String(format: "%.1f GB", Double(megabytes) / 1_000)
         }
 
         var source: String {
@@ -134,6 +146,66 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         tasks[item]?.cancel()
         tasks[item] = nil
         states[item] = .idle
+    }
+
+    // MARK: - One install for several models
+
+    /// Fetch everything in `items` that isn't on disk yet, as one install.
+    func install(_ items: [Item]) {
+        items.forEach(download)
+    }
+
+    func cancel(_ items: [Item]) {
+        items.forEach(cancel)
+    }
+
+    /// How an install of several models stands, shown as one bar.
+    enum Progress: Equatable {
+        /// Not started, or cancelled.
+        case idle
+        /// 0...1 over everything, weighted by size.
+        case running(Double)
+        /// At least one didn't come down; the rest may have.
+        case failed(String)
+        /// Everything is on disk.
+        case done
+    }
+
+    func progress(of items: [Item]) -> Progress {
+        Self.progress(items.map { ($0, state($0), $0.isPresent) })
+    }
+
+    /// The pieces: each model, its state, and whether it's on disk.
+    static func progress(_ parts: [(item: Item, state: State, present: Bool)]) -> Progress {
+        if parts.allSatisfy(\.present) { return .done }
+        if let failure = parts.lazy.compactMap({ part -> String? in
+            if case .failed(let message) = part.state, !part.present { return message }
+            return nil
+        }).first {
+            return .failed(failure)
+        }
+        let running = parts.contains { part in
+            switch part.state {
+            case .downloading, .unpacking: return !part.present
+            case .idle, .failed: return false
+            }
+        }
+        guard running else { return .idle }
+        let total = parts.reduce(0) { $0 + $1.item.megabytes }
+        let fetched = parts.reduce(0.0) { sum, part in
+            let share: Double
+            if part.present {
+                share = 1
+            } else if case .downloading(let fraction) = part.state {
+                share = fraction ?? 0
+            } else if case .unpacking = part.state {
+                share = 1
+            } else {
+                share = 0
+            }
+            return sum + share * Double(part.item.megabytes)
+        }
+        return .running(total > 0 ? fetched / Double(total) : 0)
     }
 
     // MARK: - URLSessionDownloadDelegate

@@ -21,6 +21,9 @@ final class Overlay {
         case message(String)
         /// Something went wrong; one line saying what.
         case error(String)
+        /// No speech model on this Mac and FnSpeak Cloud couldn't take the
+        /// dictation: why, and a Download button for the models.
+        case offline(String)
         /// Picked up a spelling from the user's edit; the pill offers Undo.
         case learned(String)
         /// A meeting is being recorded; clicking opens its window.
@@ -196,6 +199,8 @@ final class Overlay {
         /// a new edge mid-drag. Zero at rest.
         @Published var turn: Double = 0
         var undo: (() -> Void)?
+        /// The offline pill's Download button.
+        var getModels: (() -> Void)?
         var openMeeting: (() -> Void)?
         /// What the idle pill's menu offers.
         var actions: [PillAction] = []
@@ -421,7 +426,7 @@ final class Overlay {
     /// Nothing in progress, so a toast won't cover anything.
     var isIdle: Bool {
         switch model.state {
-        case .hidden, .pasted, .message, .error, .learned, .meeting, .idle: return true
+        case .hidden, .pasted, .message, .error, .offline, .learned, .meeting, .idle: return true
         // The card is waiting to be used; a toast mustn't take its place.
         case .listening, .working, .card: return false
         }
@@ -441,6 +446,16 @@ final class Overlay {
 
     func isShowing(card: CopyBar.Model) -> Bool {
         model.state == .card && model.card === card && panel.isVisible
+    }
+
+    /// Say a dictation can't happen without the models, with a button that
+    /// gets them.
+    func showOffline(_ text: String, getModels: @escaping () -> Void) {
+        show(.offline(text))
+        model.getModels = { [weak self] in
+            self?.show(.hidden)
+            getModels()
+        }
     }
 
     /// "Pasted", with a Copy button for `text` when the paste went in blind.
@@ -655,8 +670,9 @@ final class Overlay {
         } else {
             model.state = state
         }
+        if case .offline = state {} else { model.getModels = nil }
         switch state {
-        case .learned, .card:
+        case .learned, .card, .offline:
             interactive = true
         case .pasted:
             model.undo = nil
@@ -677,7 +693,7 @@ final class Overlay {
         // With the pill hidden, only problems and notes still appear.
         let position = prefs.overlayPosition
         switch state {
-        case .message, .error, .learned, .card: break
+        case .message, .error, .offline, .learned, .card: break
         default: if position == "hidden" { return panel.orderOut(nil) }
         }
 
@@ -698,6 +714,7 @@ final class Overlay {
         case .pasted: lifetime = copyText == nil ? 0.6 : Self.pastedCopyLifetime
         case .message: lifetime = 2.5
         case .error, .learned: lifetime = 4
+        case .offline: lifetime = 7
         default: lifetime = nil
         }
         if let lifetime { expireState(token, after: lifetime) }
@@ -768,6 +785,7 @@ final class Overlay {
         if let error = error as? FnSpeakError {
             switch error {
             case .Setup(let text), .Dictation(let text), .Storage(let text), .Meeting(let text): return reason(text)
+            case .NeedsSpeechModel(let code): return OfflineModels.message(for: code)
             }
         }
         return reason(error.localizedDescription)
@@ -775,7 +793,7 @@ final class Overlay {
 
     static func reason(_ text: String) -> String {
         let lower = text.lowercased()
-        if lower.contains("model") && (lower.contains("no whisper") || lower.contains("no parakeet") || lower.contains("not found")
+        if lower.contains("model") && (lower.contains("no whisper") || lower.contains("not found")
             || lower.contains("no such file") || lower.contains("missing")) {
             return "Model not found"
         }
@@ -1178,6 +1196,13 @@ private struct PillView: View {
             case .error(let text):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
                 Text(text).lineLimit(1)
+            case .offline(let text):
+                Image(systemName: "wifi.slash").foregroundStyle(.white.opacity(0.7))
+                Text(text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Button("Download") { model.getModels?() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .underline()
             case .learned(let text):
                 Image(systemName: "text.badge.checkmark").foregroundStyle(.white.opacity(0.7))
                 Text(text).lineLimit(1)

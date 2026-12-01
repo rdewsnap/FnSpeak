@@ -177,6 +177,13 @@ final class MeetingController: NSObject, ObservableObject {
             if case .failed(let message) = engine.status { return overlay.show(.error(Overlay.reason(message))) }
             return overlay.show(.message("Still loading the speech model"))
         }
+        // Meetings are transcribed on this Mac, never by FnSpeak Cloud.
+        guard engine.hasLocalSpeech else {
+            let code = OfflineModels.meetingCode
+            return overlay.showOffline(OfflineModels.message(for: code)) {
+                ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent))
+            }
+        }
         switch AVCaptureAuthorization.microphone {
         case .notDetermined:
             return AudioRecorder.requestPermission { [weak self] granted in
@@ -778,6 +785,8 @@ final class MeetingController: NSObject, ObservableObject {
             switch error {
             case .Setup(let text), .Dictation(let text), .Storage(let text), .Meeting(let text):
                 return text.prefix(1).uppercased() + text.dropFirst()
+            case .NeedsSpeechModel(let code):
+                return OfflineModels.message(for: code)
             }
         }
         return error.localizedDescription

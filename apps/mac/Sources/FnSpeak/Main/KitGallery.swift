@@ -156,7 +156,7 @@ struct KitGallery: View {
         block("Choosing") {
             HStack(spacing: Theme.Space.xl) {
                 KitSegmented(selection: $mode, options: [("raw", "Raw"), ("filter", "Filter"), ("local", "Local"), ("cloud", "Cloud")])
-                KitMenu(selection: $engine, options: [("whisper", "Whisper large v3 turbo"), ("parakeet", "Parakeet")])
+                KitMenu(selection: $engine, options: [("whisper", "Whisper large v3 turbo"), ("cloud", "FnSpeak Cloud")])
             }
         }
 
@@ -200,7 +200,7 @@ struct KitGallery: View {
                 KitSwitchStyle.Knob(on: true)
             }
             KitRow(title: "Speech model", symbol: "waveform") {
-                KitMenu(selection: $engine, options: [("whisper", "Whisper large v3 turbo"), ("parakeet", "Parakeet")])
+                KitMenu(selection: $engine, options: [("whisper", "Whisper large v3 turbo"), ("cloud", "FnSpeak Cloud")])
             }
             KitRow(title: "Cleanup", detail: "Where the tidying happens.", symbol: "wand.and.stars") {
                 KitSegmented(selection: $mode, options: [("filter", "Filter"), ("local", "Local"), ("cloud", "Cloud")])

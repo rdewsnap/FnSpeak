@@ -18,25 +18,18 @@ struct AdvancedTab: View {
 
     var body: some View {
         KitForm {
-            KitSection(title: "Speech engine") {
-                KitPicker("Engine", selection: $prefs.speechEngine) {
-                    Text("Whisper (uses your vocabulary while listening)").tag("whisper")
-                    Text("Parakeet (faster)").tag("parakeet")
-                }
-                .onChange(of: prefs.speechEngine) { engine.load() }
+            KitSection(title: "Speech model") {
                 if prefs.usesCloud {
-                    Text("FnSpeak Cloud does its own speech recognition. This engine is used for meetings, and for any dictation FnSpeak Cloud can't take.")
+                    Text("FnSpeak Cloud does its own speech recognition. The models on this Mac are used for meetings, and for any dictation FnSpeak Cloud can't take.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let model = ModelLocator.whisperModel {
                     LabeledContent("Whisper model", value: model.lastPathComponent)
-                } else {
-                    ModelDownloadRow(item: .whisper)
                 }
-                if let model = ModelLocator.parakeetModel {
-                    LabeledContent("Parakeet model", value: model.lastPathComponent)
-                } else {
-                    ModelDownloadRow(item: .parakeet, note: "About four times faster, but it can't use your vocabulary while listening.")
+                let missing = OfflineModels.toInstall(isPresent: \.isPresent)
+                if !missing.isEmpty {
+                    // Speech and cleanup come as one install, never one alone.
+                    ModelInstallBox(items: missing)
                 }
                 HStack {
                     Button("Show models folder") {

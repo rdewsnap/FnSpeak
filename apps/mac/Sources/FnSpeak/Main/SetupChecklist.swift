@@ -30,9 +30,10 @@ struct SetupChecklist: View {
             Step(id: "ax", title: "Allow Accessibility", done: Permission.accessibility.state == .allowed) {
                 Permission.accessibility.request()
             },
-            Step(id: "model", title: "Download the speech model",
-                 done: ModelDownloader.Item.whisper.isPresent || ModelDownloader.Item.parakeet.isPresent) {
-                router.tab = .home
+            // FnSpeak Cloud needs no models; the offline backup is its own choice.
+            Step(id: "model", title: "Download the models",
+                 done: ModelDownloader.Item.whisper.isPresent || Preferences.shared.usesCloud) {
+                ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
             },
             Step(id: "calendar", title: "Connect your calendar", done: upcoming.hasCalendarAccess) {
                 router.tab = .integrations

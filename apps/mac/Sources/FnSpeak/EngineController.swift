@@ -21,6 +21,9 @@ final class EngineController: ObservableObject {
     @Published private(set) var wordPacks: [WordPackInfo] = []
     /// Every bundled pack with its cell for each platform, for the Vocabulary tab.
     @Published private(set) var wordPackRows: [WordPackRow] = []
+    /// A speech model is loaded on this Mac. False for FnSpeak Cloud with
+    /// nothing downloaded: dictation then only works through Cloud.
+    @Published private(set) var hasLocalSpeech = true
 
     private var engine: FnSpeakEngine?
     private let queue = DispatchQueue(label: "com.fnspeak.engine", qos: .userInitiated)
@@ -44,16 +47,19 @@ final class EngineController: ObservableObject {
         }
         let cloud = cloudDictation()
         let place = placeLabel
+        let local: Bool
+        if case .cloudOnly = config.speech { local = false } else { local = true }
         queue.async {
             do {
                 let engine = try FnSpeakEngine(config: config)
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
                 Self.setCloud(cloud, on: engine)
-                Log.info("Engine ready (\(self.prefs.speechEngine), \(place))")
+                Log.info("Engine ready (\(local ? "whisper" : "no speech model"), \(place))")
                 let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
                 let rows = Self.wordPackRows(self.wordPackMatrix)
                 DispatchQueue.main.async {
                     self.engine = engine
+                    self.hasLocalSpeech = local
                     self.wordPacks = packs
                     self.wordPackRows = rows
                     self.status = .ready
@@ -68,6 +74,7 @@ final class EngineController: ObservableObject {
                     let rows = Self.wordPackRows(self.wordPackMatrix)
                     DispatchQueue.main.async {
                         self.engine = engine
+                        self.hasLocalSpeech = local
                         self.wordPacks = packs
                         self.wordPackRows = rows
                         self.status = .ready
@@ -84,7 +91,36 @@ final class EngineController: ObservableObject {
 
     /// FnSpeak Cloud is chosen but there's no account to use it with.
     private var signedOutWarning: String? {
-        prefs.usesCloud && cloudDictation() == nil ? "Sign in to use FnSpeak Cloud. Dictating on this Mac until then." : nil
+        guard prefs.usesCloud, cloudDictation() == nil else { return nil }
+        return hasLocalSpeech
+            ? "Sign in to use FnSpeak Cloud. Dictating on this Mac until then."
+            : "Sign in to use FnSpeak Cloud, or download the models to dictate on this Mac."
+    }
+
+    /// Why a dictation can't start right now, as a `NeedsSpeechModel`
+    /// reason, or nil to go ahead. Only a Mac with no speech model and no
+    /// FnSpeak Cloud account is stopped at key down.
+    var blockedReason: String? {
+        guard isReady else { return nil }
+        return OfflineModels.blocked(hasLocalSpeech: hasLocalSpeech, cloudSignedIn: cloudDictation() != nil)
+    }
+
+    /// Whisper landed on a Mac that had none: use it from the next
+    /// dictation, without reloading anything else.
+    func adoptLocalSpeech() {
+        guard let engine, !hasLocalSpeech, let whisper = ModelLocator.whisperModel else { return }
+        queue.async {
+            do {
+                try engine.setSpeechEngine(speech: .whisper(modelPath: whisper.path))
+                Log.info("Speech model loaded; dictation now works without a connection")
+                DispatchQueue.main.async {
+                    self.hasLocalSpeech = true
+                    self.cleanupWarning = self.signedOutWarning
+                }
+            } catch {
+                Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
+            }
+        }
     }
 
     /// Whether the pill can show words while the user talks. FnSpeak Cloud
@@ -127,6 +163,9 @@ final class EngineController: ObservableObject {
     /// Re-apply cleanup settings without reloading the speech model.
     func reconfigureCleanup() {
         guard let engine else { return load() }
+        // Moved off FnSpeak Cloud with no speech model here: start again, so
+        // the app says the model is missing instead of failing each dictation.
+        if !hasLocalSpeech, !prefs.usesCloud { return load() }
         let mode = engineMode()
         let local = localModel()
         let cloud = cloudConfig()
@@ -247,10 +286,17 @@ final class EngineController: ObservableObject {
 
     private func deliver(_ result: Result<Dictation, Error>, _ completion: @escaping (Result<Dictation, Error>) -> Void) {
         DispatchQueue.main.async {
-            if case .success(let d) = result {
+            switch result {
+            case .success(let d):
                 self.lastDictation = d
                 self.historyRevision += 1
                 self.noteCloudOutcome(d)
+            case .failure(FnSpeakError.NeedsSpeechModel(let code)):
+                Log.info("No speech model on this Mac and FnSpeak Cloud couldn't take the dictation: \(code)")
+                // Reasons about the account stay on Home until one goes through.
+                if OfflineModels.lasts(code) { self.cleanupWarning = OfflineModels.message(for: code) }
+            case .failure:
+                break
             }
             completion(result)
         }
@@ -263,7 +309,8 @@ final class EngineController: ObservableObject {
     private func noteCloudOutcome(_ d: Dictation) {
         guard prefs.usesCloud, cloudDictation() != nil else { return }
         guard let reason = d.cloudFallback else {
-            if Self.cloudWarnings.values.contains(cleanupWarning ?? "") { cleanupWarning = nil }
+            let shown = cleanupWarning ?? ""
+            if Self.cloudWarnings.values.contains(shown) || OfflineModels.lastingMessages.contains(shown) { cleanupWarning = nil }
             return
         }
         Log.info("Dictated on this Mac instead of FnSpeak Cloud: \(reason)")
@@ -500,15 +547,8 @@ final class EngineController: ObservableObject {
     // MARK: - Config
 
     private func makeConfig() throws -> EngineConfig {
-        let speech: SpeechEngine
-        switch prefs.speechEngine {
-        case "parakeet":
-            guard let dir = ModelLocator.parakeetModel else { throw SetupError.missingModel("Parakeet") }
-            speech = .parakeet(modelDir: dir.path)
-        default:
-            guard let file = ModelLocator.whisperModel else { throw SetupError.missingModel("Whisper") }
-            speech = .whisper(modelPath: file.path)
-        }
+        // Local speech is Whisper; FnSpeak Cloud needs no model at all.
+        let speech = try OfflineModels.speech(whisper: ModelLocator.whisperModel, usesCloud: prefs.usesCloud)
         return EngineConfig(
             dataDir: ModelLocator.supportDirectory.path,
             speech: speech,
