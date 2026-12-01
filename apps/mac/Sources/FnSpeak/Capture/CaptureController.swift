@@ -393,6 +393,7 @@ final class CaptureController {
         case .field: target = "field"
         case .nothing: target = "nothing"
         case .unknown: target = "unknown"
+        case .unreadable: target = "unreadable"
         }
         guard Preferences.shared.readFocusedField, let element = ContextReader.focusedTextElement(),
               let value = ContextReader.value(of: element) else {
