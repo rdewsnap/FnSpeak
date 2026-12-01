@@ -2,10 +2,13 @@
 # Copyright (C) 2026 Ryan Dewsnap
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Render apps/mac/Support/Icon/fnspeak-icon.svg into AppIcon.icns, keeping
-# the background transparent. The 16 and 32 px slots come from
-# fnspeak-icon-small.svg, which drops the quotes for a plain, larger fn.
-# Needs only what ships with macOS and Xcode.
+# Render apps/mac/Support/Icon/fnspeak-icon.svg into AppIcon.icns. The art is
+# an opaque tile in Apple's macOS icon shape (824 px continuous-corner square
+# on a 1024 canvas) with only the margin outside it transparent; macOS 26 puts
+# any icon that leaves part of that shape see-through on a grey or white
+# backing, so the script refuses to write an icns that does. The 16 and 32 px
+# slots come from fnspeak-icon-small.svg, which drops the quotes for a plain,
+# larger fn. Needs only what ships with macOS and Xcode.
 #
 #   scripts/make-icon.sh
 set -euo pipefail
@@ -47,5 +50,27 @@ swift "$WORK/render.swift" "$SVG" "$SET" \
     64:icon_32x32@2x \
     128:icon_128x128 256:icon_128x128@2x 256:icon_256x256 512:icon_256x256@2x \
     512:icon_512x512 1024:icon_512x512@2x
+
+# Every pixel inside the icon shape (less a 2 px band for anti-aliasing) must
+# be fully opaque at 1024 and 32 px.
+cat > "$WORK/check.swift" <<'SWIFT'
+import AppKit
+import SwiftUI
+
+for path in CommandLine.arguments.dropFirst() {
+    let rep = NSBitmapImageRep(data: try! Data(contentsOf: URL(fileURLWithPath: path)))!
+    let px = CGFloat(rep.pixelsWide), s = px / 1024, band = max(2, 2 * s)
+    let shape = RoundedRectangle(cornerRadius: 185.4 * s - band, style: .continuous)
+        .path(in: CGRect(x: 100 * s, y: 100 * s, width: 824 * s, height: 824 * s).insetBy(dx: band, dy: band))
+    var holes = 0
+    for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide
+        where shape.contains(CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)) {
+        if rep.colorAt(x: x, y: y)!.alphaComponent < 1 { holes += 1 }
+    } }
+    if holes > 0 { print("\(path): \(holes) see-through pixels inside the icon shape"); exit(1) }
+}
+SWIFT
+swift "$WORK/check.swift" "$SET/icon_512x512@2x.png" "$SET/icon_32x32.png"
+
 iconutil -c icns "$SET" -o "$OUT"
 echo "wrote $OUT"
