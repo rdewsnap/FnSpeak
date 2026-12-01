@@ -28,9 +28,8 @@ struct CleanupTab: View {
 
             if !prefs.usesCloud {
                 KitSection(title: "Cleanup on this Mac") {
-                    KitPicker("Cleanup", selection: $prefs.mode) {
+                    KitPicker("Cleanup", selection: shownMode) {
                         Text("Local model").tag("local")
-                        Text("Filter only").tag("filterOnly")
                         Text("Raw").tag("raw")
                         if prefs.mode == "ownModel" { Text("Your own model").tag("ownModel") }
                     }
@@ -43,8 +42,15 @@ struct CleanupTab: View {
                     }
                 }
 
-                if prefs.mode == "local" {
+                if Self.shownMode(for: prefs.mode) == "local" {
                     KitSection(title: "Local model") {
+                        if prefs.mode == "filterOnly" {
+                            HStack {
+                                Text("Off for now. Only the instant filter runs.").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Turn On") { prefs.mode = "local" }
+                            }
+                        }
                         let models = ModelLocator.cleanupModelCandidates
                         if models.isEmpty {
                             ModelDownloadRow(item: .cleanup, note: "Runs on this Mac.")
@@ -113,6 +119,17 @@ struct CleanupTab: View {
 
     // MARK: - Helpers
 
+    /// "Filter only" is no longer offered. Someone who still has it keeps
+    /// it, since it's what runs, and the picker shows the nearest choice,
+    /// Local model, with a button to turn the model on.
+    static func shownMode(for mode: String) -> String {
+        mode == "filterOnly" ? "local" : mode
+    }
+
+    private var shownMode: Binding<String> {
+        Binding(get: { Self.shownMode(for: prefs.mode) }, set: { prefs.mode = $0 })
+    }
+
     private var placeExplanation: String {
         if prefs.usesCloud {
             return "Your audio is sent to FnSpeak Cloud, which turns it into text and tidies it, along with the app name, the text before your cursor and any of your vocabulary that helps. Fast on any Mac. If FnSpeak Cloud can't be reached, that dictation is done on this Mac instead, so nothing is lost."
@@ -127,7 +144,7 @@ struct CleanupTab: View {
         case "ownModel":
             return "The transcript text goes to the model you set up under Advanced. Your voice stays on this Mac."
         case "filterOnly":
-            return "Fixed rules remove ums, stutters and repeated words. Instant and fully offline, but it doesn't rewrite or follow corrections like \"no, I meant\"."
+            return "Right now fixed rules remove ums, stutters and repeated words, but nothing follows corrections like \"no, I meant\". Turn on the local model below for full cleanup."
         default:
             return "Inserts exactly what the speech engine heard, with no cleanup at all."
         }
