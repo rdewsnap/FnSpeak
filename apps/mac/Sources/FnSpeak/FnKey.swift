@@ -48,13 +48,21 @@ enum FnKeySetting {
     /// at launch and whenever the hotkey, the switch for this, or pause changes.
     static func sync() {
         let prefs = Preferences.shared
-        let wanted = prefs.keepFnKey && prefs.hotkey.keyCode == Hotkey.fn.keyCode && prefs.hotkey.isModifierOnly && !prefs.paused
-        if !reported, prefs.hotkey == .fn {
+        let hotkey = prefs.hotkey
+        let wanted = shouldHold(keepFnKey: prefs.keepFnKey, hotkey: hotkey, paused: prefs.paused)
+        if !reported, hotkey.isFn {
             reported = true
             let setter = dlsym(toolbox, "TISUpdateFnUsageType") != nil ? "found" : "missing"
-            Log.info("Fn key: hotkey is Fn; Globe key setting \(current.map(String.init) ?? "unknown") (0 is Do Nothing), keep it off \(prefs.keepFnKey ? "on" : "off"), system setter \(setter)")
+            let code = hotkey.keyCode == Hotkey.fn.keyCode ? "" : " (recorded as key code \(hotkey.keyCode))"
+            Log.info("Fn key: hotkey is Fn\(code); Globe key setting \(current.map(String.init) ?? "unknown") (0 is Do Nothing), keep it off \(prefs.keepFnKey ? "on" : "off"), system setter \(setter)")
         }
         wanted ? hold() : release()
+    }
+
+    /// Whether the setting should be held at Do Nothing: Fn, under any
+    /// code, is the hotkey, the switch for this is on, and FnSpeak isn't paused.
+    static func shouldHold(keepFnKey: Bool, hotkey: Hotkey, paused: Bool) -> Bool {
+        keepFnKey && hotkey.isFn && !paused
     }
 
     /// This copy of the app is the one holding it. A second copy (a test

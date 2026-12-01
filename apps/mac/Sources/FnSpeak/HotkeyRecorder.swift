@@ -36,14 +36,13 @@ private final class RecorderModel: ObservableObject {
     var onCapture: ((Hotkey) -> Void)?
 
     private var monitor: Any?
-    /// A modifier key that is down on its own; it becomes the shortcut if released without anything else.
-    private var pendingModifier: UInt16?
+    private var capture = HotkeyCapture()
 
     func start() {
         guard !recording else { return }
         recording = true
         error = nil
-        pendingModifier = nil
+        capture = HotkeyCapture()
         HotkeyMonitor.isSuspended = true
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             self?.handle(event)
@@ -53,44 +52,83 @@ private final class RecorderModel: ObservableObject {
     func stop() {
         guard recording else { return }
         recording = false
-        pendingModifier = nil
+        capture = HotkeyCapture()
         HotkeyMonitor.isSuspended = false
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
     }
 
     private func handle(_ event: NSEvent) -> NSEvent? {
-        let mods = event.modifierFlags.intersection(Hotkey.relevant)
+        let outcome: HotkeyCapture.Outcome
         switch event.type {
-        case .keyDown:
-            pendingModifier = nil
-            if event.keyCode == 53 {
-                stop()
-                return nil
-            }
-            if let problem = Hotkey.problem(keyCode: event.keyCode, modifiers: mods) {
-                error = problem
-                return nil
-            }
-            capture(Hotkey(keyCode: event.keyCode, modifiers: mods))
-        case .flagsChanged:
-            guard Hotkey.isModifierKey(event.keyCode) else { return nil }
-            let key = Hotkey(keyCode: event.keyCode, modifiers: [])
-            if key.isDown(in: event.modifierFlags) {
-                let others = mods.subtracting(key.modifierFlag ?? [])
-                pendingModifier = others.isEmpty ? event.keyCode : nil
-            } else if pendingModifier == event.keyCode {
-                capture(key)
-            }
-        default:
-            return event
+        case .keyDown: outcome = capture.keyDown(keyCode: event.keyCode, flags: event.modifierFlags)
+        case .flagsChanged: outcome = capture.flagsChanged(keyCode: event.keyCode, flags: event.modifierFlags)
+        default: return event
+        }
+        switch outcome {
+        case .nothing: break
+        case .stop: stop()
+        case .problem(let problem): error = problem
+        case .captured(let hotkey):
+            error = nil
+            stop()
+            onCapture?(hotkey)
         }
         return nil
     }
+}
 
-    private func capture(_ hotkey: Hotkey) {
-        error = nil
-        stop()
-        onCapture?(hotkey)
+/// What the recorder makes of each key event, kept apart from NSEvent so it
+/// can be tested.
+struct HotkeyCapture {
+    enum Outcome: Equatable {
+        case nothing
+        /// Esc: stop recording.
+        case stop
+        /// That key can't be the hotkey; says why.
+        case problem(String)
+        case captured(Hotkey)
+    }
+
+    /// A lone modifier key that is down on its own; it becomes the shortcut
+    /// if released without anything else.
+    private var pending: Hotkey?
+    /// The Fn flag as of the last flags change.
+    private var fnFlag = false
+
+    mutating func keyDown(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Outcome {
+        // Some Macs send a key down for the Globe key alongside its flags
+        // change, before or after it. It is the same press, not another key.
+        if HotkeyMonitor.fnKeyCodes.contains(keyCode) { return .nothing }
+        if let pending, HotkeyMonitor.isFnKeyCode(keyCode, hotkey: pending) { return .nothing }
+        pending = nil
+        if keyCode == 53 { return .stop }
+        let mods = flags.intersection(Hotkey.relevant)
+        if let problem = Hotkey.problem(keyCode: keyCode, modifiers: mods) { return .problem(problem) }
+        return .captured(Hotkey(keyCode: keyCode, modifiers: mods))
+    }
+
+    mutating func flagsChanged(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Outcome {
+        let wasFn = fnFlag
+        fnFlag = flags.contains(.function)
+        let key: Hotkey
+        if Hotkey.isModifierKey(keyCode) {
+            key = Hotkey(keyCode: keyCode, modifiers: [])
+        } else if fnFlag != wasFn {
+            // A code that isn't in the modifier table but turns the Fn flag
+            // on or off is this Mac's Fn key. Keep the code it sent.
+            key = .fnKey(code: keyCode)
+        } else {
+            // Something else (Caps Lock): says nothing about the key held.
+            return .nothing
+        }
+        if key.isDown(in: flags) {
+            let others = flags.intersection(Hotkey.relevant).subtracting(key.modifierFlag ?? [])
+            pending = others.isEmpty ? key : nil
+        } else if pending == key {
+            pending = nil
+            return .captured(key)
+        }
+        return .nothing
     }
 }

@@ -107,7 +107,16 @@ final class HotkeyMonitor {
     /// that press a shortcut (Fn+arrow). The Globe key's own key events,
     /// which some macOS versions send alongside the flags change, can't.
     static func makesShortcut(keyCode: UInt16, hotkey: Hotkey) -> Bool {
-        !(hotkey == .fn && fnKeyCodes.contains(keyCode))
+        !isFnKeyCode(keyCode, hotkey: hotkey)
+    }
+
+    /// Whether a key event with this code is the Globe key itself, with Fn
+    /// as the hotkey: one of the usual codes, or the one Fn was recorded
+    /// with, unless that is an ordinary key's code (a remapper can send
+    /// Fn's flags change as code 0, which is also A).
+    static func isFnKeyCode(_ keyCode: UInt16, hotkey: Hotkey) -> Bool {
+        guard hotkey.isFn else { return false }
+        return fnKeyCodes.contains(keyCode) || (keyCode == hotkey.keyCode && !Hotkey.isTypingKey(keyCode))
     }
 
     /// A flagsChanged event for Fn has been seen this run. Until one is,
@@ -340,7 +349,7 @@ final class HotkeyMonitor {
 
     private func handleFlags(_ key: Key) {
         let hotkey = prefs.hotkey
-        if hotkey == .fn {
+        if hotkey.isFn {
             switch Self.readFn(keyCode: key.keyCode, flags: key.flags, wasDown: triggerDown) {
             case .notFn:
                 break
@@ -377,7 +386,7 @@ final class HotkeyMonitor {
         }
 
         let hotkey = prefs.hotkey
-        if hotkey == .fn, Self.fnKeyCodes.contains(key.keyCode) {
+        if Self.isFnKeyCode(key.keyCode, hotkey: hotkey) {
             if !sawFnFlags && !key.isRepeat {
                 logFn(key, "no flags change seen for Fn yet, using the key down as the press")
                 setTrigger(true, at: key.time)
@@ -405,7 +414,7 @@ final class HotkeyMonitor {
 
     private func handleKeyUp(_ key: Key) {
         let hotkey = prefs.hotkey
-        if hotkey == .fn, Self.fnKeyCodes.contains(key.keyCode) {
+        if Self.isFnKeyCode(key.keyCode, hotkey: hotkey) {
             if !sawFnFlags {
                 logFn(key, "no flags change seen for Fn yet, using the key up as the release")
                 setTrigger(false, at: key.time)

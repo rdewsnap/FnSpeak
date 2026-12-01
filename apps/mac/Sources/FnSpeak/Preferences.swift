@@ -188,9 +188,39 @@ final class Preferences: ObservableObject {
         }
     }
 
+    /// The key code this Mac sent for Fn when it was recorded. 63 on most
+    /// Macs; a keyboard that reports Globe under another code keeps that one.
+    var fnKeyCode: Int {
+        get { stored("fnKeyCode", Int(Hotkey.fn.keyCode)) }
+        set { store(newValue, "fnKeyCode") }
+    }
+
     /// The key that starts dictation.
     var hotkey: Hotkey {
-        (HotkeyPreset(rawValue: hotkeyPreset) ?? .fn).hotkey ?? customHotkey
+        Self.dictationHotkey(preset: hotkeyPreset, fnKeyCode: fnKeyCode, custom: customHotkey)
+    }
+
+    /// The dictation hotkey from what is saved: the Fn preset carries the
+    /// code Fn was recorded with.
+    static func dictationHotkey(preset: String, fnKeyCode: Int, custom: Hotkey) -> Hotkey {
+        switch HotkeyPreset(rawValue: preset) ?? .fn {
+        case .fn: return .fnKey(code: UInt16(clamping: fnKeyCode))
+        case let other: return other.hotkey ?? custom
+        }
+    }
+
+    /// A key pressed in the recorder becomes the hotkey. Fn, under any
+    /// code, is the Fn preset, so it shows as Fn (Globe) with its own
+    /// settings; anything else is the custom key.
+    func useRecordedHotkey(_ hotkey: Hotkey) {
+        if hotkey.isFn {
+            Log.info("Fn key: recorded as the hotkey with key code \(hotkey.keyCode)")
+            fnKeyCode = Int(hotkey.keyCode)
+            hotkeyPreset = HotkeyPreset.fn.rawValue
+        } else {
+            customHotkey = hotkey
+            hotkeyPreset = HotkeyPreset.custom.rawValue
+        }
     }
 
     // MARK: Where FnSpeak runs

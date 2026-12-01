@@ -6,9 +6,18 @@ import AppKit
 /// The key that starts dictation: either a lone modifier key (Fn, Right ⌥…)
 /// or a key with modifiers (⌃Space).
 struct Hotkey: Equatable {
-    var keyCode: UInt16
+    let keyCode: UInt16
     /// Only ⌘ ⌥ ⌃ ⇧. Empty for a lone modifier key.
-    var modifiers: NSEvent.ModifierFlags
+    let modifiers: NSEvent.ModifierFlags
+    /// The Fn (Globe) key, whatever code this Mac sends for it. Most send
+    /// 63; some keyboards send another, and the recorder keeps that code.
+    let isFn: Bool
+
+    init(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isFn: Bool = false) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+        self.isFn = modifiers.isEmpty && (isFn || keyCode == 63)
+    }
 
     static let relevant: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
 
@@ -42,19 +51,23 @@ struct Hotkey: Equatable {
     ]
 
     static let fn = Hotkey(keyCode: 63, modifiers: [])
+    /// Fn as this Mac reports it.
+    static func fnKey(code: UInt16) -> Hotkey { Hotkey(keyCode: code, modifiers: [], isFn: true) }
     static let rightOption = Hotkey(keyCode: 61, modifiers: [])
     static let rightCommand = Hotkey(keyCode: 54, modifiers: [])
     static let controlSpace = Hotkey(keyCode: 49, modifiers: .control)
 
     /// The flag this key sets, if it is a lone modifier key.
     var modifierFlag: NSEvent.ModifierFlags? {
-        modifiers.isEmpty ? Self.modifierKeys[keyCode] : nil
+        guard modifiers.isEmpty else { return nil }
+        return isFn ? .function : Self.modifierKeys[keyCode]
     }
 
     var isModifierOnly: Bool { modifierFlag != nil }
 
     /// Whether this modifier key is down, given the flags of a flagsChanged event.
     func isDown(in flags: NSEvent.ModifierFlags) -> Bool {
+        if isFn { return flags.contains(.function) }
         if let mask = Self.deviceMasks[keyCode] { return flags.rawValue & mask != 0 }
         guard let flag = modifierFlag else { return false }
         return flags.contains(flag)
@@ -62,7 +75,11 @@ struct Hotkey: Equatable {
 
     static func isModifierKey(_ keyCode: UInt16) -> Bool { modifierKeys[keyCode] != nil }
 
+    /// An ordinary key: a letter, digit, arrow, function key and so on.
+    static func isTypingKey(_ keyCode: UInt16) -> Bool { keyNames[keyCode] != nil }
+
     var displayName: String {
+        if isFn { return "Fn" }
         if isModifierOnly { return Self.modifierNames[keyCode] ?? "Key \(keyCode)" }
         var text = ""
         if modifiers.contains(.control) { text += "⌃" }

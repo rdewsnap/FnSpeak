@@ -55,7 +55,7 @@ final class NotesController: NSObject {
 
     /// The dictation hotkey and the notes shortcut can't be the same key.
     static func conflict(_ notes: Hotkey, dictation: Hotkey) -> Bool {
-        notes == dictation
+        notes == dictation || (notes.isFn && dictation.isFn)
     }
 
     private func registerHotkey() {

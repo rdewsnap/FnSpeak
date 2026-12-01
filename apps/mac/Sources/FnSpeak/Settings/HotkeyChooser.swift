@@ -15,7 +15,7 @@ struct HotkeyChooser: View {
         }
         if prefs.hotkeyPreset == HotkeyPreset.custom.rawValue {
             LabeledContent("Shortcut") {
-                HotkeyRecorder(hotkey: prefs.customHotkey) { prefs.customHotkey = $0 }
+                HotkeyRecorder(hotkey: prefs.customHotkey) { prefs.useRecordedHotkey($0) }
             }
         }
         if prefs.hotkeyPreset == HotkeyPreset.fn.rawValue {
