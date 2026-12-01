@@ -26,11 +26,14 @@ struct AdvancedTab: View {
                 if let model = ModelLocator.whisperModel {
                     LabeledContent("Whisper model", value: model.lastPathComponent)
                 }
-                let missing = OfflineModels.toInstall(isPresent: \.isPresent)
-                if !missing.isEmpty {
-                    // Speech and cleanup come as one install, never one alone.
-                    ModelInstallBox(items: missing)
+                if engine.speechModelBroken {
+                    Text(OfflineModels.message(for: OfflineModels.brokenModelCode)).font(.callout).foregroundStyle(.orange)
+                    Button("Download Again") { ModelInstallWindow.show([], replacing: [.whisper]) }
                 }
+                // Only what the chosen setup needs, as one install; rows stay
+                // ticked once they land.
+                ModelInstallBox(items: OfflineModels.setupNeeds(usesCloud: prefs.usesCloud, mode: prefs.mode,
+                                                                stored: prefs.speechEngine, isPresent: \.isPresent))
                 HStack {
                     Button("Show models folder") {
                         try? FileManager.default.createDirectory(at: ModelLocator.modelsDirectory, withIntermediateDirectories: true)

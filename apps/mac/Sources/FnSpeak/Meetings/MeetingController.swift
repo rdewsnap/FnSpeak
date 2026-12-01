@@ -70,7 +70,16 @@ final class MeetingController: NSObject, ObservableObject {
     var canStart: Bool { phase == .idle }
     /// The speech model is loaded and the microphone allowed, so a start
     /// goes ahead rather than stopping to say what's missing.
-    var readyToRecord: Bool { core != nil && AVCaptureAuthorization.microphone == .authorized }
+    var readyToRecord: Bool {
+        Self.ready(loaded: core != nil, micAllowed: AVCaptureAuthorization.microphone == .authorized, hasLocalSpeech: engine.hasLocalSpeech)
+    }
+    /// Meetings are only transcribed on this Mac, so recording isn't offered
+    /// (prompts, call notifications, Record buttons) without its speech model.
+    var offersRecording: Bool { engine.hasLocalSpeech }
+
+    static func ready(loaded: Bool, micAllowed: Bool, hasLocalSpeech: Bool) -> Bool {
+        loaded && micAllowed && hasLocalSpeech
+    }
 
     private let engine: EngineController
     private let overlay: Overlay

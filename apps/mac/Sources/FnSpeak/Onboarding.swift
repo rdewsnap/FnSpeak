@@ -61,6 +61,24 @@ enum OnboardingModels {
         case .hotkey, .tryIt: return true
         }
     }
+
+    /// Downloads this onboarding started that the choices no longer want:
+    /// stopped, so unticking the backup (or the meetings box, or switching
+    /// choice) takes back what ticking it began. Models already on disk,
+    /// whether the user had them before or they've just finished, are left.
+    static func toCancel(started: Set<ModelDownloader.Item>, needed: [ModelDownloader.Item],
+                         isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
+        ModelDownloader.Item.allCases.filter { started.contains($0) && !needed.contains($0) && !isPresent($0) }
+    }
+
+    /// What the try-it step says when a key press can't dictate yet:
+    /// FnSpeak Cloud with no account and no speech model here.
+    static func tryItHint(blocked: Bool, downloading: Bool) -> String? {
+        guard blocked else { return nil }
+        return downloading
+            ? "To try it now, sign in under Settings → Account. Or wait for the models to finish downloading."
+            : "To try it, sign in under Settings → Account, or download the models to dictate on this Mac."
+    }
 }
 
 /// First run: permissions, the cleanup mode (the hardware check's pick is
@@ -93,6 +111,8 @@ struct OnboardingView: View {
     @State private var practice = ""
     /// The models listed on the download step.
     @State private var shownModels: [ModelDownloader.Item] = []
+    /// Downloads started here that weren't on disk, so a change of mind can stop them.
+    @State private var startedHere: Set<ModelDownloader.Item> = []
     @ObservedObject private var downloader = ModelDownloader.shared
     @FocusState private var practiceFocused: Bool
 
@@ -153,24 +173,24 @@ struct OnboardingView: View {
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
-            .onChange(of: choice) { shownModels = [] }
+            .onChange(of: choice) { choicesChanged() }
             if choice == "cloud" {
                 Toggle("Also download the models to this Mac, so you can dictate without an internet connection (recommended)",
                        isOn: $offlineBackup)
                     .toggleStyle(.checkbox)
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: offlineBackup) { shownModels = [] }
+                    .onChange(of: offlineBackup) { choicesChanged() }
                 Text(offlineBackup
-                     ? "Sign in under Settings → Account. Until then FnSpeak runs on this Mac."
-                     : "Sign in under Settings → Account. Without a connection you can't dictate.")
+                     ? "Sign in under Settings → Account. Until then, FnSpeak runs on this Mac once the models are downloaded."
+                     : "Sign in under Settings → Account. Without an account and a connection you can't dictate.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text("You can change this any time in Settings.").font(.callout).foregroundStyle(.secondary)
             Divider().padding(.vertical, 4)
             Toggle("I'll record meetings with FnSpeak too", isOn: $recordsMeetings)
-                .onChange(of: recordsMeetings) { shownModels = [] }
+                .onChange(of: recordsMeetings) { choicesChanged() }
             Text("Adds what meetings need to the downloads: a small model that tells the people on a call apart, and one that can write summaries if this Mac doesn't have one. Leave it off and you can still get them later from a meeting.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -216,7 +236,7 @@ struct OnboardingView: View {
                  : "FnSpeak Cloud does the dictation. Meetings are transcribed on this Mac, so they need these.")
                 .fixedSize(horizontal: false, vertical: true)
             GroupBox {
-                ModelInstallBox(items: shownModels, note: Self.note).padding(4)
+                ModelInstallBox(items: shownModels, note: Self.note, onInstall: noteStarted).padding(4)
             }
             if let size = OfflineModels.sizeNote(recommended: hardware.recommendedMode, installing: shownModels) {
                 Text(size).font(.callout).foregroundStyle(.secondary)
@@ -252,6 +272,15 @@ struct OnboardingView: View {
                 } else if !axGranted {
                     Label("The hotkey needs Accessibility. Go back and allow it.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
+                } else if let hint = OnboardingModels.tryItHint(blocked: engine.blockedReason != nil,
+                                                                downloading: downloader.isBusy) {
+                    Label(hint, systemImage: "person.crop.circle.badge.questionmark").foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !downloader.isBusy {
+                        Button("Download the models") {
+                            ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+                        }
+                    }
                 } else {
                     Label("Ready when you are.", systemImage: "mic").foregroundStyle(.secondary)
                 }
@@ -304,16 +333,34 @@ struct OnboardingView: View {
     }
 
     /// Cloud with the backup: what "Run on this Mac" switches to is the
-    /// cleanup model being downloaded, not the filter. Cloud itself, and its
-    /// offline fallback, aren't changed by this.
+    /// cleanup model being downloaded, not the filter. (Cloud's offline
+    /// fallback uses that model whenever it's on disk, whatever this says.)
     private func keepBackupCleanup() {
         if choice == "cloud", offlineBackup { prefs.mode = "local" }
+    }
+
+    private func noteStarted(_ items: [ModelDownloader.Item]) {
+        startedHere.formUnion(items)
+    }
+
+    /// A choice changed: the download list is worked out again, and any
+    /// download this onboarding started that's no longer wanted is stopped.
+    private func choicesChanged() {
+        shownModels = []
+        let stop = OnboardingModels.toCancel(started: startedHere, needed: neededModels, isPresent: \.isPresent)
+        guard !stop.isEmpty else { return }
+        Log.info("Onboarding: stopped downloads no longer wanted: \(stop.map(\.rawValue).joined(separator: ", "))")
+        downloader.cancel(stop)
+        startedHere.subtract(stop)
     }
 
     private func move(by delta: Int) {
         // Ticking the backup is asking for it: leaving the step starts the
         // install if the button wasn't pressed.
-        if step == .models, delta > 0 { downloader.install(shownModels) }
+        if step == .models, delta > 0 {
+            noteStarted(shownModels.filter { !$0.isPresent })
+            downloader.install(shownModels)
+        }
         guard var next = Step(rawValue: step.rawValue + delta) else { return }
         // Nothing to download: skip that step in either direction.
         if next == .models, shownModels.isEmpty, neededModels.isEmpty {

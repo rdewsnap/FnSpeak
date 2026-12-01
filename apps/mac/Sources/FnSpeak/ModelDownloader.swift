@@ -159,6 +159,20 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         items.forEach(cancel)
     }
 
+    /// Throw away a model on disk that wouldn't load and fetch it again.
+    func redownload(_ item: Item) {
+        let file = item == .whisper ? ModelLocator.whisperModel : ModelLocator.modelsDirectory.appendingPathComponent(item.fileName)
+        if let file {
+            do {
+                try FileManager.default.removeItem(at: file)
+            } catch {
+                Log.error("Couldn't remove the \(item.rawValue) model to download it again: \(error.localizedDescription)")
+            }
+        }
+        revision += 1
+        download(item)
+    }
+
     /// How an install of several models stands, shown as one bar.
     enum Progress: Equatable {
         /// Not started, or cancelled.

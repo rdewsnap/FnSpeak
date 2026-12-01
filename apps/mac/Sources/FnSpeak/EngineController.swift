@@ -24,6 +24,9 @@ final class EngineController: ObservableObject {
     /// A speech model is loaded on this Mac. False for FnSpeak Cloud with
     /// nothing downloaded: dictation then only works through Cloud.
     @Published private(set) var hasLocalSpeech = true
+    /// The Whisper file on disk wouldn't load. Dictation runs through
+    /// FnSpeak Cloud if it can, and the app offers to download it again.
+    @Published private(set) var speechModelBroken = false
 
     private var engine: FnSpeakEngine?
     private let queue = DispatchQueue(label: "com.fnspeak.engine", qos: .userInitiated)
@@ -47,45 +50,79 @@ final class EngineController: ObservableObject {
         }
         let cloud = cloudDictation()
         let place = placeLabel
-        let local: Bool
-        if case .cloudOnly = config.speech { local = false } else { local = true }
+        let usesCloud = prefs.usesCloud
+        let offline = offlineCleanup()
         queue.async {
-            do {
-                let engine = try FnSpeakEngine(config: config)
+            // Whatever starts, starts here: the speech engine that's running
+            // decides `hasLocalSpeech`, and a broken Whisper file is noted.
+            let ready = { (engine: FnSpeakEngine, speech: SpeechEngine, broken: Bool, warning: String?) in
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
                 Self.setCloud(cloud, on: engine)
-                Log.info("Engine ready (\(local ? "whisper" : "no speech model"), \(place))")
+                Self.setOfflineCleanup(offline, on: engine)
+                let local: Bool
+                if case .cloudOnly = speech { local = false } else { local = true }
+                Log.info("Engine ready (\(Self.label(speech)), \(place))")
                 let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
                 let rows = Self.wordPackRows(self.wordPackMatrix)
                 DispatchQueue.main.async {
                     self.engine = engine
                     self.hasLocalSpeech = local
+                    self.speechModelBroken = broken
+                    self.prefs.speechEngine = OfflineModels.storedEngine(after: speech, stored: self.prefs.speechEngine)
                     self.wordPacks = packs
                     self.wordPackRows = rows
                     self.status = .ready
-                    self.cleanupWarning = self.signedOutWarning
+                    self.cleanupWarning = warning ?? self.signedOutWarning
                 }
+            }
+            do {
+                let engine = try FnSpeakEngine(config: config)
+                ready(engine, config.speech, false, nil)
             } catch {
                 // Cleanup models are optional: if the configured one won't
                 // start, keep dictating with the rule-based filter.
                 if config.mode != .filterOnly && config.mode != .raw,
                    let engine = try? FnSpeakEngine(config: Self.withMode(config, .filterOnly)) {
-                    let packs = Self.loadWordPacks(into: engine, matrix: self.wordPackMatrix)
-                    let rows = Self.wordPackRows(self.wordPackMatrix)
-                    DispatchQueue.main.async {
-                        self.engine = engine
-                        self.hasLocalSpeech = local
-                        self.wordPacks = packs
-                        self.wordPackRows = rows
-                        self.status = .ready
-                        self.cleanupWarning = Self.cleanupWarning(for: error)
-                    }
-                    return
+                    return ready(engine, config.speech, false, Self.cleanupWarning(for: error))
+                }
+                var whisper = false
+                if case .whisper = config.speech { whisper = true }
+                // A Whisper file that won't load: FnSpeak Cloud dictates
+                // without one, and the app offers to download it again.
+                if whisper, usesCloud, let engine = try? FnSpeakEngine(config: Self.withSpeech(config, .cloudOnly)) {
+                    Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
+                    return ready(engine, .cloudOnly, true, nil)
                 }
                 let message = MeetingController.message(for: error)
                 Log.error("Engine failed to load: \(message)")
-                DispatchQueue.main.async { self.status = .failed(message) }
+                DispatchQueue.main.async {
+                    self.speechModelBroken = whisper
+                    self.status = .failed(message)
+                }
             }
+        }
+    }
+
+    private static func label(_ speech: SpeechEngine) -> String {
+        switch speech {
+        case .whisper: return "whisper"
+        case .parakeet: return "parakeet, until Whisper is downloaded"
+        case .cloudOnly: return "no speech model"
+        }
+    }
+
+    /// The cleanup model on this Mac, loaded beside FnSpeak Cloud as its
+    /// offline backup, when there is one. Nil off Cloud, where it's the
+    /// main cleanup model anyway.
+    private func offlineCleanup() -> LocalModel? {
+        prefs.usesCloud ? localModel() : nil
+    }
+
+    private static func setOfflineCleanup(_ local: LocalModel?, on engine: FnSpeakEngine) {
+        do {
+            try engine.setOfflineCleanup(local: local)
+        } catch {
+            Log.error("The offline cleanup model didn't start: \(MeetingController.message(for: error))")
         }
     }
 
@@ -108,17 +145,21 @@ final class EngineController: ObservableObject {
     /// Whisper landed on a Mac that had none: use it from the next
     /// dictation, without reloading anything else.
     func adoptLocalSpeech() {
-        guard let engine, !hasLocalSpeech, let whisper = ModelLocator.whisperModel else { return }
+        guard let engine, !hasLocalSpeech || speechModelBroken || prefs.speechEngine == "parakeet",
+              let whisper = ModelLocator.whisperModel else { return }
         queue.async {
             do {
                 try engine.setSpeechEngine(speech: .whisper(modelPath: whisper.path))
                 Log.info("Speech model loaded; dictation now works without a connection")
                 DispatchQueue.main.async {
                     self.hasLocalSpeech = true
+                    self.speechModelBroken = false
+                    self.prefs.speechEngine = "whisper"
                     self.cleanupWarning = self.signedOutWarning
                 }
             } catch {
                 Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
+                DispatchQueue.main.async { self.speechModelBroken = true }
             }
         }
     }
@@ -171,9 +212,11 @@ final class EngineController: ObservableObject {
         let cloud = cloudConfig()
         let dictation = cloudDictation()
         let warning = signedOutWarning
+        let offline = offlineCleanup()
         Log.info("Dictation runs \(placeLabel)")
         queue.async {
             Self.setCloud(dictation, on: engine)
+            Self.setOfflineCleanup(offline, on: engine)
             do {
                 try engine.configureCleanup(mode: mode, local: local, cloud: cloud)
                 DispatchQueue.main.async { self.cleanupWarning = warning }
@@ -548,7 +591,8 @@ final class EngineController: ObservableObject {
 
     private func makeConfig() throws -> EngineConfig {
         // Local speech is Whisper; FnSpeak Cloud needs no model at all.
-        let speech = try OfflineModels.speech(whisper: ModelLocator.whisperModel, usesCloud: prefs.usesCloud)
+        let speech = try OfflineModels.speech(whisper: ModelLocator.whisperModel, parakeet: ModelLocator.parakeetModel,
+                                              stored: prefs.speechEngine, usesCloud: prefs.usesCloud)
         return EngineConfig(
             dataDir: ModelLocator.supportDirectory.path,
             speech: speech,
@@ -631,6 +675,12 @@ final class EngineController: ObservableObject {
     private static func withMode(_ config: EngineConfig, _ mode: Mode) -> EngineConfig {
         var copy = config
         copy.mode = mode
+        return copy
+    }
+
+    private static func withSpeech(_ config: EngineConfig, _ speech: SpeechEngine) -> EngineConfig {
+        var copy = config
+        copy.speech = speech
         return copy
     }
 

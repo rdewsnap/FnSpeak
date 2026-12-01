@@ -147,7 +147,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }
         UpcomingMeetings.shared.start()
         ModelDownloader.shared.onReady = { [weak self] item in self?.modelArrived(item) }
-        moveOffParakeet()
 
         if prefs.onboarded {
             begin()
@@ -187,22 +186,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 
-    /// Parakeet is no longer offered as a speech model. Anyone who had it
-    /// chosen is on Whisper from now on, and gets it through the one install
-    /// if it isn't here. Nothing else they set changes.
-    private func moveOffParakeet() {
-        guard let move = OfflineModels.moveOffParakeet(stored: prefs.speechEngine, isPresent: \.isPresent) else { return }
-        Log.info("Speech engine moved from Parakeet to Whisper\(move.install.isEmpty ? "" : "; downloading it")")
-        prefs.speechEngine = move.engine
-        ModelDownloader.shared.install(move.install)
+    /// The pill when a dictation or meeting can't happen on this Mac: why,
+    /// and a Download button for the models that would let it. A Whisper
+    /// file that wouldn't load is downloaded again.
+    private func showOffline(_ code: String) {
+        let broken = engine.speechModelBroken
+        overlay.showOffline(OfflineModels.message(for: broken ? OfflineModels.brokenModelCode : code)) {
+            ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent),
+                                    replacing: broken ? [.whisper] : [])
+        }
     }
 
-    /// The pill when a dictation can't happen on this Mac: why, and a
-    /// Download button for the models that would let it.
-    private func showOffline(_ code: String) {
-        overlay.showOffline(OfflineModels.message(for: code)) {
-            ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent))
+    /// Start recording a meeting from a prompt, the agenda or the menu, and
+    /// join its call. Without the speech model it says meetings need it and
+    /// returns false, so the caller leaves its prompt where it was.
+    @discardableResult
+    private func startMeeting(title: String, joining url: URL?) -> Bool {
+        guard meetings.offersRecording else {
+            showOffline(OfflineModels.meetingCode)
+            return false
         }
+        if let url { NSWorkspace.shared.open(url) }
+        meetings.requestStart(title: title)
+        return true
     }
 
     private func begin() {
@@ -347,7 +353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .whisper:
             if !engine.isReady { engine.load() } else { engine.adoptLocalSpeech() }
         case .cleanup, .general:
-            if prefs.mode == "local" && !prefs.usesCloud {
+            // On Cloud the cleanup model is the offline backup, loaded beside it.
+            if prefs.usesCloud || prefs.mode == "local" {
                 if engine.isReady { engine.reconfigureCleanup() } else if engine.status != .loading { engine.load() }
             }
         case .speakers, .parakeet:
@@ -689,9 +696,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
         case .joinAndTranscribe, .transcribe:
             guard meetings.canStart else { return }
+            guard startMeeting(title: meeting.title, joining: meeting.joinURL) else { return }
             dismissedPrompts.dismiss(.of(meeting), at: Date())
-            if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
-            meetings.requestStart(title: meeting.title)
             updateMeetingPrompt()
         case .showUpcoming:
             showSettings(tab: .meetingsPage)
@@ -705,7 +711,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A closed call stays closed while it's still detected, a recording of it included
         // (see MeetingPromptDismissals).
         if let call = detectedCall, call.end > now { dismissedPrompts.seen(.of(call), at: now) }
-        guard meetings.phase == .idle else { return overlay.setMeetingPrompt(nil) }
+        // Recording isn't offered on a Mac that can't transcribe it.
+        guard meetings.phase == .idle, meetings.offersRecording else { return overlay.setMeetingPrompt(nil) }
         if let call = detectedCall, call.end > now, dismissedPrompts.shouldShow(.of(call), at: now) {
             // The icon of what the call is in: the service a call off the calendar is
             // named after, or the call link on the calendar event (never its title).
@@ -713,8 +720,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ?? UpcomingMeetings.shared.meetings.first { $0.id.hasPrefix(call.id + "@") }?.serviceIcon
             let prompt = Overlay.MeetingPrompt(id: call.id, title: call.title, when: "", action: "Record", detected: true, icon: icon)
             return overlay.setMeetingPrompt(prompt, action: { [weak self] in
+                guard self?.startMeeting(title: call.title, joining: nil) == true else { return }
                 self?.dismissedPrompts.dismiss(.of(call), at: Date())
-                self?.meetings.requestStart(title: call.title)
                 self?.updateMeetingPrompt()
             }, dismiss: { [weak self] in
                 self?.dismissedPrompts.dismiss(.of(call), at: Date())
@@ -727,9 +734,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                            action: next.joinURL == nil ? "Record" : "Join and Record", detected: false,
                                            icon: next.serviceIcon, service: next.service)
         overlay.setMeetingPrompt(prompt, action: { [weak self] in
+            guard self?.startMeeting(title: next.title, joining: next.joinURL) == true else { return }
             self?.dismissedPrompts.dismiss(.of(next), at: Date())
-            if let url = next.joinURL { NSWorkspace.shared.open(url) }
-            self?.meetings.requestStart(title: next.title)
             self?.updateMeetingPrompt()
         }, dismiss: { [weak self] in
             self?.dismissedPrompts.dismiss(.of(next), at: Date())
@@ -744,8 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func joinAndRecordMeeting(_ sender: NSMenuItem) {
         guard let meeting = sender.representedObject as? MeetingBox else { return }
-        if let url = meeting.value.joinURL { NSWorkspace.shared.open(url) }
-        meetings.requestStart(title: meeting.value.title)
+        startMeeting(title: meeting.value.title, joining: meeting.value.joinURL)
     }
 
     /// The meeting that's on or about to start, at the top of the menu.
@@ -756,6 +761,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let header = NSMenuItem(title: "\(title) · \(meeting.when())", action: nil, keyEquivalent: "")
         header.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
         menu.addItem(header)
+        // Without the speech model only joining is offered.
+        let records = meetings.offersRecording
         if meeting.joinURL != nil {
             let service = meeting.service.map { " on \($0)" } ?? ""
             let icon = meeting.serviceIcon.map { image -> NSImage in
@@ -769,14 +776,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             both.representedObject = box
             both.indentationLevel = 1
             both.isEnabled = !meetings.isRecording
-            menu.addItem(both)
+            if records { menu.addItem(both) }
             let join = NSMenuItem(title: "Join\(service)", action: #selector(joinMeeting(_:)), keyEquivalent: "")
             join.image = icon
             join.target = self
             join.representedObject = box
             join.indentationLevel = 1
             menu.addItem(join)
-        } else if !meetings.isRecording {
+        } else if !meetings.isRecording, records {
             let record = NSMenuItem(title: "Record This Meeting", action: #selector(joinAndRecordMeeting(_:)), keyEquivalent: "")
             record.target = self
             record.representedObject = box

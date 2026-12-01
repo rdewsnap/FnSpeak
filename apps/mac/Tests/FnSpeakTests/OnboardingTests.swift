@@ -81,6 +81,29 @@ final class OnboardingTests: XCTestCase {
         XCTAssertTrue(OnboardingModels.canContinue(from: .models, micGranted: true, choice: "cloud", speechModelReady: false))
     }
 
+    /// Going back and unticking the backup stops what ticking it started,
+    /// and leaves what the user already had or has just finished.
+    func testUntickingTheBackupStopsWhatItStarted() {
+        let started: Set<ModelDownloader.Item> = [.whisper, .cleanup]
+        let nowNeeded = needed("cloud", backup: false)
+        XCTAssertEqual(OnboardingModels.toCancel(started: started, needed: nowNeeded, isPresent: { _ in false }), [.whisper, .cleanup])
+        // Whisper finished before the untick: kept.
+        XCTAssertEqual(OnboardingModels.toCancel(started: started, needed: nowNeeded, isPresent: { $0 == .whisper }), [.cleanup])
+        // A model the user already had was never started here: never touched.
+        XCTAssertEqual(OnboardingModels.toCancel(started: [.cleanup], needed: [], isPresent: { _ in false }), [.cleanup])
+    }
+
+    func testMeetingsStillWantingWhisperKeepItsDownload() {
+        let nowNeeded = needed("cloud", backup: false, meetings: true)
+        XCTAssertEqual(OnboardingModels.toCancel(started: [.whisper, .cleanup], needed: nowNeeded, isPresent: { _ in false }), [.cleanup])
+    }
+
+    func testTryItSaysWhatIsNeeded() {
+        XCTAssertNil(OnboardingModels.tryItHint(blocked: false, downloading: false))
+        XCTAssertTrue(OnboardingModels.tryItHint(blocked: true, downloading: true)!.contains("wait for the models"))
+        XCTAssertTrue(OnboardingModels.tryItHint(blocked: true, downloading: false)!.contains("download the models"))
+    }
+
     func testFilterOnlyShowsAsLocalModelInSettings() {
         XCTAssertEqual(CleanupTab.shownMode(for: "filterOnly"), "local")
         XCTAssertEqual(CleanupTab.shownMode(for: "local"), "local")

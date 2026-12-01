@@ -72,7 +72,8 @@ final class MeetingDetector: NSObject {
     }
 
     private func check() {
-        guard prefs.meetingAutoDetect, let controller else { return }
+        // A Mac that can't transcribe a meeting doesn't suggest recording one.
+        guard prefs.meetingAutoDetect, let controller, controller.offersRecording else { return }
         guard controller.phase == .idle else {
             // Recording it counts as seeing it: after a long recording the call
             // isn't offered as new the moment the mic goes quiet for a check.

@@ -7,15 +7,40 @@ import SwiftUI
 /// Several models installed as one: what's in it, and one button that
 /// turns into one progress bar. Never a button per model.
 struct ModelInstallBox: View {
-    /// What to install, fixed by the caller so a row stays (ticked) once
-    /// its download lands.
-    let items: [ModelDownloader.Item]
+    /// What's wanted now. Rows already shown stay, ticked, once their
+    /// download lands, even though they're no longer wanted.
+    let needed: [ModelDownloader.Item]
     var note: (ModelDownloader.Item) -> String? = { _ in nil }
+    /// Told what the button started, for a caller that may need to stop it.
+    var onInstall: ([ModelDownloader.Item]) -> Void = { _ in }
     @ObservedObject private var downloader = ModelDownloader.shared
+    @State private var shown: [ModelDownloader.Item] = []
+
+    init(items: [ModelDownloader.Item], note: @escaping (ModelDownloader.Item) -> String? = { _ in nil },
+         onInstall: @escaping ([ModelDownloader.Item]) -> Void = { _ in }) {
+        self.needed = items
+        self.note = note
+        self.onInstall = onInstall
+        _shown = State(initialValue: items)
+    }
+
+    /// The rows on screen, before `shown` has caught up with `needed`.
+    private var items: [ModelDownloader.Item] {
+        OfflineModels.rows(shown: shown, needed: needed, isPresent: \.isPresent)
+    }
 
     var body: some View {
         // Reading `revision` re-checks the disk after a download lands.
         let progress = downloader.revision >= 0 ? downloader.progress(of: items) : .idle
+        // Nothing wanted and nothing shown: no box at all.
+        Group {
+            if !items.isEmpty { box(progress) }
+        }
+        .onChange(of: needed) { shown = items }
+        .onChange(of: downloader.revision) { shown = items }
+    }
+
+    private func box(_ progress: ModelDownloader.Progress) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(items) { item in
                 let present = item.isPresent
@@ -31,6 +56,11 @@ struct ModelInstallBox: View {
             }
             control(progress)
         }
+    }
+
+    private func install() {
+        onInstall(remaining)
+        downloader.install(items)
     }
 
     private var remaining: [ModelDownloader.Item] { items.filter { !$0.isPresent } }
@@ -49,11 +79,11 @@ struct ModelInstallBox: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Download failed. \(message)").font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Try Again") { downloader.install(items) }
+                Button("Try Again", action: install)
             }
         case .idle:
             let size = ModelDownloader.Item.label(megabytes: remaining.reduce(0) { $0 + $1.megabytes })
-            Button("Download (\(size))") { downloader.install(items) }
+            Button("Download (\(size))", action: install)
                 .keyboardShortcut(.defaultAction)
         }
     }
@@ -64,9 +94,11 @@ struct ModelInstallBox: View {
 enum ModelInstallWindow {
     private static var window: NSWindow?
 
-    /// Show the window for `items` and start installing them.
-    static func show(_ items: [ModelDownloader.Item]) {
-        let items = items.isEmpty ? OfflineModels.backup : items
+    /// Show the window for `items` and start installing them. Models in
+    /// `replacing` are on disk but wouldn't load: they're downloaded again.
+    static func show(_ items: [ModelDownloader.Item], replacing: [ModelDownloader.Item] = []) {
+        replacing.forEach(ModelDownloader.shared.redownload)
+        let items = replacing + items.filter { !replacing.contains($0) }
         ModelDownloader.shared.install(items)
         let view = VStack(alignment: .leading, spacing: 14) {
             Text("Download the offline models").font(Theme.Fonts.title)

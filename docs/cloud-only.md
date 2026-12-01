@@ -9,7 +9,7 @@ couldn't take a dictation. This note says how it works now.
 
 | Local speech model | Cloud            | What happens                                                     |
 | ------------------ | ---------------- | ---------------------------------------------------------------- |
-| yes                | any              | Unchanged. Cloud when set up, this Mac when it can't be reached. |
+| yes                | any              | Cloud when set up, this Mac when it can't be reached. The offline fallback now cleans with the local cleanup model when one is installed; with none it's the instant filter, as before. |
 | no                 | signed in, works | Dictation goes through Cloud. History written as normal.         |
 | no                 | can't take it    | The dictation fails with a clear reason. The pill says so and offers the download. Nothing is written to history. |
 | no                 | not set up       | Key down shows the offline pill at once. Nothing is recorded.    |
@@ -72,6 +72,22 @@ Pill, when a dictation can't happen (with a Download button that opens the
 The menu bar menu has "Download offline models…" while there is no local
 speech model. Lasting reasons (plan, sign-in) also go to Home's warning line.
 
+A Whisper file that won't load: on Cloud the engine starts with no speech
+model and Home, Advanced and the pill offer "Download Again" (the file is
+removed and fetched again). On Local the engine fails as before, with the
+same offer.
+
+## Offline cleanup on Cloud
+
+`Pipeline::offline_cleaner` holds the local cleanup model, loaded beside
+FnSpeak Cloud when it is on disk (`set_offline_cleanup` in the FFI). When
+the host can't take a dictation, the fallback cleans with it in local mode;
+with none loaded it stays filter-only. This is the only change in
+`pipeline.rs`. The Cloud server's copy of the core needs the same lines at
+its next sync, though it never takes this path. Keeping the backup loaded
+costs a running cleanup server (about 1.2 GB of memory) on a Cloud Mac that
+has the model.
+
 ## Engine changes
 
 - `SpeechEngine::CloudOnly`: no speech model on this computer. The engine
@@ -103,11 +119,20 @@ when it is chosen.
 ## Parakeet
 
 Parakeet is no longer offered: not in onboarding, Settings, the gallery or
-any download list. Local speech is Whisper. A stored `speechEngine` of
-`parakeet` is changed to `whisper` at launch, other settings untouched, and
-if Whisper isn't on disk the offline models are installed through the same
-single install. The engine code and the `parakeet` cargo feature stay (the
-speaker-label model is built under it).
+any download list, and Home never names it. Someone whose stored
+`speechEngine` is `parakeet` keeps dictating on Parakeet (and keeps Cloud's
+offline fallback) until Whisper is on disk and loads; only then is the
+setting changed to `whisper`. Nothing is downloaded at launch: Home and
+Settings offer Whisper through the single install, without the cleanup
+model unless their setup runs cleanup on this Mac. A launch with Whisper
+still missing simply tries again. The engine code and the `parakeet` cargo
+feature stay (the speaker-label model is built under it).
+
+## Meetings without the speech model
+
+Recording isn't offered: no pill prompt, no call notification, no Record or
+Join and Record in the menu. Starting one any other way shows the offline
+pill with the install, and leaves any prompt where it was.
 
 ## Out of scope
 
@@ -115,6 +140,3 @@ speaker-label model is built under it).
 - Smaller model variants; none exist yet.
 - Hosted meeting transcription.
 - The onboarding redesign.
-- Home (`Main/HomeView.swift`) still names Parakeet in two dead branches and
-  lists Whisper alone as "Needed to hear you" for Cloud users; it belongs to
-  another change.

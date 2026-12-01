@@ -79,13 +79,16 @@ struct HomeView: View {
         if prefs.paused { return "Paused" }
         switch engine.status {
         case .loading: return "Loading the speech model…"
-        case .failed: return missingModels.isEmpty ? "Dictation isn't working yet" : "Waiting for the speech model"
+        case .failed: return blocksDictation ? "Waiting for the speech model" : "Dictation isn't working yet"
         case .ready:
-            let speech = prefs.speechEngine == "parakeet" ? "Parakeet" : "Whisper"
             if prefs.usesCloud && engine.cleanupWarning == nil {
-                // The one setting where audio leaves, so say it.
-                return "Ready · FnSpeak Cloud · audio is sent"
+                // The one setting where audio leaves, so say it. With no
+                // speech model here it's also the only way to dictate.
+                return engine.hasLocalSpeech ? "Ready · FnSpeak Cloud · audio is sent" : "Ready · FnSpeak Cloud only · audio is sent"
             }
+            if !engine.hasLocalSpeech { return "Needs a connection · FnSpeak Cloud" }
+            // Until Whisper replaces the old speech model, don't name either.
+            let speech = prefs.speechEngine == "whisper" ? "Whisper" : "speech on this Mac"
             let mode = engine.cleanupWarning == nil ? prefs.mode : "filterOnly"
             // Only worth saying when something does leave: the text, never the audio.
             let place = mode == "ownModel" ? " · speech stays on this Mac" : ""
@@ -95,31 +98,44 @@ struct HomeView: View {
 
     // MARK: - Problems
 
-    /// Models this setup needs that aren't on disk yet.
-    private var missingModels: [(item: ModelDownloader.Item, note: String)] {
+    /// What this setup still needs from this Mac, as one install.
+    private var offer: [ModelDownloader.Item] {
         _ = downloader.revision
-        var missing: [(ModelDownloader.Item, String)] = []
-        if prefs.speechEngine == "parakeet" {
-            if !ModelDownloader.Item.parakeet.isPresent { missing.append((.parakeet, "Needed to hear you.")) }
-        } else if !ModelDownloader.Item.whisper.isPresent {
-            missing.append((.whisper, "Needed to hear you."))
+        return OfflineModels.setupNeeds(usesCloud: prefs.usesCloud, mode: prefs.mode, stored: prefs.speechEngine, isPresent: \.isPresent)
+    }
+
+    /// Dictation can't work until the offer is installed: Local without its
+    /// speech model. On Cloud the offer is a backup.
+    private var blocksDictation: Bool {
+        !prefs.usesCloud && !ModelDownloader.Item.whisper.isPresent
+            && !(prefs.speechEngine == "parakeet" && ModelDownloader.Item.parakeet.isPresent)
+    }
+
+    private static func note(for item: ModelDownloader.Item) -> String? {
+        switch item {
+        case .whisper: return "Turns your voice into text."
+        case .cleanup: return "Tidies what you said."
+        default: return nil
         }
-        if prefs.mode == "local", !prefs.usesCloud, !ModelDownloader.Item.cleanup.isPresent {
-            missing.append((.cleanup, "Needed for local cleanup."))
-        }
-        return missing
     }
 
     @ViewBuilder private var problems: some View {
         let items = problemItems
-        let missing = missingModels
-        if !missing.isEmpty {
+        let offer = offer
+        if !offer.isEmpty {
+            let movingOff = prefs.speechEngine == "parakeet" && ModelDownloader.Item.parakeet.isPresent
             Card(padding: 14) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(missing.count == 1 ? "One download to go" : "Two downloads to go").fontWeight(.medium)
-                    ForEach(missing, id: \.item) { ModelDownloadRow(item: $0.item, note: $0.note) }
-                    Text("Models run on this Mac. They're downloaded once and nothing is sent back.")
+                    Text(movingOff ? "A new speech model" : prefs.usesCloud ? "Dictate without a connection" : "Downloads to go")
+                        .fontWeight(.medium)
+                    ModelInstallBox(items: offer, note: Self.note)
+                    Text(movingOff
+                         ? "FnSpeak now uses Whisper. Until it's downloaded, dictation works as it does now."
+                         : prefs.usesCloud
+                         ? "FnSpeak Cloud does the work. With these on this Mac you can also dictate offline and record meetings."
+                         : "They're downloaded once and run on this Mac.")
                         .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -167,11 +183,16 @@ struct HomeView: View {
                                  detail: ax.why + " " + ax.settingsHint,
                                  button: ax.actionTitle) { ax.request() })
         }
-        if case .failed(let message) = engine.status, missingModels.isEmpty {
+        if engine.speechModelBroken {
+            items.append(Problem(id: "engine", symbol: "exclamationmark.triangle.fill", tint: .red, title: "The speech model didn't load",
+                                 detail: OfflineModels.message(for: OfflineModels.brokenModelCode), button: "Download Again") {
+                ModelInstallWindow.show([], replacing: [.whisper])
+            })
+        } else if case .failed(let message) = engine.status, !blocksDictation {
             items.append(Problem(id: "engine", symbol: "exclamationmark.triangle.fill", tint: .red, title: "The speech model didn't load",
                                  detail: message, button: "Models…") { SettingsRouter.shared.tab = .advanced })
         }
-        if let warning = engine.cleanupWarning, missingModels.isEmpty {
+        if let warning = engine.cleanupWarning, !blocksDictation {
             items.append(Problem(id: "cleanup", symbol: "wand.and.stars", tint: .orange, title: "Cleanup fell back to the filter",
                                  detail: warning, button: "Cleanup…") { SettingsRouter.shared.tab = .cleanup })
         }

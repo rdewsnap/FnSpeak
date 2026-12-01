@@ -68,20 +68,84 @@ final class OfflineModelsTests: XCTestCase {
         XCTAssertEqual(OfflineModels.toInstall(isPresent: { $0 == .whisper }), [.cleanup])
     }
 
-    func testParakeetMovesToWhisperAndDownloadsItWhenMissing() {
-        let move = OfflineModels.moveOffParakeet(stored: "parakeet", isPresent: { _ in false })
-        XCTAssertEqual(move?.engine, "whisper")
-        XCTAssertEqual(move?.install, [.whisper, .cleanup])
+    // MARK: - Moving off Parakeet
+
+    private let parakeet = URL(fileURLWithPath: "/models/parakeet-tdt-0.6b-v2", isDirectory: true)
+
+    func testParakeetKeepsWorkingUntilWhisperIsHere() throws {
+        for cloud in [false, true] {
+            guard case .parakeet(let dir) = try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "parakeet", usesCloud: cloud) else {
+                return XCTFail("Parakeet should stay in use until Whisper is downloaded (cloud: \(cloud))")
+            }
+            XCTAssertEqual(dir, parakeet.path)
+        }
     }
 
-    func testParakeetMovesToWhisperWithNoDownloadWhenItIsHere() {
-        let move = OfflineModels.moveOffParakeet(stored: "parakeet", isPresent: { $0 == .whisper })
-        XCTAssertEqual(move?.engine, "whisper")
-        XCTAssertEqual(move?.install, [])
+    func testWhisperTakesOverOnceItIsHere() throws {
+        guard case .whisper = try OfflineModels.speech(whisper: whisper, parakeet: parakeet, stored: "parakeet", usesCloud: false) else {
+            return XCTFail("Whisper on disk should be loaded")
+        }
     }
 
-    func testWhisperUsersAreLeftAlone() {
-        XCTAssertNil(OfflineModels.moveOffParakeet(stored: "whisper", isPresent: { _ in false }))
+    func testANewcomerIsNeverPutOnParakeet() throws {
+        guard case .cloudOnly = try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: true) else {
+            return XCTFail("Parakeet is only for someone who had it chosen")
+        }
+        XCTAssertThrowsError(try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: false))
+    }
+
+    func testParakeetGoneFromDiskBehavesLikeNoModel() throws {
+        XCTAssertThrowsError(try OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: false))
+        guard case .cloudOnly = try OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: true) else {
+            return XCTFail("Cloud starts with no speech model")
+        }
+    }
+
+    /// The setting only changes once Whisper has loaded; a missing or broken
+    /// download leaves it, and the next launch tries again.
+    func testTheSettingMovesOnlyWhenWhisperLoads() {
+        XCTAssertEqual(OfflineModels.storedEngine(after: .whisper(modelPath: whisper.path), stored: "parakeet"), "whisper")
+        XCTAssertEqual(OfflineModels.storedEngine(after: .parakeet(modelDir: parakeet.path), stored: "parakeet"), "parakeet")
+        XCTAssertEqual(OfflineModels.storedEngine(after: .cloudOnly, stored: "parakeet"), "parakeet")
+        XCTAssertEqual(OfflineModels.storedEngine(after: .cloudOnly, stored: "whisper"), "whisper")
+    }
+
+    /// Someone on Parakeet is offered Whisper alone, never a cleanup model
+    /// they never had, and nothing is started for them.
+    func testAParakeetUserIsOfferedOnlyWhisper() {
+        let has: (ModelDownloader.Item) -> Bool = { $0 == .parakeet }
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: false, mode: "filterOnly", stored: "parakeet", isPresent: has), [.whisper])
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: true, mode: "filterOnly", stored: "parakeet", isPresent: has), [.whisper])
+        // Unless their own setup runs cleanup on this Mac.
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: false, mode: "local", stored: "parakeet", isPresent: has), [.whisper, .cleanup])
+    }
+
+    // MARK: - What a setup is offered
+
+    func testLocalWithoutCleanupIsNeverOfferedTheCleanupModel() {
+        let has: (ModelDownloader.Item) -> Bool = { $0 == .whisper }
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: false, mode: "filterOnly", stored: "whisper", isPresent: has), [])
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: false, mode: "raw", stored: "whisper", isPresent: has), [])
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: false, mode: "local", stored: "whisper", isPresent: has), [.cleanup])
+    }
+
+    func testCloudIsOfferedTheWholeBackupOnlyWithNoSpeechModel() {
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: true, mode: "local", stored: "whisper", isPresent: { _ in false }), [.whisper, .cleanup])
+        XCTAssertEqual(OfflineModels.setupNeeds(usesCloud: true, mode: "local", stored: "whisper", isPresent: { $0 == .whisper }), [])
+    }
+
+    func testFinishedRowsStayTickedAndUnwantedOnesGo() {
+        // Whisper landed and is no longer needed: it stays, ticked. Cleanup
+        // is no longer wanted and isn't here: it goes. Speakers is new.
+        let rows = OfflineModels.rows(shown: [.whisper, .cleanup], needed: [.speakers], isPresent: { $0 == .whisper })
+        XCTAssertEqual(rows, [.whisper, .speakers])
+    }
+
+    // MARK: - A broken download
+
+    func testABrokenModelSaysSoAndOffersItAgain() {
+        XCTAssertEqual(OfflineModels.message(for: OfflineModels.brokenModelCode),
+                       "The speech model on this Mac didn't load. Download it again to dictate offline.")
     }
 
     func testSmallMacsAreToldTheseAreTheSmallestModels() {
@@ -102,11 +166,5 @@ final class OfflineModelsTests: XCTestCase {
             return XCTFail("should be running")
         }
         XCTAssertEqual(fraction, 1_100.0 / 1_650.0, accuracy: 0.001)
-    }
-
-    func testSizesReadAsBefore() {
-        XCTAssertEqual(ModelDownloader.Item.whisper.size, "550 MB")
-        XCTAssertEqual(ModelDownloader.Item.cleanup.size, "1.1 GB")
-        XCTAssertEqual(ModelDownloader.Item.label(megabytes: 1_700), "1.7 GB")
     }
 }

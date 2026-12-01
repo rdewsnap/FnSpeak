@@ -23,13 +23,57 @@ enum OfflineModels {
     /// No speech model here and FnSpeak Cloud isn't set up.
     static let noCloudCode = "no_cloud"
 
-    /// What the core's engine should load: Whisper when it's here, otherwise
-    /// nothing at all for FnSpeak Cloud, which does the speech itself. Local
-    /// without Whisper can't work, so that's an error, as it always was.
-    static func speech(whisper: URL?, usesCloud: Bool) throws -> SpeechEngine {
+    /// The engine couldn't load the Whisper file on disk.
+    static let brokenModelCode = "broken_model"
+
+    /// What the core's engine should load. Whisper when it's here. Someone
+    /// who had Parakeet chosen keeps it until Whisper is here and loads, so
+    /// they never lose dictation (or Cloud's offline fallback) on the way.
+    /// Otherwise nothing at all for FnSpeak Cloud, which does the speech
+    /// itself. Local with neither can't work, so that's an error, as it
+    /// always was.
+    static func speech(whisper: URL?, parakeet: URL? = nil, stored: String = "whisper", usesCloud: Bool) throws -> SpeechEngine {
         if let whisper { return .whisper(modelPath: whisper.path) }
+        if stored == "parakeet", let parakeet { return .parakeet(modelDir: parakeet.path) }
         if usesCloud { return .cloudOnly }
         throw EngineController.SetupError.missingModel("Whisper")
+    }
+
+    /// The speech engine setting to keep once `loaded` is running. Parakeet
+    /// isn't offered any more: it's only changed to Whisper once Whisper has
+    /// actually loaded, so a failed or missing download leaves it as it was
+    /// and the next launch tries again.
+    static func storedEngine(after loaded: SpeechEngine, stored: String) -> String {
+        if case .whisper = loaded { return "whisper" }
+        return stored
+    }
+
+    /// What the user's chosen setup still needs from this Mac, for Home and
+    /// Settings. Local: Whisper, and the cleanup model only when cleanup
+    /// runs on it. Cloud: nothing while there's a speech model here
+    /// (Whisper, or Parakeet until Whisper replaces it); with none, the
+    /// offline backup, offered and never started on its own. Someone moving
+    /// off Parakeet is only offered Whisper, unless their setup needs more.
+    static func setupNeeds(usesCloud: Bool, mode: String, stored: String,
+                           isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
+        let onParakeet = stored == "parakeet" && isPresent(.parakeet)
+        var items: [ModelDownloader.Item]
+        if usesCloud {
+            items = onParakeet ? [.whisper] : (isPresent(.whisper) ? [] : backup)
+        } else {
+            items = [.whisper]
+            if mode == "local" { items.append(.cleanup) }
+        }
+        return items.filter { !isPresent($0) }
+    }
+
+    /// The rows an install box shows as `needed` changes: rows already shown
+    /// stay while they're installed (ticked) or still needed, and new ones
+    /// are added. A row that's no longer wanted and isn't installed goes.
+    static func rows(shown: [ModelDownloader.Item], needed: [ModelDownloader.Item],
+                     isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
+        let kept = shown.filter { isPresent($0) || needed.contains($0) }
+        return kept + needed.filter { !kept.contains($0) }
     }
 
     /// Checked at key down, so nothing is recorded that can't be dictated:
@@ -51,6 +95,8 @@ enum OfflineModels {
             return "Sign in under Account, or download the models to dictate here."
         case meetingCode:
             return "Meetings need the models on this Mac."
+        case brokenModelCode:
+            return "The speech model on this Mac didn't load. Download it again to dictate offline."
         default:
             // timeout, no_host, host_error, bad_answer, pass_refused.
             return "FnSpeak Cloud didn't answer. Download the models to dictate offline."
@@ -68,19 +114,11 @@ enum OfflineModels {
     /// What `lasts` puts on Home, so a dictation that goes through can clear it.
     static var lastingMessages: Set<String> { Set(lastingCodes.map(message(for:))) }
 
-    /// Parakeet is no longer a speech model anyone can pick. A stored
-    /// `parakeet` becomes `whisper`, and the backup is installed if Whisper
-    /// isn't here. Nil when there's nothing to move.
-    static func moveOffParakeet(stored: String, isPresent: (ModelDownloader.Item) -> Bool) -> (engine: String, install: [ModelDownloader.Item])? {
-        guard stored == "parakeet" else { return nil }
-        return ("whisper", isPresent(.whisper) ? [] : toInstall(isPresent: isPresent))
-    }
-
     /// Said on the models step when the hardware check thinks this Mac is
     /// small. There are no smaller versions of either model to offer (one
     /// Whisper file, one cleanup file), so the standard ones are installed.
     static func sizeNote(recommended: Mode, installing: [ModelDownloader.Item]) -> String? {
         guard recommended != .local, installing.contains(.cleanup) else { return nil }
-        return "These are FnSpeak's smallest models. On this Mac, cleanup without a connection may be slow."
+        return "These are FnSpeak's smallest models. Cleanup on this Mac may be slow."
     }
 }

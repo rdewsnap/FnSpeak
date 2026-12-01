@@ -33,7 +33,9 @@ struct SetupChecklist: View {
             // FnSpeak Cloud needs no models; the offline backup is its own choice.
             Step(id: "model", title: "Download the models",
                  done: ModelDownloader.Item.whisper.isPresent || Preferences.shared.usesCloud) {
-                ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+                let prefs = Preferences.shared
+                ModelInstallWindow.show(OfflineModels.setupNeeds(usesCloud: prefs.usesCloud, mode: prefs.mode,
+                                                                 stored: prefs.speechEngine, isPresent: \.isPresent))
             },
             Step(id: "calendar", title: "Connect your calendar", done: upcoming.hasCalendarAccess) {
                 router.tab = .integrations
