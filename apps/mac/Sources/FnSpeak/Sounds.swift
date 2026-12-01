@@ -13,11 +13,41 @@ enum Sounds {
     static let defaultStart = "Tink"
     static let defaultStop = "Pop"
 
+    /// Whether the start sound is waiting for the microphone. Main thread.
+    struct StartCue {
+        private var armed = false
+        mutating func arm() { armed = true }
+        mutating func disarm() { armed = false }
+        /// The microphone is delivering audio: true once if the sound is due.
+        mutating func microphoneLive() -> Bool {
+            defer { armed = false }
+            return armed
+        }
+    }
+
+    private static var cue = StartCue()
+
+    /// Dictation is starting. The sound waits until the microphone is
+    /// actually delivering audio (`microphoneLive`). Played as the key went
+    /// down, it went out while the microphone was opening, and a Bluetooth
+    /// headset drops its sound while it switches to its call mode: the start
+    /// sound was never heard, only the stop sound at release.
     static func start() {
-        if Preferences.shared.soundsEnabled { play(Preferences.shared.startSound) }
+        guard Preferences.shared.soundsEnabled else { return }
+        cue.arm()
+    }
+
+    /// From `AudioRecorder`, on the main thread, when a recording's first
+    /// real audio arrives.
+    static func microphoneLive() {
+        if cue.microphoneLive(), Preferences.shared.soundsEnabled {
+            play(Preferences.shared.startSound)
+        }
     }
 
     static func stop() {
+        // Released before the microphone opened: no start sound after the stop.
+        cue.disarm()
         if Preferences.shared.soundsEnabled { play(Preferences.shared.stopSound) }
     }
 

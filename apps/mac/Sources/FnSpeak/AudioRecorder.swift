@@ -37,6 +37,9 @@ final class AudioRecorder {
     /// What's been handed to `onChunk` so far, and the handler itself.
     private var emitted = 0
     private var onChunk: (([Float]) -> Void)?
+    /// The recording whose first real audio has been announced (see
+    /// `Sounds.microphoneLive`).
+    private var announcedSession: Int?
     /// The recording in progress, if any. Audio from any other is dropped.
     private var liveSession: Int?
 
@@ -460,7 +463,21 @@ final class AudioRecorder {
         }
         guard kept else { return }
 
-        if rms > 0.000_01 { tap.sawSignal = true }
+        if rms > 0.000_01 {
+            tap.sawSignal = true
+            // The first real audio of this recording: the microphone, and a
+            // headset's switch to its call mode, are done. Now the start
+            // sound can be heard.
+            let first: Bool = lock.withLock {
+                guard announcedSession != tap.session, liveSession == tap.session else { return false }
+                announcedSession = tap.session
+                return true
+            }
+            if first {
+                Log.debug("Microphone live \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms after the key")
+                DispatchQueue.main.async { Sounds.microphoneLive() }
+            }
+        }
         DispatchQueue.main.async { self.onLevel?(level) }
     }
 }
