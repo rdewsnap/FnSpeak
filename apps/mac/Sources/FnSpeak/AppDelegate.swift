@@ -127,8 +127,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   hint: "Record and transcribe a meeting.") { [weak self] in self?.meetingFromPill() },
         ]
         #if FNSPEAK_CAPTURE
+        // The tester build captures too, but keeps the customer app's pill.
+        #if !FNSPEAK_TESTER
         overlay.actions.append(capture.pillAction)
+        #endif
         capture.start()
+        #endif
+        #if FNSPEAK_TESTER
+        ProblemReportContext.engine = engine
+        ProblemReportContext.meetingState = { [weak self] in self.map { String(describing: $0.meetings.phase) } ?? "unknown" }
+        let onboarded = prefs.onboarded
+        DispatchQueue.main.async { TesterNotice.showOnce(onboarded: onboarded) }
         #endif
         agendaObserver = UpcomingMeetings.shared.$today
             .combineLatest(UpcomingMeetings.shared.$later, UpcomingMeetings.shared.$hasCalendarAccess)
@@ -882,7 +891,7 @@ extension AppDelegate: NSMenuDelegate {
     /// Rebuilt on open so it always reflects the current state.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        #if FNSPEAK_CAPTURE
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
         capture.addMenuItems(to: menu)
         #endif
         let key = prefs.hotkey.displayName
@@ -966,6 +975,12 @@ extension AppDelegate: NSMenuDelegate {
         let account = NSMenuItem(title: "Account…", action: #selector(openAccount), keyEquivalent: "")
         account.target = self
         menu.addItem(account)
+        #if FNSPEAK_TESTER
+        let report = NSMenuItem(title: "Report a Problem…", action: #selector(reportProblem), keyEquivalent: "")
+        report.target = self
+        report.image = NSImage(systemSymbolName: "ladybug", accessibilityDescription: nil)
+        menu.addItem(report)
+        #endif
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -973,6 +988,12 @@ extension AppDelegate: NSMenuDelegate {
         quit.target = self
         menu.addItem(quit)
     }
+
+    #if FNSPEAK_TESTER
+    @objc private func reportProblem() {
+        ProblemReportWindow.show()
+    }
+    #endif
 }
 
 /// A meeting carried by a menu item, which can only hold objects.

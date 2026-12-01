@@ -33,6 +33,9 @@ struct PrivacyTab: View {
                         .foregroundStyle(onlyCloudLeaves ? Theme.good : Theme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                #if FNSPEAK_TESTER
+                TesterNoticeLabel(text: TesterNotice.report)
+                #endif
                 if cloudIsSafe {
                     Label(AccountTab.cloudPrivacyLine, systemImage: "lock.fill")
                         .foregroundStyle(Theme.good)
@@ -42,8 +45,13 @@ struct PrivacyTab: View {
                     fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: cloudIsSafe,
                          "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
                 } else {
+                    #if FNSPEAK_TESTER
+                    fact("mic.fill", "Your voice", "Never leaves", stays: true,
+                         "Audio is turned into text on this Mac. This tester build also saves a copy of each dictation on this Mac, for problem reports you choose to send.")
+                    #else
                     fact("mic.fill", "Your voice", "Never leaves", stays: true,
                          "Audio is turned into text on this Mac and thrown away. It isn't saved.")
+                    #endif
                 }
                 switch prefs.usesCloud ? "cloud" : prefs.mode {
                 case "cloud":
@@ -75,7 +83,7 @@ struct PrivacyTab: View {
                      "No tracking, telemetry or crash reports. The app also goes online for a model download or an update check, when you click the button for one.")
             }
 
-            #if FNSPEAK_CAPTURE
+            #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
             CaptureSettingsSection()
             #endif
 

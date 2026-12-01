@@ -65,7 +65,8 @@ final class CaptureController {
     }
 
     func start() {
-        hotkeys.register()
+        // The flag hotkeys are the owner's; a tester's Mac keeps its keys.
+        if !BuildFlavor.isTester { hotkeys.register() }
         purge()
         let timer = Timer(timeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.purge() }
         timer.tolerance = 600
@@ -75,7 +76,7 @@ final class CaptureController {
         retentionWatch = settings.$retentionDays.dropFirst().removeDuplicates()
             .debounce(for: .seconds(1), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.purge() }
-        Log.info("Developer build \(BuildFlavor.commit): capture is \(settings.paused ? "paused" : "on")")
+        Log.info("\(BuildFlavor.isTester ? "Tester" : "Developer") build \(BuildFlavor.commit): capture is \(settings.paused ? "paused" : "on")")
     }
 
     private func purge() {

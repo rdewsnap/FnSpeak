@@ -15,6 +15,9 @@ struct AdvancedTab: View {
     @State private var apiKey = ""
     @State private var testing = false
     @State private var testResult: CloudConnectionTest.Outcome?
+    #if FNSPEAK_TESTER
+    @State private var reporting = false
+    #endif
 
     var body: some View {
         KitForm {
@@ -89,11 +92,23 @@ struct AdvancedTab: View {
                         NSWorkspace.shared.open(Log.directory)
                     }
                     Button("Export diagnostics…", action: exportDiagnostics)
+                    #if FNSPEAK_TESTER
+                    Button("Report a Problem…") { reporting = true }
+                    #endif
                 }
                 if let exportNotice { Text(exportNotice).font(.callout).foregroundStyle(.secondary) }
                 Text("The zip has the log, your settings and a system summary. API keys and dictated text are left out.")
                     .font(.callout).foregroundStyle(.secondary)
+                #if FNSPEAK_TESTER
+                TesterNoticeLabel(text: TesterNotice.report)
+                    .font(.callout)
+                #endif
             }
+            #if FNSPEAK_TESTER
+            .sheet(isPresented: $reporting) {
+                ProblemReportView(onClose: { reporting = false })
+            }
+            #endif
         }
     }
 

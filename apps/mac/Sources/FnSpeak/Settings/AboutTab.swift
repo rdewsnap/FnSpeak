@@ -20,7 +20,10 @@ struct AboutTab: View {
                         Text("FnSpeak").font(.title2.bold())
                         Text("Version \(AppInfo.version) (\(AppInfo.build))").foregroundStyle(.secondary)
                         Text("Dictation that stays on your Mac.").foregroundStyle(.secondary)
-                        #if FNSPEAK_CAPTURE
+                        #if FNSPEAK_TESTER
+                        Label("Tester build \(BuildFlavor.commit)", systemImage: "ladybug.fill")
+                            .foregroundStyle(Theme.warning)
+                        #elseif FNSPEAK_CAPTURE
                         Label("Developer build \(BuildFlavor.commit): captures your dictations on this Mac", systemImage: "hammer.fill")
                             .foregroundStyle(Theme.warning)
                         #endif

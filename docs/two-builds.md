@@ -1,26 +1,32 @@
-# Two desktop builds
+# Three desktop builds
 
-Every Mac release is built twice from the same commit:
+The Mac app is built three ways from the same commit. Every release is the
+customer build and the developer build; the tester build is made when a
+tester needs one.
 
-| | Customer build | Developer build |
-|---|---|---|
-| Who | testers and everyone else | Ryan, on his own Mac |
-| Build | `scripts/build-mac.sh` → `build/FnSpeak.app` | `FNSPEAK_BUILD=developer scripts/build-mac.sh` → `build-developer/FnSpeak.app` |
-| Capture code | not compiled in | compiled in, on by default |
-| Bundle id | `com.fnspeak.FnSpeak` | `com.fnspeak.FnSpeak` (same, so permissions and data carry over) |
-| Info.plist `FnSpeakBuildFlavor` | `customer` | `developer` |
-| About page | normal | says "Developer build" with the commit |
-| Menu bar menu | normal | starts with "Developer build" and has a Capture submenu |
+| | Customer build | Developer build | Tester build |
+|---|---|---|---|
+| Who | everyone | Ryan, on his own Mac | a tester who agreed to send us his data |
+| Build | `scripts/build-mac.sh` → `build/FnSpeak.app` | `FNSPEAK_BUILD=developer scripts/build-mac.sh` → `build-developer/FnSpeak.app` | `FNSPEAK_BUILD=tester scripts/build-mac.sh` → `build-tester/FnSpeak.app` |
+| Swift conditions | none | `FNSPEAK_CAPTURE` | `FNSPEAK_CAPTURE`, `FNSPEAK_TESTER` |
+| Capture code | not compiled in | compiled in, on by default | compiled in, on by default |
+| Report a Problem | no | no | Settings → Advanced and the menu bar menu |
+| Bundle id | `com.fnspeak.FnSpeak` | the same | the same (permissions and data carry over) |
+| Info.plist `FnSpeakBuildFlavor` | `customer` | `developer` | `tester` |
+| About page | normal | says "Developer build" with the commit | says "Tester build" with the commit |
+| Menu bar menu | normal | starts with "Developer build" and has a Capture submenu | normal, plus "Report a Problem…" |
+| Onboarding | yes | yes | yes, with a line saying what it records |
+| DMG | `FnSpeak-<version>.dmg` | never packaged | `FnSpeak-Tester-<version>.dmg`, volume "FnSpeak Tester" |
 
-Both install as `/Applications/FnSpeak.app`. To tell which one is installed
+All three install as `/Applications/FnSpeak.app`. To tell which one is installed
 without opening it:
 
     defaults read /Applications/FnSpeak.app/Contents/Info.plist FnSpeakBuildFlavor
 
 ## How the switch works
 
-One variable, `FNSPEAK_BUILD` (`customer` by default, or `developer`), read by
-`scripts/build-mac.sh`. For the developer build it:
+One variable, `FNSPEAK_BUILD` (`customer` by default, `developer` or
+`tester`), read by `scripts/build-mac.sh`. For the developer build it:
 
 - adds the cargo feature `capture` to `fnspeak-ffi`, which wraps the speech
   engine and the cleanup model in taps that note what each one returned, and
@@ -33,16 +39,29 @@ One variable, `FNSPEAK_BUILD` (`customer` by default, or `developer`), read by
 - writes `FnSpeakBuildFlavor` and `FnSpeakCommit` into Info.plist;
 - puts the app in `build-developer/` instead of `build/`.
 
+The tester build does the same with `-Xswiftc -DFNSPEAK_TESTER` added,
+`apps/mac/.build-tester` and `build-tester/`. `FNSPEAK_TESTER` compiles
+`apps/mac/Sources/FnSpeak/Tester/` (the problem report) and keeps the
+developer-only parts of capture out: no Capture submenu or settings section,
+no Flag item on the pill, no flag hotkeys. Everything else is the customer
+app, with capture recording each dictation as below.
+
 After building, the script runs `scripts/check-build-flavor.sh`, which fails the
 build if a customer binary or Rust library contains any capture symbol or any
-of the strings only capture uses, or a developer binary lacks them. The
-customer flavour's `swift test` runs the same symbol check on the test bundle.
+of the strings only capture uses, or a developer or tester binary lacks them.
+It also fails a customer or developer binary that has the problem report's
+symbols or its README heading, and a tester binary that lacks them. The
+customer flavour's `swift test` runs the same symbol checks on the test
+bundle, and `DiagnosticsExportTests` checks the customer's Export
+diagnostics zip holds only the logs, settings.json and system.txt.
 
-Releases can't pick up the developer build: `scripts/publish-local.sh` and the
-release workflow set `FNSPEAK_BUILD=customer` themselves, and
-`scripts/make-dmg.sh` and `scripts/notarize.sh` refuse an app whose
-`FnSpeakBuildFlavor` isn't `customer`. Run the tests for a flavour with
-`scripts/build-mac.sh --test` (add `FNSPEAK_BUILD=developer` for the other).
+Releases can't pick up the developer or tester build: `scripts/publish-local.sh`
+and the release workflow set `FNSPEAK_BUILD=customer` themselves.
+`scripts/make-dmg.sh` and `scripts/notarize.sh` refuse a developer build;
+`make-dmg.sh` also refuses a tester build unless the image's name has
+`Tester` in it, and a customer build whose image name says tester. Run the
+tests for a flavour with `scripts/build-mac.sh --test` (add
+`FNSPEAK_BUILD=developer` or `tester` for the others).
 
 There is no hidden preference that turns capture on in a customer build: the
 code is not there.
@@ -205,46 +224,120 @@ a dictation isn't recorded.
   only), diagnostics export (log, settings, system summary) or any upload reads
   it. Nothing is ever uploaded.
 
-## A customer build for a tester on another Mac
+## Tester build
 
-See the header of `scripts/build-mac.sh` and the "Tester build" section below.
+For a tester running the customer experience on his own Mac, who has agreed
+that it records his dictations and meetings and that he sends them to us.
 
-### Tester build
+### What he sees
 
-What exists: `scripts/build-mac.sh` signs ad hoc unless `SIGN_ID` is set;
-`scripts/notarize.sh` re-signs with a Developer ID (hardened runtime,
-timestamp), submits to Apple's notary service, waits and staples;
-`scripts/make-dmg.sh` makes the drag-to-Applications disk image;
-`scripts/publish-local.sh` runs all of it for a release.
+- Onboarding's first step, under the welcome line: "This is a tester build.
+  It records your dictations (audio and text) and your meetings on this Mac.
+  When you report a problem, they go into a zip that you send us yourself.
+  Nothing is sent automatically." Installed over an app that was already set
+  up, onboarding is skipped, so the first launch shows the same words once in
+  an alert instead.
+- Settings → Advanced → Troubleshooting: "Report a Problem…" beside "Export
+  diagnostics…", with "Tester build: your dictations (audio and text) and
+  meetings are recorded on this Mac. A report puts them in a zip on your Mac
+  for you to send us. Nothing is uploaded." The menu bar menu has "Report a
+  Problem…" above Settings. About says "Tester build" and the commit.
+- The lines that tell a customer audio is never saved (the Microphone
+  permission, Privacy → Your voice, the History page) say instead that this
+  build saves a copy of each dictation for problem reports, and Privacy shows
+  the same notice as Advanced.
+
+### Report a Problem
+
+A sheet with an optional "What happened?" box, how far back to go (last 24
+hours, last 7 days (the default), or everything), the list of what goes in
+with sizes, and where to save (the Desktop unless he picks another folder).
+"Make Report" writes `FnSpeak-report-<yyyy-MM-dd-HHmm>.zip`, shows its size
+and reveals it in Finder. He sends it by whatever means suits; nothing is
+uploaded. The code is `apps/mac/Sources/FnSpeak/Tester/`, the tests
+`ProblemReportTests`.
+
+Inside the zip, one folder:
+
+- `README.txt`: every file with its size and what it is, the time range, what
+  was left out for size, and the privacy rule below.
+- `note.txt`: what he wrote.
+- `system.txt`: macOS version and build, Mac model, chip, memory, free disk;
+  app version, commit and flavour; engine status, last dictation's timings,
+  meeting state; permissions (Accessibility, Microphone, Screen Recording,
+  Calendar, Contacts, Input Monitoring, posting key events; System Audio
+  Recording can't be read without asking); the Globe key setting, F-key
+  setting, keyboards and input sources; every audio device with channels,
+  sample rate and which are the defaults; displays; installed models with
+  sizes; FnSpeak Cloud sign-in, plan, sync and phone link.
+- `settings/stored.json` (the preferences domain as stored) and
+  `settings/effective.json` (every setting as used, with the hotkey's key code
+  and modifiers, and capture's settings).
+- `logs/`: every file in `~/Library/Logs/FnSpeak`.
+- `captures/`: each day's `index.jsonl` and FLAC audio in range, and
+  `dictations.txt` with the same dictations as text.
+- `databases/`: consistent copies (SQLite `VACUUM INTO`, write-ahead log
+  included) of `history.db`, `notes.db`, `vocabulary.db` and `snippets.db`,
+  whole.
+- `history/dictations.txt`, `meetings/<id>-<date>-<title>.txt` (summary,
+  action items, notes, transcript with speakers and the speech model's words
+  where cleanup changed them), `notes/notes.txt`: readable text, in range.
+- `meetings/diagnostics/`: every per-meeting speaker diagnostics file.
+- `vocabulary/`: terms, learned corrections, sound-alikes and snippets as text.
+- `crash-reports/`: FnSpeak's, llama-server's and fnspeak-mcp's reports from
+  `~/Library/Logs/DiagnosticReports` and `/Library/Logs/DiagnosticReports`, in range.
+- `data/`: `word-packs.json`, the `Apps` folder, and a listing of the whole
+  data folder with sizes. `Models/` is listed, not copied.
+
+The app keeps no meeting audio and throws away llama-server's output, so
+neither is in a report.
+
+A file that can't be read (a crash report owned by another user, say) is
+listed in the README instead of stopping the report. If the chosen folder
+can't be written, the sheet says so before any work is done.
+
+Privacy rule: dictated text, captures and meeting content go in unredacted;
+secrets that open accounts never do. API keys, the FnSpeak Cloud token and its
+id, webhook secrets and addresses, passwords and Stripe ids appear only as
+"set" or "not set"; URLs lose their credentials and query; anything in the
+logs or system.txt that looks like a token or a URL password becomes `[removed]`.
+
+### Making and sending the DMG
 
 Steps, from a clean checkout of the commit to test:
 
-1. Build the customer flavour (the default) with the cleanup server bundled:
+1. Build the tester flavour with the cleanup server bundled:
 
-        LLAMA_SERVER=build/llama-server scripts/build-mac.sh
+        LLAMA_SERVER=build/llama-server FNSPEAK_BUILD=tester scripts/build-mac.sh
 
-   Check it: `defaults read "$PWD/build/FnSpeak.app/Contents/Info.plist" FnSpeakBuildFlavor`
-   prints `customer`, and the build log ends with the flavour check passing.
+   `defaults read "$PWD/build-tester/FnSpeak.app/Contents/Info.plist" FnSpeakBuildFlavor`
+   prints `tester`, and the log ends with the flavour check passing.
 2. Sign and notarize the app (staples the ticket to it):
 
-        NOTARY_PROFILE=fnspeak SIGN_IDENTITY="Developer ID Application: …" scripts/notarize.sh build/FnSpeak.app
+        NOTARY_PROFILE=fnspeak SIGN_IDENTITY="Developer ID Application: …" scripts/notarize.sh build-tester/FnSpeak.app
 
 3. Package it, then sign, notarize and staple the disk image:
 
-        scripts/make-dmg.sh build/FnSpeak.app build/FnSpeak-tester.dmg
-        NOTARY_PROFILE=fnspeak SIGN_IDENTITY="Developer ID Application: …" scripts/notarize.sh build/FnSpeak-tester.dmg
+        scripts/make-dmg.sh build-tester/FnSpeak.app build-tester/FnSpeak-Tester-<version>.dmg
+        NOTARY_PROFILE=fnspeak SIGN_IDENTITY="Developer ID Application: …" scripts/notarize.sh build-tester/FnSpeak-Tester-<version>.dmg
 
 4. Check it the way the tester's Mac will:
 
-        spctl --assess --type open --context context:primary-signature -v build/FnSpeak-tester.dmg
-        xcrun stapler validate build/FnSpeak-tester.dmg
+        spctl --assess --type open --context context:primary-signature -v build-tester/FnSpeak-Tester-<version>.dmg
+        xcrun stapler validate build-tester/FnSpeak-Tester-<version>.dmg
 
-What Ryan supplies: the "Developer ID Application" certificate in his
+The same steps with `FNSPEAK_BUILD` left out and `build/` make a customer
+DMG. What Ryan supplies: the "Developer ID Application" certificate in his
 keychain (or `DEVELOPER_ID_CERT_P12_BASE64` and `DEVELOPER_ID_CERT_PASSWORD`),
 and the notary login, either as the `fnspeak` keychain profile made once with
 `xcrun notarytool store-credentials fnspeak --apple-id … --team-id …`, or as
 `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific
 password). Notarizing uploads the app to Apple, so it is his call each time.
+
+"Check for Updates" in a tester build points at the public releases, which are
+customer builds; installing one replaces the tester build.
+
+### Seeing a fresh install
 
 A fresh install lands in onboarding: with no `onboarded` default the app opens
 the setup window instead of Home. To see what a new user gets without a second
@@ -263,6 +356,7 @@ defaults, not yours) with an empty data folder:
         "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     defaults delete com.fnspeak.FnSpeak.freshcheck
 
+Use `build-tester/` in the first line to see the tester build's onboarding.
 `launch.txt` in the snapshot folder says which build it is, whether
 onboarding was finished, and what a normal launch would open; the
 `onboarding-*.png` files are the setup steps. `CFFIXED_USER_HOME` keeps the

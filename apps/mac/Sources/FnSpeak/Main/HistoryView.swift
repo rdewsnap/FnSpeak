@@ -13,8 +13,16 @@ struct HistoryView: View {
 
     private static let limit = 500
 
+    private static func subtitle(days: Int) -> String {
+        #if FNSPEAK_TESTER
+        return "Text only, kept on this Mac for \(days) days. This tester build also saves dictation audio for problem reports."
+        #else
+        return "Text only, kept on this Mac for \(days) days. Audio is never saved."
+        #endif
+    }
+
     var body: some View {
-        Page(title: "History", subtitle: "Text only, kept on this Mac for \(prefs.historyDays) days. Audio is never saved.") {
+        Page(title: "History", subtitle: Self.subtitle(days: prefs.historyDays)) {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

@@ -30,10 +30,15 @@ enum Permission: String, CaseIterable, Identifiable {
     var why: String {
         switch self {
         case .microphone:
+            #if FNSPEAK_TESTER
+            // This build keeps a copy of every dictation; say so here too.
+            return "So FnSpeak can hear you while you hold the key. This tester build also saves each dictation's audio on this Mac, for problem reports you choose to send."
+            #else
             if Preferences.shared.usesCloud {
                 return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text and is never kept. Our providers don't store it or train on it. Help improve FnSpeak, if you turn it on, keeps only the text."
             }
             return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac and never saved or sent anywhere."
+            #endif
         case .accessibility:
             return "So FnSpeak can notice the hotkey in any app, type the text where your cursor is, and see which field you're in to match its tone. It never reads password fields."
         }

@@ -155,6 +155,9 @@ struct OnboardingView: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Hold a key, talk, let go. FnSpeak types what you meant, spelled the way your projects and contacts spell it.")
+            #if FNSPEAK_TESTER
+            TesterNoticeLabel(text: TesterNotice.onboarding)
+            #endif
             GroupBox("Two things macOS has to allow") {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(Permission.allCases) { PermissionRow($0) }
