@@ -428,6 +428,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // than pasting into nothing and calling it done.
                 let sameApp = startFocus.pid != nil && startFocus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
                 let delivery = TextInserter.delivery(started: startFocus.target, now: TextInserter.target(), sameApp: sameApp)
+                // Which focus the app in front reported: roles and codes, never text.
+                Log.info("Text target in \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"): \(TextInserter.lastReading); started \(startFocus.target), same app \(sameApp), so \(delivery)")
                 if delivery == .card {
                     Log.info("Nothing to paste into; opening the card")
                     RecentDictations.shared.add(dictation.text)
@@ -454,7 +456,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Snippet text isn't something the user dictated; edits to it teach nothing.
                 if self.prefs.learnFromCorrections, dictation.expandedSnippets == 0 { self.editWatcher.watch(typed) }
                 RecentDictations.shared.add(dictation.text)
-                self.overlay.showPasted(copying: delivery == .pasteOfferingCopy ? standalone.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+                guard delivery == .pasteOfferingCopy else { return self.overlay.showPasted(copying: nil) }
+                // Pasted without knowing there was a text box: look again once
+                // the app has had time to take it, and say what happened.
+                let copy = standalone.trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    let outcome = TextInserter.blindPaste(after: TextInserter.target(), answered: TextInserter.lastAnswered)
+                    Log.info("Text target after the paste: \(TextInserter.lastReading), so \(outcome)")
+                    switch outcome {
+                    case .landed: self.overlay.showPasted(copying: nil)
+                    case .nowhere: self.copyBar.show(copy)
+                    case .cantTell: self.overlay.showPasted(copying: copy)
+                    }
+                }
             case .failure(let error):
                 #if FNSPEAK_CAPTURE
                 self.capture.dictationFailed(error, audio: audio, context: context)

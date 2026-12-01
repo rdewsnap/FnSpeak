@@ -52,11 +52,40 @@ enum TextInserter {
     /// settable text were AXTextFields. Add an app only after doing the same.
     static let describesItself: Set<String> = ["com.apple.finder", "com.apple.systempreferences"]
 
+    /// What the last `target()` call saw, for the log: roles and result
+    /// codes only, never text.
+    static var lastReading = ""
+    /// Whether the last `target()` call got an element with a role back, as
+    /// opposed to no answer from a busy app.
+    static var lastAnswered = false
+
+    /// What a paste made without knowing there was a text box turned out to be.
+    enum BlindPaste: Equatable {
+        /// A text box has focus now: it went in.
+        case landed
+        /// The app answered and still shows no text box: it went nowhere.
+        case nowhere
+        /// The app isn't saying: no telling.
+        case cantTell
+    }
+
+    /// Judge a blind paste from what has focus a moment later. An app that
+    /// takes typing from anywhere (a chat app with one box) moves focus to
+    /// its box when it does; a web page with nothing selected stays as it was.
+    static func blindPaste(after now: Target, answered: Bool) -> BlindPaste {
+        if now == .field { return .landed }
+        return answered ? .nowhere : .cantTell
+    }
+
     /// Whether there is somewhere for the text to go. Errs towards `.unknown`.
     static func target(trusted: Bool = AXIsProcessTrusted()) -> Target {
         // Without Accessibility neither the focus nor a pasted ⌘V gets
         // through: a blind paste here went nowhere and still said Pasted.
-        guard trusted else { return .unreadable }
+        guard trusted else {
+            lastReading = "Accessibility is off"
+            lastAnswered = false
+            return .unreadable
+        }
         let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         var raw: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
@@ -65,8 +94,10 @@ enum TextInserter {
             // and browsers do both with the cursor in a text box, so this
             // says nothing either way outside the apps that describe
             // themselves.
-            if result != .noValue && result != .success { Log.debug("Text target: focus query failed (AX error \(result.rawValue))") }
-            return classify(role: nil, editableText: false, appId: frontmost)
+            let target = classify(role: nil, editableText: false, appId: frontmost)
+            lastReading = "no element, AX result \(result.rawValue), \(target)"
+            lastAnswered = false
+            return target
         }
         // swiftlint:disable:next force_cast
         let element = raw as! AXUIElement
@@ -75,8 +106,18 @@ enum TextInserter {
             ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? frontmost : frontmost
         var roleRaw: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRaw)
-        guard let role = roleRaw as? String else { return classify(role: nil, editableText: false, appId: appId) }
-        return classify(role: role, editableText: !textRoles.contains(role) && hasEditableText(element), appId: appId)
+        guard let role = roleRaw as? String else {
+            lastReading = "element with no role, \(TextInserter.classify(role: nil, editableText: false, appId: appId))"
+            lastAnswered = false
+            return classify(role: nil, editableText: false, appId: appId)
+        }
+        let editable = !textRoles.contains(role) && hasEditableText(element)
+        var subRaw: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subRaw)
+        let target = classify(role: role, editableText: editable, appId: appId)
+        lastReading = "role \(role)\((subRaw as? String).map { "/" + $0 } ?? ""), editable text \(editable), \(target)"
+        lastAnswered = true
+        return target
     }
 
     /// The focused element's text can be set: a settable selection or a

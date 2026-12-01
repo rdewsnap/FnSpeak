@@ -106,4 +106,16 @@ final class TextTargetTests: XCTestCase {
         XCTAssertEqual(TextInserter.delivery(started: .field, now: .unknown, sameApp: false), .pasteOfferingCopy)
         XCTAssertEqual(TextInserter.delivery(started: .nothing, now: .unknown, sameApp: true), .pasteOfferingCopy)
     }
+
+    /// A paste made without knowing there was a text box is judged by what
+    /// has focus a moment later.
+    func testABlindPasteIsJudgedByWhatHasFocusAfter() {
+        // A chat app moved focus to its box: it went in.
+        XCTAssertEqual(TextInserter.blindPaste(after: .field, answered: true), .landed)
+        // A web page with nothing selected still has nothing selected.
+        XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: true), .nowhere)
+        XCTAssertEqual(TextInserter.blindPaste(after: .nothing, answered: true), .nowhere)
+        // A busy app that doesn't answer: no telling.
+        XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: false), .cantTell)
+    }
 }

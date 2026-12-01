@@ -1183,9 +1183,9 @@ private struct PillView: View {
                 Text("Cleaning up")
             case .pasted:
                 if model.pastedCopy {
-                    // Pasted blind into an app that doesn't say what has
-                    // focus: don't claim it landed.
-                    Text("Sent, if there was a text box")
+                    // Pasted into an app that wouldn't say what has focus,
+                    // before or after: it may not have landed.
+                    Text("Pasted?")
                     pastedCopyButton
                 } else {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
