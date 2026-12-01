@@ -4,7 +4,7 @@
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case home, history, meetingsPage, notesPage, style, general, dictation, cleanup, vocabulary, snippets, context, notes, meetings, integrations, mcp, phone, account, privacy, advanced, about
+    case home, history, meetingsPage, notesPage, style, general, dictation, cleanup, vocabulary, snippets, context, notes, meetings, integrations, mcp, phone, account, selfHosting, privacy, advanced, about
 
     var id: String { rawValue }
 
@@ -26,6 +26,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .integrations: return "Connectors"
         case .mcp: return "MCP"
         case .phone: return "iPhone"
+        case .selfHosting: return "Self-hosting"
         case .account: return "Account"
         case .privacy: return "Privacy"
         case .advanced: return "Advanced"
@@ -51,6 +52,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .integrations: return "puzzlepiece.extension"
         case .mcp: return "sparkles"
         case .phone: return "iphone"
+        case .selfHosting: return "server.rack"
         case .account: return "person.crop.circle"
         case .privacy: return "hand.raised"
         case .advanced: return "slider.horizontal.3"
@@ -63,7 +65,9 @@ extension SettingsTab {
     /// The top of the sidebar: what you use, as opposed to what you set once.
     /// History has no row of its own: Home shows the latest and links to the rest.
     static let main: [SettingsTab] = [.home, .meetingsPage, .notesPage, .vocabulary, .snippets, .style]
-    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .context, .notes, .meetings, .integrations, .mcp, .phone, .account, .privacy, .advanced, .about]
+    /// The iPhone page has no row: its switch is under Self-hosting until the
+    /// iPhone app is out. The case stays, and the router sends it there.
+    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .context, .notes, .meetings, .integrations, .mcp, .account, .selfHosting, .privacy, .advanced, .about]
 
     /// One line under the page title.
     var subtitle: String? {
@@ -82,6 +86,7 @@ extension SettingsTab {
         case .mcp: return "Let your AI search your notes, meetings and dictations."
         case .phone: return "Dictate on your iPhone and let this Mac turn it into text."
         case .account: return "Optional. Everything works on this Mac without one."
+        case .selfHosting: return "Your own FnSpeak server, and your iPhone through this Mac."
         case .privacy: return "What stays on this Mac, and what you can delete."
         case .advanced: return "Speech engine, models and troubleshooting."
         case .about: return nil
@@ -108,6 +113,8 @@ final class SettingsRouter: ObservableObject {
     var tab: SettingsTab {
         get { page }
         set {
+            // The iPhone page lives under Self-hosting for now.
+            let newValue = newValue == .phone ? SettingsTab.selfHosting : newValue
             if SettingsTab.settings.contains(newValue) {
                 settingsPage = newValue
                 openSettingsWindow?()
@@ -118,7 +125,7 @@ final class SettingsRouter: ObservableObject {
     }
 
     private init() {
-        let saved = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "")
+        let saved = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "").map { $0 == .phone ? .selfHosting : $0 }
         settingsPage = saved.flatMap { SettingsTab.settings.contains($0) ? $0 : nil } ?? .general
     }
 }
@@ -147,6 +154,7 @@ struct SettingsView: View {
             case .mcp: MCPTab()
             case .phone: PhoneTab()
             case .account: AccountTab()
+            case .selfHosting: SelfHostingTab()
             case .privacy: PrivacyTab(engine: engine)
             case .advanced: AdvancedTab(engine: engine)
             case .about: AboutTab()

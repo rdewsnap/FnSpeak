@@ -11,8 +11,6 @@ struct AccountTab: View {
 
     @State private var email = ""
     @State private var pasted = ""
-    @State private var ownServer = false
-    @State private var serverField = ""
 
     var body: some View {
         KitForm {
@@ -36,8 +34,6 @@ struct AccountTab: View {
         }
         .disabled(account.busy)
         .onAppear {
-            ownServer = !account.usesCloud
-            serverField = account.usesCloud ? "" : prefs.serverURL
             email = prefs.accountEmail ?? ""
             account.refresh()
             account.checkSignInProviders()
@@ -66,35 +62,16 @@ struct AccountTab: View {
 
     // MARK: - Self-hosted server
 
-    /// Out of the way at the bottom: almost nobody runs their own server,
-    /// and nobody should have to decide about it before signing in.
+    /// Out of the way at the bottom: almost nobody runs their own server.
+    /// The setting itself lives under Self-hosting.
     private var selfHostedSection: some View {
         KitSection {
-            DisclosureGroup("Use a self-hosted server", isExpanded: $ownServer) {
-                HStack {
-                    TextField("Server URL", text: $serverField, prompt: Text("https://fnspeak.example.com"))
-                        .onSubmit(useOwnServer)
-                    Button("Use", action: useOwnServer)
-                        .disabled(ServerClient.normalize(serverField) == nil
-                                  || ServerClient.normalize(serverField) == ServerClient.normalize(prefs.serverURL))
-                }
-                Text("For people who run their own copy of fnspeak-server, for example with Docker. Changing the server signs you out.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !account.usesCloud {
-                    Button("Go back to FnSpeak Cloud") {
-                        account.useServer(ServerClient.cloudURL)
-                        serverField = ""
-                        ownServer = false
-                    }
-                }
+            HStack {
+                Text("Run your own FnSpeak server? Set it up in Self-hosting.").foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Self-hosting") { SettingsRouter.shared.tab = .selfHosting }
             }
         }
-    }
-
-    private func useOwnServer() {
-        account.useServer(serverField)
-        if let url = ServerClient.normalize(serverField) { serverField = url.absoluteString }
     }
 
     // MARK: - Signing in
