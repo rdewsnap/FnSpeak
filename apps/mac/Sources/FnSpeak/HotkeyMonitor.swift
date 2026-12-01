@@ -73,6 +73,63 @@ final class HotkeyMonitor {
         keyAt - pressedAt < shortcutWindow
     }
 
+    // MARK: - Fn (Globe)
+
+    /// Key codes the Fn / Globe key is reported with: 63 is kVK_Function,
+    /// 179 is what Globe keyboards send on some macOS versions.
+    static let fnKeyCodes: Set<UInt16> = [63, 179]
+
+    enum FnReading: Equatable {
+        case down, up
+        /// The event says nothing about Fn.
+        case notFn
+        /// An Fn key event whose flags don't say which way it went.
+        case unclear
+    }
+
+    /// What a flagsChanged event says about Fn, given whether it was down.
+    /// The Fn key's own code, with the function flag for its state; any
+    /// other modifier key says nothing about Fn; and a code that isn't a
+    /// known modifier (a newer keyboard's Globe key) counts if it flips the
+    /// function flag.
+    static func readFn(keyCode: UInt16, flags: NSEvent.ModifierFlags, wasDown: Bool) -> FnReading {
+        let flagged = flags.contains(.function)
+        if fnKeyCodes.contains(keyCode) {
+            if flagged { return .down }
+            return wasDown ? .up : .unclear
+        }
+        if Hotkey.isModifierKey(keyCode) { return .notFn }
+        if flagged == wasDown { return .notFn }
+        return flagged ? .down : .up
+    }
+
+    /// Whether a key pressed while a lone modifier hotkey is held can make
+    /// that press a shortcut (Fn+arrow). The Globe key's own key events,
+    /// which some macOS versions send alongside the flags change, can't.
+    static func makesShortcut(keyCode: UInt16, hotkey: Hotkey) -> Bool {
+        !(hotkey == .fn && fnKeyCodes.contains(keyCode))
+    }
+
+    /// A flagsChanged event for Fn has been seen this run. Until one is,
+    /// the Globe key's own key down and up stand in for it.
+    private var sawFnFlags = false
+    private var fnLogsLeft = 40
+
+    /// One line per Fn event, so a report from a Mac we can't test on says
+    /// which path saw the key and what was made of it. Never other keys.
+    private func logFn(_ key: Key, _ outcome: String) {
+        guard fnLogsLeft > 0 else { return }
+        fnLogsLeft -= 1
+        let kind: String
+        switch key.kind {
+        case .flags: kind = "flags change"
+        case .down: kind = "key down"
+        case .up: kind = "key up"
+        }
+        let setting = FnKeySetting.current.map(String.init) ?? "unknown"
+        Log.info("Fn key: \(key.fromTap ? "tap" : "monitor") saw \(kind) code \(key.keyCode), fn flag \(key.flags.contains(.function) ? "on" : "off"), Globe setting \(setting): \(outcome)\(fnLogsLeft == 0 ? " (no more of these this run)" : "")")
+    }
+
     private enum Style: String { case hold, toggle, both }
     private var style: Style { Style(rawValue: prefs.triggerStyle) ?? .both }
 
@@ -123,6 +180,8 @@ final class HotkeyMonitor {
     private struct Key {
         enum Kind { case flags, down, up }
         let kind: Kind
+        /// Seen by the event tap, or by the NSEvent monitors. For the log.
+        let fromTap: Bool
         let keyCode: UInt16
         let flags: NSEvent.ModifierFlags
         let isRepeat: Bool
@@ -136,6 +195,7 @@ final class HotkeyMonitor {
             case .keyUp: kind = .up
             default: return nil
             }
+            fromTap = false
             keyCode = event.keyCode
             flags = event.modifierFlags
             isRepeat = kind == .down && event.isARepeat
@@ -149,6 +209,7 @@ final class HotkeyMonitor {
             case .keyUp: kind = .up
             default: return nil
             }
+            fromTap = true
             keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
             isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
@@ -180,6 +241,7 @@ final class HotkeyMonitor {
 
     private func installMonitors() {
         guard monitors.isEmpty else { return }
+        Log.info("Hotkey: no event tap (Accessibility is off), watching keys with event monitors")
         let handler: (NSEvent) -> Void = { [weak self] in
             if let key = Key($0) { self?.handle(key) }
         }
@@ -278,7 +340,22 @@ final class HotkeyMonitor {
 
     private func handleFlags(_ key: Key) {
         let hotkey = prefs.hotkey
-        if hotkey.isModifierOnly {
+        if hotkey == .fn {
+            switch Self.readFn(keyCode: key.keyCode, flags: key.flags, wasDown: triggerDown) {
+            case .notFn:
+                break
+            case .unclear:
+                logFn(key, "no fn flag on an Fn event, not treated as a press")
+            case .down:
+                sawFnFlags = true
+                logFn(key, triggerDown ? "already down" : "press")
+                setTrigger(true, at: key.time)
+            case .up:
+                sawFnFlags = true
+                logFn(key, triggerDown ? "release" : "already up")
+                setTrigger(false, at: key.time)
+            }
+        } else if hotkey.isModifierOnly {
             if key.keyCode == hotkey.keyCode {
                 setTrigger(hotkey.isDown(in: key.flags), at: key.time)
             }
@@ -300,13 +377,23 @@ final class HotkeyMonitor {
         }
 
         let hotkey = prefs.hotkey
+        if hotkey == .fn, Self.fnKeyCodes.contains(key.keyCode) {
+            if !sawFnFlags && !key.isRepeat {
+                logFn(key, "no flags change seen for Fn yet, using the key down as the press")
+                setTrigger(true, at: key.time)
+            } else {
+                logFn(key, "ignored, the flags change is the press")
+            }
+            return
+        }
         if hotkey.isModifierOnly {
             // Fn+arrow and the like: the key was a modifier, not a dictation.
             // Only right after the press, though. A key tapped well into a
             // dictation (space, to move off the last sentence) is typing,
             // and the dictation carries on. The recording stops at once, so
             // the pill never says Listening over a press that will be dropped.
-            if triggerDown && !handsFree && active && style != .toggle && Self.isShortcut(keyAt: key.time, pressedAt: pressedAt) {
+            if triggerDown && !handsFree && active && style != .toggle && Self.makesShortcut(keyCode: key.keyCode, hotkey: hotkey)
+                && Self.isShortcut(keyAt: key.time, pressedAt: pressedAt) {
                 usedAsModifier = true
                 cancel()
             }
@@ -318,6 +405,15 @@ final class HotkeyMonitor {
 
     private func handleKeyUp(_ key: Key) {
         let hotkey = prefs.hotkey
+        if hotkey == .fn, Self.fnKeyCodes.contains(key.keyCode) {
+            if !sawFnFlags {
+                logFn(key, "no flags change seen for Fn yet, using the key up as the release")
+                setTrigger(false, at: key.time)
+            } else {
+                logFn(key, "ignored, the flags change is the release")
+            }
+            return
+        }
         guard !hotkey.isModifierOnly, key.keyCode == hotkey.keyCode else { return }
         setTrigger(false, at: key.time)
     }
@@ -394,6 +490,7 @@ final class HotkeyMonitor {
         if onStart?() == true {
             active = true
         } else {
+            Log.info("Hotkey: press seen, dictation didn't start (paused, an excluded app, or no microphone)")
             ignoreUntilRelease = true
         }
     }

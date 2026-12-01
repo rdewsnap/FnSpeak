@@ -49,12 +49,19 @@ enum FnKeySetting {
     static func sync() {
         let prefs = Preferences.shared
         let wanted = prefs.keepFnKey && prefs.hotkey.keyCode == Hotkey.fn.keyCode && prefs.hotkey.isModifierOnly && !prefs.paused
+        if !reported, prefs.hotkey == .fn {
+            reported = true
+            let setter = dlsym(toolbox, "TISUpdateFnUsageType") != nil ? "found" : "missing"
+            Log.info("Fn key: hotkey is Fn; Globe key setting \(current.map(String.init) ?? "unknown") (0 is Do Nothing), keep it off \(prefs.keepFnKey ? "on" : "off"), system setter \(setter)")
+        }
         wanted ? hold() : release()
     }
 
     /// This copy of the app is the one holding it. A second copy (a test
     /// build, a snapshot run) must not hand back what the first is using.
     private static var mine = false
+    /// The setting has been written to the log once this run.
+    private static var reported = false
 
     private static func hold() {
         guard let now = current else { return }
