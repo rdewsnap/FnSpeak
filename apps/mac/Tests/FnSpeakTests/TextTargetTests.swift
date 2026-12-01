@@ -57,9 +57,12 @@ final class TextTargetTests: XCTestCase {
     }
 
     /// Nothing reports focus at all: ⌘V has nowhere known to go, in any app.
-    func testNoFocusElsewhereIsUnreadable() {
-        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: electron), .unreadable)
-        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: nil), .unreadable)
+    /// Electron apps report no focus with the cursor in a text box, so the
+    /// text is still pasted there (with Copy offered), never held back.
+    func testNoFocusElsewhereIsUnknownAndStillPasted() {
+        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: electron), .unknown)
+        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: nil), .unknown)
+        XCTAssertEqual(TextInserter.delivery(started: .unknown, now: .unknown, sameApp: true), .pasteOfferingCopy)
     }
 
     func testFinderStillTakesTextInItsFields() {

@@ -17,6 +17,7 @@ final class CopyBar {
         var copy: () -> Void = {}
         var addToNotes: () -> Void = {}
         var close: () -> Void = {}
+        var hovering: (Bool) -> Void = { _ in }
     }
 
     enum NoteState { case idle, saving, added, failed }
@@ -24,8 +25,12 @@ final class CopyBar {
     /// Saves the text as a note and reports whether it worked. Set by the app.
     var saveNote: ((String, @escaping (Bool) -> Void) -> Void)?
 
-    /// How long it waits to be used before it goes away by itself.
-    private static let lifetime: TimeInterval = 60
+    /// How long it stays before it goes away by itself. The text is already
+    /// on the clipboard, so it only has to be seen. It waits while the
+    /// pointer is on it.
+    static let lifetime: TimeInterval = 3
+    private var pointerOnIt = false
+    private var overdue = false
 
     private let overlay: Overlay
     private let model = Model()
@@ -36,6 +41,12 @@ final class CopyBar {
         model.copy = { [weak self] in self?.copy() }
         model.addToNotes = { [weak self] in self?.addToNotes() }
         model.close = { [weak self] in self?.hide() }
+        model.hovering = { [weak self] inside in self?.pointer(inside) }
+    }
+
+    private func pointer(_ inside: Bool) {
+        pointerOnIt = inside
+        if !inside, overdue { hideSoon() }
     }
 
     func show(_ text: String) {
@@ -45,14 +56,17 @@ final class CopyBar {
         Self.putOnClipboard(text)
         model.copied = true
         model.note = .idle
+        overdue = false
         overlay.showCard(model)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.lifetime) { [weak self] in
-            if self?.token == current { self?.hide() }
+            guard let self, self.token == current else { return }
+            if self.pointerOnIt { self.overdue = true } else { self.hide() }
         }
     }
 
     func hide() {
         token += 1
+        overdue = false
         overlay.hideCard(model)
     }
 
@@ -193,6 +207,7 @@ struct CopyBarView: View {
         .frame(width: Self.width(scale))
         .background(shape.fill(Color.black))
         .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .onHover { model.hovering($0) }
         .contentShape(shape)
     }
 }

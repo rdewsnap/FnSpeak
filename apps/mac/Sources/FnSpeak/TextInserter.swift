@@ -25,9 +25,8 @@ enum TextInserter {
         /// Only for a focused element with a vague role (an Electron editor
         /// before its app describes it).
         case unknown
-        /// Focus couldn't be read at all: no Accessibility (and then ⌘V
-        /// can't be pressed either), the query failed, or nothing reports
-        /// focus. There's no known place for the text, so it goes on the card.
+        /// Accessibility is off: the focus can't be read and ⌘V can't be
+        /// pressed either, so the text goes on the card.
         case unreadable
     }
 
@@ -62,11 +61,12 @@ enum TextInserter {
         var raw: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
         guard result == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else {
-            // A plain "nothing has focus", or a query that failed (a busy
-            // app that timed out): either way there's no known text box.
-            let nothingFocused = result == .noValue || result == .success
-            if !nothingFocused { Log.debug("Text target: focus query failed (AX error \(result.rawValue))") }
-            return nothingFocused ? classify(role: nil, editableText: false, appId: frontmost) : .unreadable
+            // Nothing reports focus, or the query failed. Electron apps
+            // and browsers do both with the cursor in a text box, so this
+            // says nothing either way outside the apps that describe
+            // themselves.
+            if result != .noValue && result != .success { Log.debug("Text target: focus query failed (AX error \(result.rawValue))") }
+            return classify(role: nil, editableText: false, appId: frontmost)
         }
         // swiftlint:disable:next force_cast
         let element = raw as! AXUIElement
@@ -75,7 +75,7 @@ enum TextInserter {
             ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? frontmost : frontmost
         var roleRaw: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRaw)
-        guard let role = roleRaw as? String else { return .unreadable }
+        guard let role = roleRaw as? String else { return classify(role: nil, editableText: false, appId: appId) }
         return classify(role: role, editableText: !textRoles.contains(role) && hasEditableText(element), appId: appId)
     }
 
@@ -98,7 +98,7 @@ enum TextInserter {
     /// the frontmost app when there is none).
     static func classify(role: String?, editableText: Bool, appId: String?) -> Target {
         let plain = appId.map(describesItself.contains) ?? false
-        guard let role else { return plain ? .nothing : .unreadable }
+        guard let role else { return plain ? .nothing : .unknown }
         if textRoles.contains(role) || editableText { return .field }
         if vagueRoles.contains(role) { return plain ? .nothing : .unknown }
         return .nothing
