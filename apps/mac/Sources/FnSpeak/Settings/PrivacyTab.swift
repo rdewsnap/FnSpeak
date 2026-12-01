@@ -24,12 +24,19 @@ struct PrivacyTab: View {
                     Label("Nothing leaves this Mac with your current settings.", systemImage: "lock.fill")
                         .foregroundStyle(Theme.good)
                 } else {
-                    Label("Leaving this Mac: \(leaving.joined(separator: ", and ")). Everything else stays here.", systemImage: "arrow.up.right.circle.fill")
-                        .foregroundStyle(Theme.warning)
+                    // Only FnSpeak Cloud dictation leaving counts as safe;
+                    // sync and other providers keep the caution colour.
+                    Label("Leaving this Mac: \(leaving.joined(separator: ", and ")). Everything else stays here.", systemImage: onlyCloudLeaves ? "lock.fill" : "arrow.up.right.circle.fill")
+                        .foregroundStyle(onlyCloudLeaves ? Theme.good : Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if cloudIsSafe {
+                    Label(AccountTab.cloudPrivacyLine, systemImage: "lock.fill")
+                        .foregroundStyle(Theme.good)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if prefs.usesCloud {
-                    fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: false,
+                    fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: cloudIsSafe,
                          "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
                 } else {
                     fact("mic.fill", "Your voice", "Never leaves", stays: true,
@@ -37,7 +44,7 @@ struct PrivacyTab: View {
                 }
                 switch prefs.usesCloud ? "cloud" : prefs.mode {
                 case "cloud":
-                    fact("text.bubble", "Dictation text", "Sent with the audio", stays: false,
+                    fact("text.bubble", "Dictation text", "Sent with the audio", stays: cloudIsSafe,
                          "The text comes back from FnSpeak Cloud with the cleanup done there. Apps you've excluded and password fields are never read.")
                 case "ownModel":
                     fact("text.bubble", "Dictation text", "Sent for cleanup", stays: false,
@@ -112,6 +119,14 @@ struct PrivacyTab: View {
     /// Notes and meetings are going to the account's server.
     private var syncing: Bool { account.isSignedIn && prefs.syncEnabled }
 
+    /// Dictation goes to FnSpeak Cloud itself, signed in, so it gets the
+    /// same green as staying here. Signed out it isn't really happening, and
+    /// a self-hosted server isn't ours to vouch for: both keep the caution.
+    private var cloudIsSafe: Bool { prefs.usesCloud && account.isSignedIn && account.usesCloud }
+
+    /// The only thing leaving is dictation to FnSpeak Cloud.
+    private var onlyCloudLeaves: Bool { cloudIsSafe && !syncing }
+
     /// What is leaving this Mac right now, in a few words each.
     private var leaving: [String] {
         var out: [String] = []
@@ -124,7 +139,8 @@ struct PrivacyTab: View {
         return out
     }
 
-    /// One kind of data: what it is, where it goes in two words, then the detail.
+    /// One kind of data: what it is, where it goes in two words, then the
+    /// detail. `stays` draws the tag green: kept here, or sent to FnSpeak Cloud.
     private func fact(_ symbol: String, _ title: String, _ status: String, stays: Bool, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol).frame(width: 20).foregroundStyle(.secondary)

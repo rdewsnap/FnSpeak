@@ -23,6 +23,11 @@ struct CleanupTab: View {
                 .onChange(of: prefs.runsOn) { engine.reconfigureCleanup() }
                 Text(placeExplanation).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if prefs.usesCloud && account.isSignedIn && account.usesCloud {
+                    Label(AccountTab.cloudPrivacyLine, systemImage: "lock.fill")
+                        .font(.callout).foregroundStyle(Theme.good)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if prefs.usesCloud { cloudAccount }
             }
 
