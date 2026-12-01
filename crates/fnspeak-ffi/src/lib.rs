@@ -21,6 +21,7 @@ use fnspeak_core::vocab::{self, VocabIndex, WordPacks};
 use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,6 +42,14 @@ pub enum FnSpeakError {
     Storage(String),
     #[error("{0}")]
     Meeting(String),
+    /// A dictation or meeting needed a speech model on this computer and
+    /// there isn't one (the engine was started with
+    /// `SpeechEngine::CloudOnly`). Carries why FnSpeak Cloud couldn't do it
+    /// instead: a `HostedError::code` such as `offline`, `timeout` or
+    /// `not_on_plan`; `no_cloud` when Cloud isn't in use or signed in; or
+    /// `meeting` for a meeting, which is only ever transcribed here.
+    #[error("no speech model on this computer, and FnSpeak Cloud couldn't take it: {0}")]
+    NeedsSpeechModel(String),
 }
 
 fn setup_err(e: impl std::fmt::Display) -> FnSpeakError {
@@ -89,6 +98,11 @@ impl From<CleanupMode> for Mode {
 pub enum SpeechEngine {
     Whisper { model_path: String },
     Parakeet { model_dir: String },
+    /// No speech model on this computer: dictations only go through FnSpeak
+    /// Cloud (`set_cloud_dictation`). When Cloud can't take one, it fails
+    /// with `FnSpeakError::NeedsSpeechModel` instead of falling back.
+    /// `set_speech_engine` adds a model later without a restart.
+    CloudOnly,
 }
 
 #[derive(Clone, Debug, uniffi::Enum)]
@@ -741,6 +755,9 @@ pub struct FnSpeakEngine {
     /// In local mode, the server binary and the model summaries are written
     /// with, when that isn't the cleanup model.
     summary_model: Mutex<SummaryModel>,
+    /// A speech model is loaded here. False after `SpeechEngine::CloudOnly`,
+    /// until `set_speech_engine` loads one.
+    local_speech: AtomicBool,
 }
 
 #[uniffi::export]
@@ -789,6 +806,7 @@ impl FnSpeakEngine {
             watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(mode, config.local.as_ref())),
+            local_speech: AtomicBool::new(!matches!(config.speech, SpeechEngine::CloudOnly)),
         }))
     }
 
@@ -822,6 +840,8 @@ impl FnSpeakEngine {
             watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(CleanupMode::FilterOnly, None)),
+            // Audio calls give an empty transcript, as they always have.
+            local_speech: AtomicBool::new(true),
         }))
     }
 
@@ -846,21 +866,32 @@ impl FnSpeakEngine {
     }
 
     /// Transcribe and clean a clip of 16 kHz mono f32 samples.
+    /// Without a speech model here, it goes to FnSpeak Cloud or fails
+    /// with `NeedsSpeechModel`; nothing is written to history then.
     pub fn dictate(&self, audio: Vec<f32>, context: Context) -> Result<Dictation, FnSpeakError> {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_speech(&p)?;
         note_screen_names(&mut p, &context);
         let result = p.dictate(&audio, &context.into());
         // They were for this dictation only.
         p.vocab.set_screen_names(&[]);
-        result.map(Dictation::from).map_err(dictation_err)
+        result.map(Dictation::from).map_err(|e| self.dictation_failed(&p, e))
+    }
+
+    /// Whether a speech model is loaded on this computer.
+    pub fn has_local_speech(&self) -> bool {
+        self.local_speech.load(Ordering::SeqCst)
     }
 
     /// Start a dictation that's transcribed while it's recorded. Feed it with
     /// `push_audio` and end it with `finish_dictation` or `cancel_dictation`.
     /// Replaces a dictation that was never finished.
+    /// Fails at once with `NeedsSpeechModel` when there's no speech model
+    /// here and FnSpeak Cloud isn't set up, so nothing is recorded for nothing.
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
         let session = {
             let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+            self.check_speech(&p)?;
             note_screen_names(&mut p, &context);
             p.begin_dictation(&context.into()).map_err(dictation_err)?
         };
@@ -918,7 +949,7 @@ impl FnSpeakEngine {
         let result = session.finish(&mut p);
         // On-screen names were for this dictation only.
         p.vocab.set_screen_names(&[]);
-        result.map(Dictation::from).map_err(dictation_err)
+        result.map(Dictation::from).map_err(|e| self.dictation_failed(&p, e))
     }
 
     /// Throw away the running dictation, if any.
@@ -1036,6 +1067,7 @@ impl FnSpeakEngine {
         #[cfg(feature = "capture")]
         let stt = capture::tap_stt(stt);
         self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).set_stt(stt);
+        self.local_speech.store(!matches!(speech, SpeechEngine::CloudOnly), Ordering::SeqCst);
         Ok(())
     }
 
@@ -1657,6 +1689,10 @@ impl FnSpeakEngine {
         if current.is_some() {
             return Err(FnSpeakError::Meeting("a meeting is already being recorded".into()));
         }
+        // Meetings are only ever transcribed here, never by FnSpeak Cloud.
+        if !self.has_local_speech() {
+            return Err(FnSpeakError::NeedsSpeechModel(MEETING.into()));
+        }
         let meeting = self.store().start_meeting(&title, calendar_event_id.as_deref(), &participants).map_err(storage_err)?;
         let transcriber = PipelineTranscriber { pipeline: self.pipeline.clone(), context: vocab_context(&meeting) };
         let listener: Arc<dyn SegmentListener> = Arc::new(ListenerSlot(self.listener.clone()));
@@ -1937,6 +1973,7 @@ fn source_name(s: vocab::Source) -> String {
 
 fn build_stt(speech: &SpeechEngine) -> Result<Box<dyn SttEngine>, FnSpeakError> {
     match speech {
+        SpeechEngine::CloudOnly => Ok(Box::new(NoSpeechModel)),
         #[cfg(feature = "whisper")]
         SpeechEngine::Whisper { model_path } => {
             Ok(Box::new(fnspeak_core::stt::WhisperEngine::load(fnspeak_core::stt::WhisperConfig::new(model_path)).map_err(setup_err)?))
@@ -1947,6 +1984,47 @@ fn build_stt(speech: &SpeechEngine) -> Result<Box<dyn SttEngine>, FnSpeakError> 
         }
         #[allow(unreachable_patterns)]
         other => Err(FnSpeakError::Setup(format!("{other:?} isn't compiled into this build"))),
+    }
+}
+
+/// The recognizer of an engine with no speech model: every transcription
+/// fails, so a dictation FnSpeak Cloud couldn't take fails too, rather than
+/// coming back empty.
+struct NoSpeechModel;
+
+impl SttEngine for NoSpeechModel {
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn transcribe(&mut self, _audio: &[f32], _hints: &fnspeak_core::stt::SttHints) -> Result<String, fnspeak_core::stt::SttError> {
+        Err(fnspeak_core::stt::SttError::Load("no speech model on this computer".into()))
+    }
+}
+
+/// `NeedsSpeechModel` codes of the engine's own.
+const NO_CLOUD: &str = "no_cloud";
+const MEETING: &str = "meeting";
+
+impl FnSpeakEngine {
+    /// Without a speech model here, a dictation can only go to FnSpeak Cloud.
+    fn check_speech(&self, p: &Pipeline) -> Result<(), FnSpeakError> {
+        if self.has_local_speech() || p.uses_host() {
+            Ok(())
+        } else {
+            Err(FnSpeakError::NeedsSpeechModel(NO_CLOUD.into()))
+        }
+    }
+
+    /// A failed dictation. Without a speech model here, a speech-to-text
+    /// failure can only be the stand-in after FnSpeak Cloud couldn't take
+    /// it: say why Cloud couldn't.
+    fn dictation_failed(&self, p: &Pipeline, e: fnspeak_core::pipeline::PipelineError) -> FnSpeakError {
+        if self.has_local_speech() || !matches!(e, fnspeak_core::pipeline::PipelineError::Stt(_)) {
+            return dictation_err(e);
+        }
+        let why = p.hosted.as_ref().filter(|_| p.uses_host()).map(|h| h.last_failure().map_or("offline", |f| f.code()));
+        FnSpeakError::NeedsSpeechModel(why.unwrap_or(NO_CLOUD).into())
     }
 }
 
@@ -2208,6 +2286,152 @@ mod tests {
         assert_eq!((again.title.as_str(), again.participants.clone()), ("Design review", vec!["Priya".to_string()]));
         assert!(matches!(engine.attach_meeting_calendar_event(9999, "e".into(), "t".into(), vec![], None), Err(FnSpeakError::Meeting(_))));
         engine.finish_meeting().ok();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn cloud_only(name: &str, mode: Mode) -> (Arc<FnSpeakEngine>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("fnspeak-ffi-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cloud = matches!(mode, Mode::Cloud).then(|| CloudConfig {
+            provider: CloudProvider::FnSpeak { base_url: "http://127.0.0.1:9/v1".into() },
+            api_key: Some("fst_test".into()),
+            model: "fnspeak".into(),
+            light_model: None,
+        });
+        let config = EngineConfig {
+            data_dir: dir.display().to_string(),
+            speech: SpeechEngine::CloudOnly,
+            mode,
+            local: None,
+            cloud,
+            speaker_model: None,
+        };
+        (FnSpeakEngine::new(config).expect("starts with no speech model"), dir)
+    }
+
+    /// Two seconds that rise and fall like talking, so they aren't taken for silence.
+    fn speech() -> Vec<f32> {
+        (0..32_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect()
+    }
+
+    fn needs_model(r: Result<impl std::fmt::Debug, FnSpeakError>) -> String {
+        match r {
+            Err(FnSpeakError::NeedsSpeechModel(code)) => code,
+            other => panic!("expected NeedsSpeechModel, got {other:?}"),
+        }
+    }
+
+    /// The FnSpeak server and speech host on one port, answering every
+    /// dictation with `answer`. No streaming, so dictations are uploaded.
+    fn fake_cloud(answer: &'static str) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let me = url.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let me = me.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).is_err() {
+                        return;
+                    }
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() || line == "\r\n" || line.is_empty() {
+                            break;
+                        }
+                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let reply = match path.as_str() {
+                        "/v1/dictate/pass" => format!(r#"{{"url":"{me}","pass":"p","expires_at":{}}}"#, now_ms() + 600_000),
+                        "/v1/dictate" => answer.to_string(),
+                        _ => "{}".to_string(),
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn an_engine_starts_without_a_speech_model() {
+        let (engine, dir) = cloud_only("no-model", Mode::FilterOnly);
+        assert!(!engine.has_local_speech());
+        // Everything that isn't audio works as usual.
+        assert!(engine.history(None, 10).unwrap().is_empty());
+        assert_eq!(engine.rule_text("hello there".into(), context()).unwrap().text.is_empty(), false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_cloud_a_dictation_fails_at_once() {
+        let (engine, dir) = cloud_only("no-cloud", Mode::FilterOnly);
+        let started = std::time::Instant::now();
+        assert_eq!(needs_model(engine.dictate(speech(), context())), NO_CLOUD);
+        assert_eq!(needs_model(engine.begin_dictation(context())), NO_CLOUD);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "fails fast");
+        assert!(engine.history(None, 10).unwrap().is_empty(), "nothing is written");
+        // Meetings are only transcribed here.
+        assert_eq!(needs_model(engine.start_meeting("Standup".into(), None, vec![])), MEETING);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_out_of_reach_says_so_instead_of_an_empty_transcript() {
+        let (engine, dir) = cloud_only("offline", Mode::Cloud);
+        engine
+            .set_cloud_dictation(Some(CloudDictation { server_url: "http://127.0.0.1:9".into(), token: "fst_test".into() }))
+            .unwrap();
+        assert_eq!(needs_model(engine.dictate(speech(), context())), "offline");
+        // A dictation transcribed as it's recorded fails the same way at the end.
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(speech()).unwrap();
+        assert_eq!(needs_model(engine.finish_dictation()), "offline");
+        assert!(engine.history(None, 10).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cloud_dictates_with_no_speech_model_and_keeps_history() {
+        let (engine, dir) = cloud_only("cloud", Mode::Cloud);
+        let url = fake_cloud(r#"{"text":"Hello there.","raw":"hello there","cleaned":true}"#);
+        engine.set_cloud_dictation(Some(CloudDictation { server_url: url, token: "fst_test".into() })).unwrap();
+        let d = engine.dictate(speech(), context()).unwrap();
+        assert_eq!((d.text.as_str(), d.cloud_fallback.as_deref()), ("Hello there.", None));
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(speech()).unwrap();
+        assert_eq!(engine.finish_dictation().unwrap().text, "Hello there.");
+        let history = engine.history(None, 10).unwrap();
+        assert_eq!(history.len(), 2, "written as normal");
+        assert_eq!(history[0].text, "Hello there.");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_speech_model_added_later_is_used_without_a_restart() {
+        let (engine, dir) = cloud_only("added", Mode::FilterOnly);
+        assert!(!engine.has_local_speech());
+        // Without a speech engine compiled in, the swap itself fails and nothing changes.
+        match engine.set_speech_engine(SpeechEngine::Whisper { model_path: "/nowhere.bin".into() }) {
+            Ok(()) => assert!(engine.has_local_speech()),
+            Err(_) => assert!(!engine.has_local_speech()),
+        }
+        engine.set_speech_engine(SpeechEngine::CloudOnly).unwrap();
+        assert!(!engine.has_local_speech());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

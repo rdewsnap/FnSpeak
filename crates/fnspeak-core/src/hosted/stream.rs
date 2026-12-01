@@ -147,6 +147,7 @@ impl HostedSpeech {
         match stream.finish(request, seconds) {
             Ok(answer) => {
                 log::debug!("cloud: streamed {seconds:.1} s, answer {} ms after release", released.elapsed().as_millis());
+                self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed = None;
                 Ok(answer)
             }
             Err(why) => {

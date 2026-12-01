@@ -157,6 +157,8 @@ struct Cache {
     woken: Option<Instant>,
     /// When the speech host last answered, or a request to it was started.
     host_seen: Option<Instant>,
+    /// Why the last dictation didn't go through, until one does.
+    failed: Option<HostedError>,
 }
 
 /// What recording start sends to the speech host.
@@ -367,6 +369,20 @@ impl HostedSpeech {
 
     /// Transcribe and clean 16 kHz mono audio on the host.
     pub fn dictate(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
+        let result = self.upload(audio, request);
+        self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed = result.as_ref().err().cloned();
+        result
+    }
+
+    /// Why the last dictation couldn't go through FnSpeak Cloud, or `None`
+    /// once one has. A streamed dictation that failed ends in an upload, so
+    /// this covers both. For a shell with no speech model of its own, which
+    /// has to say why a dictation was lost.
+    pub fn last_failure(&self) -> Option<HostedError> {
+        self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed.clone()
+    }
+
+    fn upload(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
         let boundary = format!("fnspeak-{:x}", now_ns());
         let body = multipart(&boundary, &wav(audio), &request.json());
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
@@ -1037,6 +1053,24 @@ mod tests {
         let c =
             HostedSpeech::new(HostedConfig { server_url: "http://127.0.0.1:9".into(), token: "t".into(), client: "mac".into() }).unwrap();
         assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::Offline));
+    }
+
+    #[test]
+    fn the_last_failure_is_kept_until_a_dictation_goes_through() {
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(502, r#"{"error":{}}"#), (200, ANSWER)]);
+        let c = client(&host);
+        assert_eq!(c.last_failure(), None);
+        assert!(c.dictate(&speech(), &request()).is_err());
+        assert_eq!(c.last_failure(), Some(HostedError::Status(502)));
+        assert!(c.dictate(&speech(), &request()).is_ok());
+        assert_eq!(c.last_failure(), None);
+
+        let offline =
+            HostedSpeech::new(HostedConfig { server_url: "http://127.0.0.1:9".into(), token: "t".into(), client: "mac".into() }).unwrap();
+        assert!(offline.dictate(&speech(), &request()).is_err());
+        assert_eq!(offline.last_failure().map(|e| e.code()), Some("offline"));
     }
 
     #[test]
