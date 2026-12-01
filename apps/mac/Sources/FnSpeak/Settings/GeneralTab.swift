@@ -60,8 +60,12 @@ struct GeneralTab: View {
                     Text("Large").tag("large")
                 }
                 Toggle("Show words as I speak", isOn: $prefs.showLiveWords)
-                    .disabled(prefs.overlayPosition == "hidden")
-                if prefs.overlayPosition != "hidden", prefs.showLiveWords {
+                    .disabled(prefs.overlayPosition == "hidden" || !engine.showsLiveWords)
+                if !engine.showsLiveWords {
+                    // Cloud sends the text once, at release: nothing to show before.
+                    Text("Not with FnSpeak Cloud yet. Words show as you speak when dictation runs on this Mac.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if prefs.overlayPosition != "hidden", prefs.showLiveWords {
                     Text("While you hold the key, the pill shows what it has heard, dimmed until it's sure. Your app gets the finished text once, when you let go.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
