@@ -47,12 +47,16 @@ final class MeetingDetector: NSObject {
     private weak var controller: MeetingController?
     private let prefs = Preferences.shared
     private var timer: Timer?
-    /// Calendar events already suggested, so each is offered once.
+    /// Calendar occurrences already suggested, so each is offered once.
+    /// Keyed by event and start: a repeating meeting keeps one id for every
+    /// occurrence, and tomorrow's must still be offered.
     private var suggested: Set<String> = []
     private var notificationsReady = false
     /// Checks in a row that looked like a call with nothing on the calendar.
     private var unscheduledChecks = 0
     private var offeredUnscheduled = false
+    /// The call off the calendar last offered, and when it was last seen.
+    private var lastUnscheduled: (name: String, seen: Date)?
 
     init(controller: MeetingController) {
         self.controller = controller
@@ -68,11 +72,18 @@ final class MeetingDetector: NSObject {
     }
 
     private func check() {
-        guard prefs.meetingAutoDetect, let controller, controller.phase == .idle else { return }
+        guard prefs.meetingAutoDetect, let controller else { return }
+        guard controller.phase == .idle else {
+            // Recording it counts as seeing it: after a long recording the call
+            // isn't offered as new the moment the mic goes quiet for a check.
+            if lastUnscheduled != nil { lastUnscheduled?.seen = Date() }
+            return
+        }
         if let event = MeetingCalendar.hasAccess ? MeetingCalendar.current() : nil {
             endUnscheduled()
-            guard !suggested.contains(event.id), let app = callAppInUse() else { return }
-            suggested.insert(event.id)
+            let occurrence = MeetingPromptDismissals.occurrenceKey(eventId: event.id, start: event.start)
+            guard !suggested.contains(occurrence), let app = callAppInUse() else { return }
+            suggested.insert(occurrence)
             // The pill offers it either way; the notification needs permission.
             controller.onCallDetected?(event)
             if notificationsReady {
@@ -91,15 +102,30 @@ final class MeetingDetector: NSObject {
             return endUnscheduled()
         }
         unscheduledChecks += 1
-        guard unscheduledChecks == 2 else { return }
-        offeredUnscheduled = true
         let now = Date()
+        let title = "\(app) call"
+        guard unscheduledChecks == 2 else {
+            if unscheduledChecks > 2, lastUnscheduled?.name == title { lastUnscheduled?.seen = now }
+            return
+        }
+        offeredUnscheduled = true
+        // The mic went quiet for a check and the call came back: the same
+        // call, so no second notification for it.
+        let returning = Self.isReturningCall(title, last: lastUnscheduled, at: now)
+        lastUnscheduled = (title, now)
         let id = "call-\(Int(now.timeIntervalSince1970))"
-        controller.onCallDetected?(MeetingCalendar.Event(id: id, title: "\(app) call", attendees: [], start: now,
+        controller.onCallDetected?(MeetingCalendar.Event(id: id, title: title, attendees: [], start: now,
                                                          end: now.addingTimeInterval(4 * 3600)))
-        if notificationsReady {
+        if notificationsReady, !returning {
             suggest(id: id, body: "\(app) looks like a call. FnSpeak can transcribe it and write a summary.")
         }
+    }
+
+    /// Whether a call off the calendar noticed now is the one last offered,
+    /// back after dropping out for a check or two.
+    static func isReturningCall(_ title: String, last: (name: String, seen: Date)?, at now: Date) -> Bool {
+        guard let last, last.name == title else { return false }
+        return now.timeIntervalSince(last.seen) <= MeetingPromptDismissals.callGap
     }
 
     /// The call is over, or never was one: stop offering it.
