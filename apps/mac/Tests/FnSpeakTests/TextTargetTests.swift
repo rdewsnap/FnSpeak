@@ -56,9 +56,10 @@ final class TextTargetTests: XCTestCase {
         XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: finder), .nothing)
     }
 
-    func testNoFocusElsewhereIsUnknown() {
-        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: electron), .unknown)
-        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: nil), .unknown)
+    /// Nothing reports focus at all: ⌘V has nowhere known to go, in any app.
+    func testNoFocusElsewhereIsUnreadable() {
+        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: electron), .unreadable)
+        XCTAssertEqual(TextInserter.classify(role: nil, editableText: false, appId: nil), .unreadable)
     }
 
     func testFinderStillTakesTextInItsFields() {
@@ -83,7 +84,20 @@ final class TextTargetTests: XCTestCase {
         XCTAssertEqual(TextInserter.delivery(started: .field, now: .unknown, sameApp: true), .card)
     }
 
-    /// Can't tell: paste, and keep a copy one click away.
+    /// Focus couldn't be read (no Accessibility, the query failed, nothing
+    /// focused): never claim a paste, show the card with the text copied.
+    func testUnreadableFocusShowsTheCard() {
+        XCTAssertEqual(TextInserter.delivery(started: .unknown, now: .unreadable, sameApp: true), .card)
+        XCTAssertEqual(TextInserter.delivery(started: .field, now: .unreadable, sameApp: false), .card)
+        XCTAssertEqual(TextInserter.delivery(started: .unreadable, now: .unreadable, sameApp: true), .card)
+    }
+
+    func testWithoutAccessibilityFocusIsUnreadable() {
+        XCTAssertEqual(TextInserter.target(trusted: false), .unreadable)
+    }
+
+    /// A vague element in an app that says little (an Electron editor):
+    /// paste, and keep a copy one click away.
     func testUnknownPastesAndOffersACopy() {
         XCTAssertEqual(TextInserter.delivery(started: .unknown, now: .unknown, sameApp: true), .pasteOfferingCopy)
         XCTAssertEqual(TextInserter.delivery(started: .field, now: .unknown, sameApp: false), .pasteOfferingCopy)

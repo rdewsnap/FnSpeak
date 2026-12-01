@@ -7,7 +7,8 @@ import SwiftUI
 /// When a dictation had nowhere to go, the pill opens up into a card where
 /// it sits: the cleaned-up text, a button to copy it and one to keep it as a
 /// note. It's drawn in the pill's own window, which never takes focus, so
-/// clicking into a field and pasting works straight away.
+/// clicking into a field and pasting works straight away. The text is on the
+/// clipboard as soon as the card opens, so ⌘V works without the button.
 final class CopyBar {
     final class Model: ObservableObject {
         @Published var text = ""
@@ -41,7 +42,8 @@ final class CopyBar {
         token += 1
         let current = token
         model.text = text
-        model.copied = false
+        Self.putOnClipboard(text)
+        model.copied = true
         model.note = .idle
         overlay.showCard(model)
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.lifetime) { [weak self] in
@@ -55,11 +57,14 @@ final class CopyBar {
     }
 
     private func copy() {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(model.text, forType: .string)
+        Self.putOnClipboard(model.text)
         model.copied = true
         hideSoon()
+    }
+
+    static func putOnClipboard(_ text: String, pasteboard: NSPasteboard = .general) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
     }
 
     private func addToNotes() {

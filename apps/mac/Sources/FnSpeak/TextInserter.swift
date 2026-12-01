@@ -22,7 +22,13 @@ enum TextInserter {
         case nothing
         /// Can't tell. Plenty of apps say little through Accessibility, so
         /// this is pasted into, with a way to copy the text if it went nowhere.
+        /// Only for a focused element with a vague role (an Electron editor
+        /// before its app describes it).
         case unknown
+        /// Focus couldn't be read at all: no Accessibility (and then ⌘V
+        /// can't be pressed either), the query failed, or nothing reports
+        /// focus. There's no known place for the text, so it goes on the card.
+        case unreadable
     }
 
     /// What to do with a finished dictation.
@@ -48,16 +54,19 @@ enum TextInserter {
     static let describesItself: Set<String> = ["com.apple.finder", "com.apple.systempreferences"]
 
     /// Whether there is somewhere for the text to go. Errs towards `.unknown`.
-    static func target() -> Target {
-        guard AXIsProcessTrusted() else { return .unknown }
+    static func target(trusted: Bool = AXIsProcessTrusted()) -> Target {
+        // Without Accessibility neither the focus nor a pasted ⌘V gets
+        // through: a blind paste here went nowhere and still said Pasted.
+        guard trusted else { return .unreadable }
         let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         var raw: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
         guard result == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else {
-            // Only a plain "nothing has focus" counts; a busy app that timed
-            // out may well have a text box focused.
+            // A plain "nothing has focus", or a query that failed (a busy
+            // app that timed out): either way there's no known text box.
             let nothingFocused = result == .noValue || result == .success
-            return nothingFocused ? classify(role: nil, editableText: false, appId: frontmost) : .unknown
+            if !nothingFocused { Log.debug("Text target: focus query failed (AX error \(result.rawValue))") }
+            return nothingFocused ? classify(role: nil, editableText: false, appId: frontmost) : .unreadable
         }
         // swiftlint:disable:next force_cast
         let element = raw as! AXUIElement
@@ -66,7 +75,7 @@ enum TextInserter {
             ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? frontmost : frontmost
         var roleRaw: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleRaw)
-        guard let role = roleRaw as? String else { return .unknown }
+        guard let role = roleRaw as? String else { return .unreadable }
         return classify(role: role, editableText: !textRoles.contains(role) && hasEditableText(element), appId: appId)
     }
 
@@ -89,7 +98,7 @@ enum TextInserter {
     /// the frontmost app when there is none).
     static func classify(role: String?, editableText: Bool, appId: String?) -> Target {
         let plain = appId.map(describesItself.contains) ?? false
-        guard let role else { return plain ? .nothing : .unknown }
+        guard let role else { return plain ? .nothing : .unreadable }
         if textRoles.contains(role) || editableText { return .field }
         if vagueRoles.contains(role) { return plain ? .nothing : .unknown }
         return .nothing
@@ -103,7 +112,7 @@ enum TextInserter {
     static func delivery(started: Target, now: Target, sameApp: Bool) -> Delivery {
         switch now {
         case .field: return .paste
-        case .nothing: return .card
+        case .nothing, .unreadable: return .card
         case .unknown: return started == .field && sameApp ? .card : .pasteOfferingCopy
         }
     }

@@ -1164,9 +1164,15 @@ private struct PillView: View {
                 PillSpinner(scale: model.scale)
                 Text("Cleaning up")
             case .pasted:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Pasted")
-                if model.pastedCopy { pastedCopyButton }
+                if model.pastedCopy {
+                    // Pasted blind into an app that doesn't say what has
+                    // focus: don't claim it landed.
+                    Text("Sent, if there was a text box")
+                    pastedCopyButton
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Pasted")
+                }
             case .message(let text):
                 Text(text).lineLimit(2)
             case .error(let text):
