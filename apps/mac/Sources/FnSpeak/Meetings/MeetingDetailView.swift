@@ -9,6 +9,7 @@ struct MeetingDetailView: View {
     @ObservedObject var controller: MeetingController
     @ObservedObject private var prefs = Preferences.shared
     @ObservedObject private var downloader = ModelDownloader.shared
+    @ObservedObject private var account = AccountController.shared
     @State var meeting: Meeting
     @State private var resummarizing = false
     @State private var confirmDelete = false
@@ -225,37 +226,77 @@ struct MeetingDetailView: View {
         }
     }
 
+    /// Everything that takes the meeting out of the app sits under one
+    /// Export menu, so the row stays three controls wide and never wraps.
     private var actions: some View {
         HStack(spacing: 8) {
-            Button("Copy summary") { copy(meeting.summaryMd ?? "", label: "Summary") }
-                .disabled((meeting.summaryMd ?? "").isEmpty)
-            Button("Copy transcript") { copy(MeetingController.transcriptText(meeting), label: "Transcript") }
-            Button("Export Markdown…") { controller.export(meeting) }
-            Button("Send to Apple Notes") {
-                problem = nil
-                controller.sendToAppleNotes(meeting) { result in
-                    switch result {
-                    case .success: flash("Sent to Notes")
-                    case .failure(let error): problem = MeetingController.message(for: error)
-                    }
-                }
-            }
-            .help("Copy the summary and action items into Apple Notes")
-            ShareWithTeamMenu(kind: .meeting, localId: meeting.id).fixedSize()
-            if let copied {
-                Text(copied).font(.callout).foregroundStyle(.secondary).transition(.opacity)
-            }
-            Spacer()
+            exportMenu
+            Spacer(minLength: 8)
             if resummarizing {
                 ProgressView().controlSize(.small)
             }
-            Button("Re-summarize", action: resummarize).disabled(resummarizing)
+            Button("Re-summarize", action: resummarize)
+                .disabled(resummarizing)
+                .lineLimit(1)
+                .fixedSize()
             Button(role: .destructive) { confirmDelete = true } label: { Image(systemName: "trash") }
                 .help("Delete this meeting")
         }
+        // "Summary copied" and the like float just above the row, so they
+        // never push the buttons around.
+        .overlay(alignment: .topLeading) {
+            if let copied {
+                Text(copied)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(.regularMaterial))
+                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1))
+                    .offset(y: -34)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            Section("Copy") {
+                Button("Copy summary") { copy(meeting.summaryMd ?? "", label: "Summary") }
+                    .disabled((meeting.summaryMd ?? "").isEmpty)
+                Button("Copy transcript") { copy(MeetingController.transcriptText(meeting), label: "Transcript") }
+            }
+            Section("Save and send") {
+                Button("Export Markdown…") { controller.export(meeting) }
+                Button("Send to Apple Notes", action: sendToAppleNotes)
+            }
+            // Who on the team can see it, when signed in, syncing and on a team.
+            if account.isSignedIn, prefs.syncEnabled, !account.sharedTeams.isEmpty {
+                Section("Share") {
+                    ShareWithTeamMenu(kind: .meeting, localId: meeting.id)
+                }
+            }
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .help("Copy, export or send this meeting")
     }
 
     // MARK: - Actions
+
+    private func sendToAppleNotes() {
+        problem = nil
+        controller.sendToAppleNotes(meeting) { result in
+            switch result {
+            case .success: flash("Sent to Notes")
+            case .failure(let error): problem = MeetingController.message(for: error)
+            }
+        }
+    }
 
     private func copy(_ text: String, label: String) {
         NSPasteboard.general.clearContents()
