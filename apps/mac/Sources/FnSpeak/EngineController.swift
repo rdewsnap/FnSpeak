@@ -87,6 +87,13 @@ final class EngineController: ObservableObject {
         prefs.usesCloud && cloudDictation() == nil ? "Sign in to use FnSpeak Cloud. Dictating on this Mac until then." : nil
     }
 
+    /// Whether the pill can show words while the user talks. FnSpeak Cloud
+    /// can't: the audio is streamed to the host, which sends back one
+    /// answer at release and no words before it (see the core's
+    /// `hosted/stream.rs`), so a Cloud dictation has nothing to show until
+    /// it's done. Settings shouldn't offer live words while this is false.
+    var showsLiveWords: Bool { cloudDictation() == nil }
+
     /// Where dictation runs, for the log.
     private var placeLabel: String {
         if prefs.usesCloud { return cloudDictation() == nil ? "FnSpeak Cloud, signed out" : "FnSpeak Cloud" }
@@ -169,6 +176,7 @@ final class EngineController: ObservableObject {
     /// words heard so far on the main thread whenever they change.
     func beginDictation(context: Context, onLive: ((LiveText) -> Void)? = nil) -> (([Float]) -> Void)? {
         guard let engine else { return nil }
+        let onLive = showsLiveWords ? onLive : nil
         // Read per dictation so the setting applies without a reload.
         let inParts = prefs.cleanWhileTalking
         let send = prefs.allowSendCommand
