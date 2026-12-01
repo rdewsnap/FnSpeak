@@ -230,7 +230,7 @@ private struct WordPackChoices: View {
     }
 
     private func label(_ row: WordPackRow) -> Text {
-        Text("Fix names from the \(row.title) list") + Text("  \(row.entries) names").foregroundColor(.secondary)
+        Text(WordPackLabel.title(id: row.id, title: row.title)) + Text("  \(row.entries) names").foregroundColor(.secondary)
     }
 
     @ViewBuilder
@@ -238,7 +238,7 @@ private struct WordPackChoices: View {
         let cell = Self.cell(row, platform.key)
         if cell.notApplicable {
             Text("–").foregroundStyle(.tertiary)
-                .help("The \(row.title) list isn't for \(platform.name).")
+                .help("This list isn't for \(platform.name).")
         } else {
             Toggle("", isOn: Binding(get: { cell.isOn }, set: { engine.setWordPack(row.id, platform: platform.key, enabled: $0) }))
                 .toggleStyle(.checkbox)
@@ -249,7 +249,7 @@ private struct WordPackChoices: View {
 
     private func tip(_ row: WordPackRow, _ platform: Platform, _ cell: WordPackCell) -> String {
         let place = platform.key == engine.ownPlatform ? "this Mac" : platform.place
-        var text = "Fix names from the \(row.title) list on \(place)"
+        var text = "\(WordPackLabel.title(id: row.id, title: row.title)) on \(place)"
         if case .`default`(let enabled) = cell {
             text += enabled ? " (on unless you turn it off)" : " (off unless you turn it on)"
         }
@@ -275,6 +275,18 @@ private extension WordPackCell {
         switch self {
         case .notApplicable: return false
         case .`default`(let enabled), .chosen(let enabled): return enabled
+        }
+    }
+}
+
+/// What a word pack's switch says. The pack files name the shipped list
+/// "Phone apps", but it is every app and service name people say, from
+/// DoorDash to Slack, and it fixes them in any dictation on any device.
+enum WordPackLabel {
+    static func title(id: String, title: String) -> String {
+        switch id {
+        case "phone-apps": return "Fix app and service names"
+        default: return "Fix names from the \(title) list"
         }
     }
 }
