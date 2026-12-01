@@ -24,6 +24,8 @@
 #   SIGN_ID    codesign identity (default "-", ad-hoc)
 #   OUT_DIR    where FnSpeak.app is written (default build/, or
 #              build-developer/ for the developer build)
+#   FNSPEAK_ICON_COMPOSER  1 to also compile Support/Icon/AppIcon.icon into
+#              Assets.car (needs Xcode 26; see apps/mac/Support/Icon/ICON-COMPOSER.md)
 #
 # A signed, notarized customer DMG for a tester (needs a Developer ID
 # certificate and notary login; notarizing uploads the app to Apple):
@@ -148,6 +150,31 @@ assemble_bundle() {
     /usr/libexec/PlistBuddy -c "Add :FnSpeakBuildFlavor string $FNSPEAK_BUILD" "$OUT/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :FnSpeakCommit string $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" "$OUT/Contents/Info.plist"
     cp "$APP_SRC/Support/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
+    # Opt-in Liquid Glass icon for macOS 26: compile the Icon Composer file
+    # into Assets.car and point CFBundleIconName at it. Needs Xcode 26's actool;
+    # older Xcode skips it and the icns above is the only icon. Once set,
+    # Assets.car wins on every macOS version, so look at it on 15 as well.
+    if [[ "${FNSPEAK_ICON_COMPOSER:-0}" == 1 ]]; then
+        local actool_major
+        actool_major="$(xcrun actool --version --output-format human-readable-text 2>/dev/null \
+            | awk '/short-bundle-version/ {split($2, v, "."); print v[1]}')"
+        if [[ "${actool_major:-0}" -ge 26 ]]; then
+            local icon_work
+            icon_work="$(mktemp -d)"
+            cp -R "$APP_SRC/Support/Icon/AppIcon.icon" "$icon_work/"
+            xcrun actool "$icon_work/AppIcon.icon" --compile "$icon_work" \
+                --app-icon AppIcon --include-all-app-icons \
+                --platform macosx --target-device mac --minimum-deployment-target 14.0 \
+                --enable-on-demand-resources NO --development-region en \
+                --output-partial-info-plist "$icon_work/partial.plist" \
+                --output-format human-readable-text --warnings --errors
+            cp "$icon_work/Assets.car" "$OUT/Contents/Resources/Assets.car"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$OUT/Contents/Info.plist"
+            rm -rf "$icon_work"
+        else
+            echo "warning: FNSPEAK_ICON_COMPOSER=1 needs Xcode 26 (actool ${actool_major:-missing}); shipping the icns only" >&2
+        fi
+    fi
     # Other companies' logos; a fork may drop the folder (see its README).
     if compgen -G "$APP_SRC/Support/Logos/*.png" >/dev/null; then cp "$APP_SRC"/Support/Logos/*.png "$OUT/Contents/Resources/"; fi
     cp "$LIBS"/*.dylib "$OUT/Contents/Frameworks/"

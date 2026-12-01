@@ -1,0 +1,27 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.12157,0.11373,0.10196,1.00000"
+  },
+  "groups" : [
+    {
+      "name" : "Legend",
+      "layers" : [
+        {
+          "name" : "fn",
+          "image-name" : "2-fn.svg"
+        },
+        {
+          "name" : "quotes",
+          "image-name" : "1-quotes.svg"
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}
