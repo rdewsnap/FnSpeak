@@ -4,8 +4,53 @@
 import AVFoundation
 import SwiftUI
 
+/// The first-run steps, in order. The hotkey is picked before the try-it
+/// box, which comes last so onboarding ends on a working dictation.
+enum OnboardingStep: Int, CaseIterable {
+    case permissions, cleanup, models, hotkey, tryIt
+
+    var title: String {
+        switch self {
+        case .permissions: return "Welcome to FnSpeak"
+        case .cleanup: return "How should it clean up?"
+        case .models: return "Get the models"
+        case .hotkey: return "Pick your hotkey"
+        case .tryIt: return "Try it"
+        }
+    }
+}
+
+/// Which models the onboarding download step asks for.
+enum OnboardingModels {
+    /// The setup choices onboarding offers. "Filter only" is no longer one;
+    /// it still works for anyone who already has it set.
+    static let choices = ["local", "cloud"]
+
+    /// What still has to be downloaded for a setup choice, in the order shown.
+    ///
+    /// FnSpeak Cloud does the speech and cleanup, but the engine can't start
+    /// without a speech model on this Mac (EngineController.makeConfig), so
+    /// Cloud still lists it. The cleanup and summary models are only for
+    /// running on this Mac; the speaker model only for meetings.
+    static func needed(choice: String, recordsMeetings: Bool,
+                       isPresent: (ModelDownloader.Item) -> Bool,
+                       lacksSummaryModel: Bool) -> [ModelDownloader.Item] {
+        var needed: [ModelDownloader.Item] = []
+        if !isPresent(.whisper) { needed.append(.whisper) }
+        if choice == "local", !isPresent(.cleanup) { needed.append(.cleanup) }
+        if recordsMeetings {
+            if !isPresent(.speakers) { needed.append(.speakers) }
+            // The cleanup download is a general model and writes summaries
+            // itself. Only a Mac that already has a cleanup-only model
+            // needs a second one for them.
+            if choice == "local", lacksSummaryModel { needed.append(.general) }
+        }
+        return needed
+    }
+}
+
 /// First run: permissions, the cleanup mode picked from the hardware check,
-/// the model downloads if any are needed, a try-it box, then the hotkey.
+/// the model downloads if any are needed, the hotkey, then a try-it box.
 struct OnboardingView: View {
     @ObservedObject var prefs = Preferences.shared
     @ObservedObject var engine: EngineController
@@ -17,24 +62,12 @@ struct OnboardingView: View {
     /// The step to open on; only the snapshot tool starts anywhere but the first.
     var startAt = 0
 
-    private enum Step: Int, CaseIterable {
-        case permissions, cleanup, models, tryIt, hotkey
-
-        var title: String {
-            switch self {
-            case .permissions: return "Welcome to FnSpeak"
-            case .cleanup: return "How should it clean up?"
-            case .models: return "Get the models"
-            case .tryIt: return "Try it"
-            case .hotkey: return "Pick your hotkey"
-            }
-        }
-    }
+    private typealias Step = OnboardingStep
 
     @State private var step = Step.permissions
     @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var axGranted = ContextReader.requestAccessibility(prompt: false)
-    @State private var choice = "filterOnly"
+    @State private var choice = "local"
     /// Meetings need models that dictation doesn't, so they're only fetched
     /// for someone who says they'll record meetings.
     @State private var recordsMeetings = false
@@ -55,8 +88,8 @@ struct OnboardingView: View {
                 case .permissions: permissions
                 case .cleanup: cleanup
                 case .models: models
-                case .tryIt: tryIt
                 case .hotkey: hotkey
+                case .tryIt: tryIt
                 }
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -98,15 +131,13 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(String(format: "This Mac has %.0f GB of memory.", hardware.totalMemoryGb)).foregroundStyle(.secondary)
             Picker("", selection: $choice) {
-                Text("Local model — everything stays on this Mac").tag("local")
-                Text("FnSpeak Cloud — fast on any Mac; your audio is sent to FnSpeak Cloud").tag("cloud")
-                Text("Filter only — instant, removes ums and stutters").tag("filterOnly")
+                ForEach(OnboardingModels.choices, id: \.self) { Text(Self.label(for: $0)).tag($0) }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
             .onChange(of: choice) { shownModels = [] }
             if choice == "cloud" {
-                Text("Needs a FnSpeak account: sign in under Settings → Account. Until then FnSpeak runs on this Mac with Filter only.")
+                Text("Needs a FnSpeak account: sign in under Settings → Account. Until then FnSpeak runs on this Mac.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             Text("You can change this any time in Settings.").font(.callout).foregroundStyle(.secondary)
@@ -119,20 +150,17 @@ struct OnboardingView: View {
         }
     }
 
+    private static func label(for choice: String) -> String {
+        choice == "cloud"
+            ? "FnSpeak Cloud: fast on any Mac. Your audio is sent to FnSpeak Cloud."
+            : "Local model: everything stays on this Mac"
+    }
+
     /// What still has to be downloaded for the chosen setup.
-    private var neededModels: [(item: ModelDownloader.Item, note: String)] {
+    private var neededModels: [ModelDownloader.Item] {
         _ = downloader.revision
-        var needed: [(ModelDownloader.Item, String)] = []
-        if !ModelDownloader.Item.whisper.isPresent { needed.append((.whisper, Self.note(for: .whisper))) }
-        if choice == "local", !ModelDownloader.Item.cleanup.isPresent { needed.append((.cleanup, Self.note(for: .cleanup))) }
-        if recordsMeetings {
-            if !ModelDownloader.Item.speakers.isPresent { needed.append((.speakers, Self.note(for: .speakers))) }
-            // The cleanup download is a general model and writes summaries
-            // itself. Only a Mac that already has a cleanup-only model
-            // needs a second one for them.
-            if choice == "local", ModelLocator.lacksSummaryModel { needed.append((.general, Self.note(for: .general))) }
-        }
-        return needed
+        return OnboardingModels.needed(choice: choice, recordsMeetings: recordsMeetings,
+                                       isPresent: \.isPresent, lacksSummaryModel: ModelLocator.lacksSummaryModel)
     }
 
     private static func note(for item: ModelDownloader.Item) -> String {
@@ -152,7 +180,10 @@ struct OnboardingView: View {
 
     private var models: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("FnSpeak runs its models on this Mac, so they're downloaded once, now. Your voice never leaves the machine.")
+            Text(choice == "cloud"
+                 ? "FnSpeak Cloud does the work, but the app still needs the speech model on this Mac to start. It's also used when the cloud can't be reached."
+                 : "FnSpeak runs its models on this Mac, so they're downloaded once, now. Your voice never leaves the machine.")
+                .fixedSize(horizontal: false, vertical: true)
             GroupBox {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(shownModels) { ModelDownloadRow(item: $0, note: Self.note(for: $0)) }
@@ -166,7 +197,7 @@ struct OnboardingView: View {
         }
         .onAppear {
             // Fixed when the step opens, so a row stays (ticked) after its download finishes.
-            if shownModels.isEmpty { shownModels = neededModels.map(\.item) }
+            if shownModels.isEmpty { shownModels = neededModels }
         }
     }
 
@@ -222,10 +253,7 @@ struct OnboardingView: View {
                 }
             }
             Spacer()
-            if step == .tryIt && practice.isEmpty {
-                Button("Skip") { move(by: 1) }
-            }
-            if step == .hotkey {
+            if step == Step.allCases.last {
                 Button("Start dictating") {
                     prefs.applySetupChoice(choice)
                     prefs.onboarded = true
