@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The calendar event a call was last noticed during.
     private var detectedCall: MeetingCalendar.Event?
     /// Meetings whose pill prompt was used or waved away.
-    private var dismissedPrompts = Set<String>()
+    private var dismissedPrompts = MeetingPromptDismissals()
     private let editWatcher = EditWatcher()
     #if FNSPEAK_CAPTURE
     private lazy var capture = CaptureController { [overlay] in overlay.show(.message($0)) }
@@ -663,7 +663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
         case .joinAndTranscribe, .transcribe:
             guard meetings.canStart else { return }
-            dismissedPrompts.insert(meeting.id)
+            dismissedPrompts.dismiss(.of(meeting), at: Date())
             if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
             meetings.requestStart(title: meeting.title)
             updateMeetingPrompt()
@@ -675,34 +675,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateMeetingPrompt() {
         // "in 9 min" counts down here too.
         updateAgenda()
+        let now = Date()
+        // A closed call stays closed while it's still detected, a recording of it included
+        // (see MeetingPromptDismissals).
+        if let call = detectedCall, call.end > now { dismissedPrompts.seen(.of(call), at: now) }
         guard meetings.phase == .idle else { return overlay.setMeetingPrompt(nil) }
-        if let call = detectedCall, call.end > Date(), !dismissedPrompts.contains(call.id) {
+        if let call = detectedCall, call.end > now, dismissedPrompts.shouldShow(.of(call), at: now) {
             // The icon of what the call is in: the service a call off the calendar is
             // named after, or the call link on the calendar event (never its title).
             let icon = JoinLink.serviceNamedInCall(id: call.id, title: call.title).flatMap(JoinLink.icon(forService:))
                 ?? UpcomingMeetings.shared.meetings.first { $0.id.hasPrefix(call.id + "@") }?.serviceIcon
             let prompt = Overlay.MeetingPrompt(id: call.id, title: call.title, when: "", action: "Record", detected: true, icon: icon)
             return overlay.setMeetingPrompt(prompt, action: { [weak self] in
-                self?.dismissedPrompts.insert(call.id)
+                self?.dismissedPrompts.dismiss(.of(call), at: Date())
                 self?.meetings.requestStart(title: call.title)
                 self?.updateMeetingPrompt()
             }, dismiss: { [weak self] in
-                self?.dismissedPrompts.insert(call.id)
+                self?.dismissedPrompts.dismiss(.of(call), at: Date())
                 self?.updateMeetingPrompt()
             })
         }
-        guard let next = UpcomingMeetings.shared.next, !dismissedPrompts.contains(next.id),
+        guard let next = UpcomingMeetings.shared.next, dismissedPrompts.shouldShow(.of(next), at: now),
               next.isNow() || next.start.timeIntervalSinceNow <= 10 * 60 else { return overlay.setMeetingPrompt(nil) }
         let prompt = Overlay.MeetingPrompt(id: next.id, title: next.title, when: next.when(),
                                            action: next.joinURL == nil ? "Record" : "Join and Record", detected: false,
                                            icon: next.serviceIcon, service: next.service)
         overlay.setMeetingPrompt(prompt, action: { [weak self] in
-            self?.dismissedPrompts.insert(next.id)
+            self?.dismissedPrompts.dismiss(.of(next), at: Date())
             if let url = next.joinURL { NSWorkspace.shared.open(url) }
             self?.meetings.requestStart(title: next.title)
             self?.updateMeetingPrompt()
         }, dismiss: { [weak self] in
-            self?.dismissedPrompts.insert(next.id)
+            self?.dismissedPrompts.dismiss(.of(next), at: Date())
             self?.updateMeetingPrompt()
         })
     }
