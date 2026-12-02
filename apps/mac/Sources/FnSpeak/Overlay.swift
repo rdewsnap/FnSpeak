@@ -94,6 +94,12 @@ final class Overlay {
 
     /// The words a dictation has heard so far, cut to the end of what was
     /// said so the pill stays a line or two however long it runs.
+    /// How the listening pill widens for new words: slow, with no bounce.
+    static let pillGrowth = Animation.spring(response: 0.62, dampingFraction: 1)
+    /// How new words appear: a soft fade that starts a beat after the pill
+    /// begins to make room, so the pill is always ahead of its text.
+    static let wordsFade = Animation.easeInOut(duration: 0.5).delay(0.12)
+
     struct LiveWords: Equatable {
         /// About two lines of the pill at its widest.
         static let limit = 120
@@ -916,6 +922,7 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
 
 private struct PillView: View {
     @ObservedObject var model: Overlay.Model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The idle pill is open as a menu.
     @State private var expanded: Bool
     @State private var hoverToken = 0
@@ -1302,10 +1309,10 @@ private struct PillView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
         .padding(Overlay.edgeInset)
         .animation(.easeOut(duration: 0.12), value: model.state)
-        // The pill's width follows the words as they come. A spring with no
-        // bounce keeps its speed when the next word lands mid-move, so a run
-        // of words reads as one glide and not a series of steps.
-        .animation(.spring(response: 0.38, dampingFraction: 1), value: model.live)
+        // The pill's width follows the words as they come. A slow spring with
+        // no bounce keeps its speed when the next word lands mid-move, so a
+        // run of words reads as one unhurried glide and not a series of steps.
+        .animation(reduceMotion ? nil : Overlay.pillGrowth, value: model.live)
     }
 }
 
@@ -1378,8 +1385,12 @@ extension PillView {
             .multilineTextAlignment(.leading)
             // The pill leads and the words follow: the text is laid out at its
             // full width at once (so it never wraps while the width catches
-            // up) but shows only as far as the pill has grown.
-            .contentTransition(.identity)
+            // up) but shows only as far as the pill has grown. New words fade
+            // in a beat after the pill starts to make room, and a word going
+            // from dimmed to settled changes colour quietly; the words already
+            // there hold still.
+            .contentTransition(reduceMotion ? .identity : .interpolate)
+            .animation(reduceMotion ? nil : Overlay.wordsFade, value: live)
             .fixedSize(horizontal: oneLine, vertical: true)
             .frame(width: layout.textWidth, alignment: .leading)
             .clipped()
