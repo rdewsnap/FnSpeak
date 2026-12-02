@@ -7,18 +7,37 @@ import SwiftUI
 /// list, the recorder for a custom key, and how a press behaves.
 struct HotkeyChooser: View {
     @ObservedObject var prefs = Preferences.shared
+    /// Open with the recorder already listening for a custom key, the
+    /// hotkey unchanged until one is pressed.
+    var recordAtOnce = false
     private var fnDoesSomethingElse: Bool { FnKeySetting.doesSomethingElse }
+    /// The recorder is shown for a new key without switching to Custom
+    /// first, which would make the old custom key live before one is pressed.
+    @State private var recordingNewKey = false
 
     var body: some View {
         KitPicker("Dictate with", selection: $prefs.hotkeyPreset, width: 230) {
             ForEach(HotkeyPreset.allCases) { Text($0.label).tag($0.rawValue) }
         }
-        if prefs.hotkeyPreset == HotkeyPreset.custom.rawValue {
+        if prefs.hotkeyPreset == HotkeyPreset.custom.rawValue || recordingNewKey || recordAtOnce {
             LabeledContent("Shortcut") {
-                HotkeyRecorder(hotkey: prefs.customHotkey) { prefs.useRecordedHotkey($0) }
+                HotkeyRecorder(hotkey: prefs.customHotkey, startsRecording: recordingNewKey || recordAtOnce,
+                               onStop: { recordingNewKey = false }) {
+                    recordingNewKey = false
+                    prefs.useRecordedHotkey($0)
+                }
+            }
+        }
+        if case .on(let entry) = shortcutConflict {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(HotkeyChooser.conflictText(hotkey: prefs.hotkey, entry: entry), systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Keyboard Settings") { FnKeySetting.openSettings() }
             }
         }
         if prefs.hotkeyPreset == HotkeyPreset.fn.rawValue {
+            FnMissingNotice(prefs: prefs) { recordingNewKey = true }
             Toggle("Keep Fn for dictation", isOn: $prefs.keepFnKey)
             if prefs.keepFnKey {
                 Text("While FnSpeak is running, a tap of Fn won't open the emoji picker or switch keyboards. Quit FnSpeak and Fn goes back to what it did.")
@@ -42,6 +61,18 @@ struct HotkeyChooser: View {
             Text("Both").tag("both")
         }
         Text(styleHelp).font(.callout).foregroundStyle(.secondary)
+    }
+
+    /// Read when the view draws, which a change of hotkey causes.
+    private var shortcutConflict: SymbolicHotkeys.Conflict { SymbolicHotkeys.conflict(for: prefs.hotkey) }
+
+    static func conflictText(hotkey: Hotkey, entry: SymbolicHotkeys.Entry) -> String {
+        // A shortcut missing from the settings file is assumed to be as
+        // macOS ships it, so that is said with less certainty.
+        let uses = entry.isDefault
+            ? "macOS uses \(hotkey.displayName) to \(entry.name) unless that shortcut has been turned off"
+            : "macOS also uses \(hotkey.displayName) to \(entry.name), and that shortcut is on"
+        return "\(uses), so a press can do both. Pick another key, or turn the shortcut off in Keyboard Settings → Keyboard Shortcuts."
     }
 
     private var styleHelp: String {

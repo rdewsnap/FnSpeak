@@ -115,6 +115,9 @@ struct OnboardingView: View {
     @State private var startedHere: Set<ModelDownloader.Item> = []
     @ObservedObject private var downloader = ModelDownloader.shared
     @FocusState private var practiceFocused: Bool
+    /// Custom… was picked in the try-it box: the hotkey step opens with
+    /// the recorder listening.
+    @State private var recordCustomKey = false
 
     private let poll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -263,6 +266,12 @@ struct OnboardingView: View {
                 .lineLimit(3...5)
                 .textFieldStyle(.roundedBorder)
                 .focused($practiceFocused)
+            if practice.isEmpty {
+                FnMissingNotice(prefs: prefs, fallback: 15) {
+                    recordCustomKey = true
+                    step = .hotkey
+                }
+            }
             switch engine.status {
             case .loading:
                 Label("Loading the speech model…", systemImage: "hourglass").foregroundStyle(.secondary)
@@ -298,8 +307,9 @@ struct OnboardingView: View {
 
     private var hotkey: some View {
         Form {
-            HotkeyChooser(prefs: prefs)
+            HotkeyChooser(prefs: prefs, recordAtOnce: recordCustomKey)
         }
+        .onDisappear { recordCustomKey = false }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
     }
