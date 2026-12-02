@@ -135,7 +135,7 @@ fn after_a_sentence(before: &str) -> bool {
 }
 
 /// Short forms that keep their dot at the end of a line.
-const ABBREVIATIONS: &[&str] =
+pub(crate) const ABBREVIATIONS: &[&str] =
     &["etc", "inc", "ltd", "llc", "co", "corp", "jr", "sr", "dr", "mr", "mrs", "ms", "st", "vs", "approx", "dept", "est", "no"];
 
 /// Ends in a full stop that a style may drop: not "...", and not the dot

@@ -708,6 +708,14 @@ impl Pipeline {
                 result.text = plain;
             }
         }
+        // Then no sentence ends before a word in lower case, the
+        // recognizer's, the model's or a rule's (see `without_stray_stops`).
+        if !applied.verbatim {
+            let mended = without_stray_stops(&result.text, ctx);
+            if snippets::find(&mended, &active).len() == snippets::find(&result.text, &active).len() {
+                result.text = mended;
+            }
+        }
         let (expanded, ranges) = snippets::expand(&result.text, &active);
         result.expanded_snippets = ranges.len() as u32;
         // Snippet text is inserted as saved, capital letter included.
@@ -1558,6 +1566,17 @@ pub fn without_dashes(text: &str, ctx: &DictationContext) -> String {
     } else {
         drop_dashes(text)
     }
+}
+
+/// `text` with no full stop, question mark or exclamation mark before a
+/// word in lower case (see
+/// [`mend_stray_stops`](crate::filter::mend_stray_stops)), except in a
+/// coding tool, by style or by family, where text is typed as spoken.
+pub fn without_stray_stops(text: &str, ctx: &DictationContext) -> String {
+    if keeps_dashes(ctx) {
+        return text.to_string();
+    }
+    crate::filter::mend_stray_stops(text)
 }
 
 /// A coding tool, by style or by family: dashes stay.
@@ -3152,6 +3171,73 @@ mod tests {
         assert!(r.insert.ends_with("Best — Rory"), "{}", r.insert);
     }
 
+    /// A full stop, question mark or exclamation mark, then a word in lower
+    /// case: what nobody means to type in prose.
+    fn stop_then_lower(text: &str) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        chars.windows(3).any(|w| matches!(w[0], '.' | '?' | '!') && w[1] == ' ' && w[2].is_lowercase())
+    }
+
+    #[test]
+    fn no_pause_mark_ends_up_as_a_stop_before_lower_case() {
+        // Every way a recognizer writes a pause mid-sentence, in every style
+        // but code, with the rules alone and with a model that hands the
+        // text back as it was given or with the stop the user saw.
+        let (start, end) = ("The part I kept wondering about", "whether both questions are the same.");
+        let stopped = format!("{start}. is {end}");
+        for mark in ["— ", " — ", "—", " – ", " - ", " -- ", "... ", "…", "… ", ", ", ". ", " "] {
+            for next in ["is", "Is"] {
+                let said = format!("{start}{mark}{next} {end}");
+                for style in [Style::Professional, Style::Casual, Style::Email, Style::Notes] {
+                    let ctx = DictationContext { style: Some(style), ..Default::default() };
+                    let mut p = pipeline(&said, CleanupMode::FilterOnly);
+                    let text = p.dictate(&speech(), &ctx).unwrap().text;
+                    assert!(!stop_then_lower(&text), "rules {style:?} {said:?} -> {text:?}");
+                    for answer in [said.as_str(), stopped.as_str()] {
+                        let mut p = pipeline(&said, CleanupMode::Cloud).with_cleaner(Box::new(Echo(answer.to_string().leak())));
+                        p.always_model = true;
+                        let text = p.dictate(&speech(), &ctx).unwrap().text;
+                        assert!(!stop_then_lower(&text), "model {style:?} {said:?} answer {answer:?} -> {text:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stray_stop_goes_whichever_step_wrote_it() {
+        let said = "What we never settled on. is two separate things being asked.";
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        assert_eq!(
+            p.dictate(&speech(), &DictationContext::default()).unwrap().text,
+            "What we never settled on is two separate things being asked."
+        );
+        let said = "what we never settled on is two separate things being asked";
+        let mut p = pipeline(said, CleanupMode::Cloud)
+            .with_cleaner(Box::new(Echo("What we never settled on. is two separate things being asked.")));
+        p.always_model = true;
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("echo"), "{:?}", r.fallback_reason);
+        assert_eq!(r.text, "What we never settled on is two separate things being asked.");
+    }
+
+    #[test]
+    fn stray_stops_stay_in_coding_tools_raw_mode_and_snippets() {
+        let said = "Check the value. then run it again.";
+        let code = DictationContext { style: Some(Style::Code), ..Default::default() };
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &code).unwrap().text, said);
+        let terminal = DictationContext { app_id: "com.apple.Terminal".into(), style: Some(Style::Professional), ..Default::default() };
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &terminal).unwrap().text, said);
+        let mut p = pipeline(said, CleanupMode::Raw);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().text, said);
+        let p = pipeline("Thanks for the notes. rory sign off", CleanupMode::FilterOnly);
+        let mut p = with_snippet(p, "rory sign off", "Best. rory");
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(r.insert.ends_with("Best. rory"), "{}", r.insert);
+    }
+
     // FnSpeak Cloud, against a stand-in for the server and the speech host.
 
     use crate::hosted::testing::{Play, StandIn};
@@ -3217,6 +3303,17 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"), "{:?}", r.fallback_reason);
         assert_eq!(r.insert, "Because I feel like if. The keyboard. Okay, so the keys, the big ones, go first.");
+    }
+
+    #[test]
+    fn a_cloud_answer_with_a_stray_stop_is_typed_without_it() {
+        let host = host_answering(
+            r#"{"text":"What we never settled on. is two separate things being asked.","raw":"What we never settled on. is two separate things being asked.","cleaned":true}"#,
+        );
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"), "{:?}", r.fallback_reason);
+        assert_eq!(r.insert, "What we never settled on is two separate things being asked.");
     }
 
     #[test]

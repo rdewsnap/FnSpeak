@@ -878,6 +878,147 @@ fn dash_sep(text: &str, at: usize, to: usize, mark: Mark, end: &'static str) -> 
     Sep::Mark(",", Case::AsIs)
 }
 
+/// A full stop, question mark or exclamation mark, a space, and a letter in
+/// lower case.
+static STOP_THEN_LOWER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[.!?][ \t]+\p{Ll}").unwrap());
+/// A sentence in the text that starts with a capital.
+static CAPITAL_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[.!?][ \t]+)[^\p{L}\n]*\p{Lu}").unwrap());
+
+/// No sentence ends before a word in lower case. A speech model writes a
+/// full stop where the speaker paused mid-sentence ("what I wanted to ask
+/// about. is whether"), a recording cut into pieces at a pause ends each
+/// piece with one, and a cleanup model hands it back as it was given. The
+/// lower case is the writer's own sign that the sentence carries on, so the
+/// mark is what's wrong:
+///
+/// - after a full stop the words carry on the clause: the stop goes
+///   ("about is whether"). After a stretch of three words or fewer since
+///   the last sentence ("Okay. so we start", "I see. it works") a comma
+///   keeps the pause instead, unless the word before it is one no sentence
+///   ends on ("I went to. the store" → "I went to the store");
+/// - after a question mark or an exclamation mark the sentence was said in
+///   full, so the next one starts with a capital: "Is it ready? Yes".
+///
+/// Left as written: a short form, an initial or spelled-out letters ("e.g.
+/// the", "vs. the", "a.m. and", "etc. and", "Mr. smith", "t. f. i."), any
+/// word with a dot, digit or symbol in it (decimals, versions, list
+/// numbers, "notes.md", "fnspeak.com"), an ellipsis or "?!", a stop after a
+/// closing quote or bracket, anything inside quotes, brackets or
+/// backticks, a next word with capitals of its own ("iPhone"), the next
+/// line, and text that doesn't start its sentences with capitals at all.
+/// Callers leave out code and coding tools.
+///
+/// Known wrong cases, which lose no words: a whole sentence of four words
+/// or more before a new one written in lower case runs on ("We shipped it
+/// today. then we left" → "We shipped it today then we left"), a short
+/// subject before its verb gets a comma ("The plan. is simple" → "The plan,
+/// is simple"), and a lower-case name starting a sentence runs on ("We ran
+/// the build. git said no").
+pub fn mend_stray_stops(text: &str) -> String {
+    if !STOP_THEN_LOWER.is_match(text) || !CAPITAL_START.is_match(text) {
+        return text.to_string();
+    }
+    text.split('\n').map(mend_line).collect::<Vec<_>>().join("\n")
+}
+
+/// More short forms written with a full stop that doesn't end a sentence:
+/// months, streets, titles and references ("Jan. the", "Main Ave. and",
+/// "Fig. three"). Not words that are short forms too ("sat", "sun").
+const SHORT_FORMS: &[&str] = &[
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "tue", "tues", "thu", "thur", "thurs", "fri",
+    "ave", "blvd", "rd", "ln", "hwy", "ft", "fig", "figs", "vol", "ch", "chap", "pp", "eq", "nos", "govt", "univ", "assoc", "capt", "lt",
+    "sgt", "hon", "gov", "messrs", "mme", "mlle",
+];
+
+/// A stretch this short before a stray stop ("Okay.", "I see.") is said on
+/// its own: a comma keeps the pause after it.
+const SHORT_OPENER_WORDS: usize = 3;
+
+/// What [`mend_stray_stops`] does to one stop.
+enum Mend {
+    Drop,
+    Comma,
+    Capital,
+}
+
+fn mend_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut from = 0;
+    for m in STOP_THEN_LOWER.find_iter(line) {
+        let at = m.start();
+        let letter = line[..m.end()].char_indices().next_back().map_or(m.end(), |(i, _)| i);
+        let Some(mend) = stray_stop(line, at, letter) else { continue };
+        out.push_str(&line[from..at]);
+        match mend {
+            Mend::Drop => out.push_str(&line[at + 1..letter]),
+            Mend::Comma => {
+                out.push(',');
+                out.push_str(&line[at + 1..letter]);
+            }
+            Mend::Capital => {
+                out.push_str(&line[at..letter]);
+                let c = line[letter..].chars().next().unwrap_or(' ');
+                out.extend(c.to_uppercase());
+                from = letter + c.len_utf8();
+                continue;
+            }
+        }
+        from = letter;
+    }
+    out.push_str(&line[from..]);
+    out
+}
+
+/// Whether the stop at `at` in `line`, with the lower-case word at `word`
+/// after it, is one nobody meant, and what it becomes.
+fn stray_stop(line: &str, at: usize, word: usize) -> Option<Mend> {
+    let before = &line[..at];
+    // "...", "…" and "?!" are written on purpose.
+    if before.ends_with(['.', '…', '?', '!']) {
+        return None;
+    }
+    let token_at = before.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+    let token = before[token_at..].trim_start_matches(OPENERS);
+    // A word, ending in a letter: not "5.", "notes.md.", "x_1." or "\"go\".".
+    let plain = |c: char| c.is_alphabetic() || c == '\'' || c == '’' || c == '-';
+    if !token.ends_with(char::is_alphabetic) || !token.chars().all(plain) {
+        return None;
+    }
+    let key = token.replace('’', "'").to_lowercase();
+    // "No." before a word is the answer, not the number. A Roman numeral
+    // ("page iv.", "Henry VIII.") is left too, and so is a word that only
+    // looks like one ("did."): leaving a stop is the safe side.
+    let listed = |list: &[&str]| list.contains(&key.as_str());
+    let roman = token.chars().count() <= 4 && key.chars().all(|c| matches!(c, 'i' | 'v' | 'x' | 'l' | 'c' | 'd' | 'm'));
+    let short = token.chars().count() == 1
+        || roman
+        || (key != "no" && (listed(ABBREVIATIONS) || listed(crate::style_rules::ABBREVIATIONS) || listed(SHORT_FORMS)));
+    if short {
+        return None;
+    }
+    let next = line[word..].split(char::is_whitespace).next().unwrap_or("");
+    if next.chars().skip(1).any(char::is_uppercase) {
+        return None;
+    }
+    if inside_quotes(before) {
+        return None;
+    }
+    if !line[at..].starts_with('.') {
+        return Some(Mend::Capital);
+    }
+    // The words since the sentence before, or the start of the line.
+    let since = before[..token_at].rfind(['.', '?', '!', ':', ';']).map_or(&before[..token_at], |i| &before[i + 1..token_at]);
+    let words = since.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() + 1;
+    let dangles = DANGLING.contains(&key.as_str()) || MODALS.contains(&key.as_str());
+    Some(if words <= SHORT_OPENER_WORDS && !dangles { Mend::Comma } else { Mend::Drop })
+}
+
+/// `before` ends inside a quote, brackets or backticks.
+fn inside_quotes(before: &str) -> bool {
+    let count = |c: char| before.matches(c).count();
+    count('`') % 2 == 1 || count('"') % 2 == 1 || count('“') > count('”') || count('(') > count(')') || count('[') > count(']')
+}
+
 /// A sentence this short or shorter takes the next one onto it.
 const JOIN_BEFORE_WORDS: usize = 15;
 /// A joined sentence never grows past this, so a chain of "and"s can't
@@ -1218,7 +1359,7 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 mod tests {
     use super::{
         drop_dashes, drop_dashes_casual, drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases,
-        filter, join_conjunction_sentences, settle_pause_before, without_echo, without_stuck_tail,
+        filter, join_conjunction_sentences, mend_stray_stops, settle_pause_before, without_echo, without_stuck_tail,
     };
 
     #[test]
@@ -1593,6 +1734,78 @@ mod tests {
         // Code's own stay.
         for text in ["for i in 0…5", "foo(…)", "x = [1, 2, …]", "\"Well\"… then"] {
             assert_eq!(dash(text), text);
+        }
+    }
+
+    #[test]
+    fn a_stop_before_words_that_carry_on_goes() {
+        // A pause the recognizer wrote as a full stop, with the sentence
+        // going on in lower case.
+        assert_eq!(
+            mend_stray_stops("The part I kept wondering about. is whether both questions are the same."),
+            "The part I kept wondering about is whether both questions are the same."
+        );
+        assert_eq!(
+            mend_stray_stops("We met Tuesday. The two of us agreed. we should wait."),
+            "We met Tuesday. The two of us agreed we should wait."
+        );
+        // After a word no sentence ends on, even a short stretch carries on.
+        assert_eq!(mend_stray_stops("I went to. the store was shut."), "I went to the store was shut.");
+        assert_eq!(mend_stray_stops("We should. try it again."), "We should try it again.");
+        // After a few words said on their own a comma keeps the pause.
+        assert_eq!(mend_stray_stops("Okay. so we start with the keys."), "Okay, so we start with the keys.");
+        assert_eq!(mend_stray_stops("We left. No. it was later."), "We left. No, it was later.");
+        assert_eq!(mend_stray_stops("- Right. that one works"), "- Right, that one works");
+        assert_eq!(mend_stray_stops("I see. it works now."), "I see, it works now.");
+        assert_eq!(mend_stray_stops("We met Tuesday. Sam said. we should wait."), "We met Tuesday. Sam said, we should wait.");
+        // A question or an exclamation was said in full: what follows starts
+        // a sentence.
+        assert_eq!(mend_stray_stops("Is it ready? yes, it is."), "Is it ready? Yes, it is.");
+        assert_eq!(mend_stray_stops("That's great! we can ship."), "That's great! We can ship.");
+        // Letters from any language.
+        assert_eq!(mend_stray_stops("Es war schon sehr spät. über den Rest reden wir."), "Es war schon sehr spät über den Rest reden wir.");
+        assert_eq!(mend_stray_stops("Es war spät. über den Rest reden wir."), "Es war spät, über den Rest reden wir.");
+    }
+
+    #[test]
+    fn stops_that_belong_stay() {
+        for text in [
+            "Bring snacks, e.g. the crackers.",
+            "It was apples vs. the pears.",
+            "At 9 a.m. and again at noon.",
+            "Pens, paper, etc. and so on.",
+            "Ask Mr. smith first.",
+            "Meet at St. john's.",
+            "Approx. the same size.",
+            "We use Main Ave. the one by the park.",
+            "See Fig. three below.",
+            "It shipped in Sept. and again later.",
+            "It's on page iv. the next one.",
+            "Henry VIII. the king.",
+            "Open notes.md. it's in the folder.",
+            "Go to fnspeak.com. it's free.",
+            "The U.S. and Canada.",
+            "We shipped version 2. then we rested.",
+            "Wait... what happened?",
+            "Wait… what happened?",
+            "Steps:\n1. open it\n2. close it",
+            "a. the first\nb. the second",
+            "He said \"stop. now\" and left.",
+            "He said “stop. now” and left.",
+            "The plan (see above. or below) works.",
+            "Run `a. b` here.",
+            "Use the t. f. i. d. f. score.",
+            "It's like a dollar a. text.",
+            "He said \"go\". then left.",
+            "We bought it. iPhone sales rose.",
+            "Done.\nnext item",
+            "No. 5 is next.",
+            "Really?! no way.",
+            // Not written in sentences: nothing to go by.
+            "yeah. rabbits are fine",
+            "",
+        ] {
+            assert_eq!(mend_stray_stops(text), text, "{text:?}");
         }
     }
 
