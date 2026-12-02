@@ -561,7 +561,8 @@ const CLOSERS: &[char] = &[')', ']', '}', '"', '”', '’', '\''];
 ///
 /// A hyphen counts only with a space either side, between words ("the
 /// report - the long one"): never in a word, a number ("-5", "5 - 3"), a
-/// flag ("--force", "-i") or at the start of a line. An ellipsis character
+/// flag ("--force", "-i"), at the start of a line, or in text with hyphen
+/// bullets in it, even run onto one line ("Groceries: - milk - eggs"). An ellipsis character
 /// that [`drop_pause_ellipses`] leaves goes the same way when it starts the
 /// text or a line, or sits tight between two words ("Wait…what"). Nothing
 /// in a link or between backticks changes.
@@ -584,6 +585,8 @@ pub fn breaks_at_dash(text: &str) -> bool {
 
 /// Where the marks [`drop_dashes`] looks at are, and what kind they are.
 fn dash_sites(text: &str) -> Vec<(usize, usize, Mark)> {
+    // "Groceries: - milk - eggs": hyphen bullets, maybe run onto one line.
+    let bullets = text.trim_start().starts_with("- ") || text.contains(": - ") || text.contains("\n- ");
     DASH_MARK
         .find_iter(text)
         .filter_map(|m| {
@@ -604,7 +607,7 @@ fn dash_sites(text: &str) -> Vec<(usize, usize, Mark)> {
                 let word_after = at_end || after.is_some_and(|c| c.is_alphanumeric() || OPENERS.contains(&c));
                 let term = |w: Option<&str>| w.is_some_and(|w| w.chars().count() == 1 || w.starts_with(|c: char| c.is_ascii_digit()));
                 let sum = term(text[..m.start()].split_whitespace().next_back()) && term(text[m.end()..].split_whitespace().next());
-                (word_before && word_after && !sum).then_some((at, to, Mark::Hyphen))
+                (word_before && word_after && !sum && !bullets).then_some((at, to, Mark::Hyphen))
             }
         })
         .collect()
@@ -1570,6 +1573,8 @@ mod tests {
             "git checkout -- main.rs",
             "open my-file_v2.txt",
             "- milk\n- eggs",
+            "Groceries: - Milk - Eggs - [ ] Bread",
+            "- Call the landlord - Renew passport",
             "see https://example.com/a–b—c",
             "see example.com/a–b or mail a–b@example.com",
             "use `a—b` here",
