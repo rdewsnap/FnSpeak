@@ -210,7 +210,22 @@ enum ReportGatherers {
         s.line("Press Globe key to", globeAction(hiToolbox?.object(forKey: "AppleFnUsageType") as? Int))
         s.line("Use F1, F2… as standard keys", (UserDefaults.standard.object(forKey: "com.apple.keyboard.fnState") as? Bool ?? false) ? "on" : "off")
         s.line("Keyboard type", keyboardType())
-        for keyboard in keyboards() { s.line("Keyboard", keyboard) }
+        let keyboards = AttachedKeyboard.read()
+        for keyboard in keyboards { s.line("Keyboard", keyboard.summary) }
+        s.line("Only non-Apple keyboards", AttachedKeyboard.onlyThirdParty(keyboards) ? "yes (Fn may never arrive)" : "no")
+        s.line("Fn key seen this run", FnKeyWatch.shared.fnSeen ? "yes" : "no")
+        s.line("Secure input", SecureInput.describe())
+        let hotkey = Preferences.shared.hotkey
+        let shortcuts = SymbolicHotkeys.read()
+        s.line("Dictation hotkey", "\(hotkey.displayName) (key code \(hotkey.keyCode), modifiers 0x\(String(hotkey.modifiers.rawValue, radix: 16)))")
+        s.line("macOS shortcuts on the hotkey", SymbolicHotkeys.describe(for: hotkey, in: shortcuts))
+        if let shortcuts {
+            for entry in shortcuts where SymbolicHotkeys.names[entry.id] != nil {
+                s.line("macOS shortcut", SymbolicHotkeys.describe(entry))
+            }
+        } else {
+            s.line("macOS shortcut", "couldn't read them")
+        }
         s.line("Current input source", currentInputSource())
         for source in inputSources() { s.line("Input source", source) }
 
@@ -260,7 +275,9 @@ enum ReportGatherers {
 
     // MARK: - Helpers
 
-    private static let launchedAt = Date()
+    /// When this process started. A `static let Date()` would be set the
+    /// first time a report is made, and every report said 0 minutes.
+    private static var launchedAt: Date { NSRunningApplication.current.launchDate ?? Date() }
 
     private struct Summary {
         var text = ""
@@ -344,33 +361,6 @@ enum ReportGatherers {
         case OSType(kKeyboardJIS): return "JIS (\(LMGetKbdType()))"
         default: return "ANSI (\(LMGetKbdType()))"
         }
-    }
-
-    /// Keyboards from the I/O Registry: name, maker and how they connect.
-    /// Read without opening them, so no Input Monitoring prompt.
-    private static func keyboards() -> [String] {
-        guard let matching = IOServiceMatching(kIOHIDDeviceKey) as NSMutableDictionary? else { return [] }
-        matching[kIOHIDPrimaryUsagePageKey] = kHIDPage_GenericDesktop
-        matching[kIOHIDPrimaryUsageKey] = kHIDUsage_GD_Keyboard
-        var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else { return [] }
-        defer { IOObjectRelease(iterator) }
-        var found: [String] = []
-        var service = IOIteratorNext(iterator)
-        while service != 0 {
-            func property(_ key: String) -> Any? {
-                IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-            }
-            let name = property(kIOHIDProductKey) as? String ?? "Unnamed"
-            let maker = property(kIOHIDManufacturerKey) as? String ?? "?"
-            let transport = property(kIOHIDTransportKey) as? String ?? "?"
-            let vendor = property(kIOHIDVendorIDKey) as? Int ?? 0
-            let product = property(kIOHIDProductIDKey) as? Int ?? 0
-            found.append("\(name) by \(maker), \(transport), vendor \(vendor) product \(product)")
-            IOObjectRelease(service)
-            service = IOIteratorNext(iterator)
-        }
-        return Array(Set(found)).sorted()
     }
 
     private static func describeInputSource(_ source: TISInputSource) -> String {
