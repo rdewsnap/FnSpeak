@@ -575,12 +575,53 @@ pub fn drop_dashes_casual(text: &str) -> String {
     drop_dash_marks(text, "")
 }
 
-/// Whether a dash in `text` marks a break with more said after it, which
-/// [`drop_dashes`] turns into a comma or a full stop: where a false start
-/// may sit, as at a pause mid-text. Not a range, nor one at either end.
-pub fn breaks_at_dash(text: &str) -> bool {
+/// The words the speaker broke off at a dash and gave up on: for each
+/// break-off, its sentence up to the dash. A dash is a break-off when what
+/// follows it starts over, as the text shows it:
+///
+/// - a new sentence, which [`drop_dashes`] ends the broken one before with
+///   a full stop ("move the meeting— Thursday works better");
+/// - or, after a word no sentence ends on, words that start a clause of
+///   their own ("I was going to— We should", "going to—I wanted").
+///
+/// Not an aside between two dashes, a dash the sentence carries on through
+/// ("we could go—or not"), a name after a dangling word ("talked to—
+/// Sarah"), a range, a list line, an ellipsis character, or a dash at either
+/// end. Only these words may be dropped by the cleanup model because of a
+/// dash (see [`guardrail_after_breaks`](crate::cleanup::guardrail_after_breaks)).
+pub fn broken_off(text: &str) -> Vec<String> {
     let sites = dash_sites(text);
-    dash_seps(text, &sites, ".").iter().any(|sep| matches!(sep, Sep::Mark(..) | Sep::Space))
+    let paired = dash_seps(text, &sites, ".");
+    let mut out = Vec::new();
+    for (&(at, to, mark), sep) in sites.iter().zip(&paired) {
+        if matches!(mark, Mark::Ellipsis) {
+            continue;
+        }
+        let alone = dash_sep(text, at, to, mark, ".");
+        let left = text[..at].trim_end_matches([' ', '\t']);
+        let line = left.rsplit('\n').next().unwrap_or("");
+        let prev = dash_key(line.rsplit(char::is_whitespace).next().unwrap_or(""));
+        let mut next = text[to..].split_whitespace().map(|w| dash_key(w.trim_start_matches(OPENERS)));
+        let (first, second) = (next.next().unwrap_or_default(), next.next().unwrap_or_default());
+        let dangles = DANGLING.contains(&prev.as_str()) || MODALS.contains(&prev.as_str());
+        let fresh = SUBJECTS.contains(&first.as_str()) || asks_or_proposes(&first, &second);
+        // The pair rule makes the first dash of an aside a comma: an aside.
+        let new_sentence = matches!(sep, Sep::Mark(".", _));
+        let restart = matches!(sep, Sep::Mark(",", _)) && *sep == alone && dangles && fresh;
+        if !(new_sentence || restart) {
+            continue;
+        }
+        // Back to the end of the sentence before, or the start of the line.
+        let start = line
+            .char_indices()
+            .rfind(|&(i, c)| matches!(c, '.' | '?' | '!') && line[i + 1..].starts_with(char::is_whitespace))
+            .map_or(0, |(i, _)| i + 1);
+        let words = line[start..].trim();
+        if words.chars().any(char::is_alphanumeric) {
+            out.push(words.to_string());
+        }
+    }
+    out
 }
 
 /// Where the marks [`drop_dashes`] looks at are, and what kind they are.
@@ -891,11 +932,8 @@ static CAPITAL_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[.!?]
 /// lower case is the writer's own sign that the sentence carries on, so the
 /// mark is what's wrong:
 ///
-/// - after a full stop the words carry on the clause: the stop goes
-///   ("about is whether"). After a stretch of three words or fewer since
-///   the last sentence ("Okay. so we start", "I see. it works") a comma
-///   keeps the pause instead, unless the word before it is one no sentence
-///   ends on ("I went to. the store" → "I went to the store");
+/// - after a full stop the words carry on the clause: the stop goes and
+///   nothing takes its place ("about is whether", "Okay so we start");
 /// - after a question mark or an exclamation mark the sentence was said in
 ///   full, so the next one starts with a capital: "Is it ready? Yes".
 ///
@@ -908,12 +946,11 @@ static CAPITAL_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[.!?]
 /// line, and text that doesn't start its sentences with capitals at all.
 /// Callers leave out code and coding tools.
 ///
-/// Known wrong cases, which lose no words: a whole sentence of four words
-/// or more before a new one written in lower case runs on ("We shipped it
-/// today. then we left" → "We shipped it today then we left"), a short
-/// subject before its verb gets a comma ("The plan. is simple" → "The plan,
-/// is simple"), and a lower-case name starting a sentence runs on ("We ran
-/// the build. git said no").
+/// Known wrong cases, which lose no words: a whole sentence before a new
+/// one written in lower case runs on ("We shipped it. then we left" → "We
+/// shipped it then we left", "I see. it works" → "I see it works"), and so
+/// does a lower-case name starting a sentence ("We ran the build. git said
+/// no"). Nothing is ever put in place of a stop.
 pub fn mend_stray_stops(text: &str) -> String {
     if !STOP_THEN_LOWER.is_match(text) || !CAPITAL_START.is_match(text) {
         return text.to_string();
@@ -930,14 +967,9 @@ const SHORT_FORMS: &[&str] = &[
     "sgt", "hon", "gov", "messrs", "mme", "mlle",
 ];
 
-/// A stretch this short before a stray stop ("Okay.", "I see.") is said on
-/// its own: a comma keeps the pause after it.
-const SHORT_OPENER_WORDS: usize = 3;
-
 /// What [`mend_stray_stops`] does to one stop.
 enum Mend {
     Drop,
-    Comma,
     Capital,
 }
 
@@ -951,10 +983,6 @@ fn mend_line(line: &str) -> String {
         out.push_str(&line[from..at]);
         match mend {
             Mend::Drop => out.push_str(&line[at + 1..letter]),
-            Mend::Comma => {
-                out.push(',');
-                out.push_str(&line[at + 1..letter]);
-            }
             Mend::Capital => {
                 out.push_str(&line[at..letter]);
                 let c = line[letter..].chars().next().unwrap_or(' ');
@@ -1003,14 +1031,7 @@ fn stray_stop(line: &str, at: usize, word: usize) -> Option<Mend> {
     if inside_quotes(before) {
         return None;
     }
-    if !line[at..].starts_with('.') {
-        return Some(Mend::Capital);
-    }
-    // The words since the sentence before, or the start of the line.
-    let since = before[..token_at].rfind(['.', '?', '!', ':', ';']).map_or(&before[..token_at], |i| &before[i + 1..token_at]);
-    let words = since.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count() + 1;
-    let dangles = DANGLING.contains(&key.as_str()) || MODALS.contains(&key.as_str());
-    Some(if words <= SHORT_OPENER_WORDS && !dangles { Mend::Comma } else { Mend::Drop })
+    Some(if line[at..].starts_with('.') { Mend::Drop } else { Mend::Capital })
 }
 
 /// `before` ends inside a quote, brackets or backticks.
@@ -1664,13 +1685,35 @@ mod tests {
     }
 
     #[test]
-    fn says_where_a_dash_breaks_off_mid_text() {
-        assert!(super::breaks_at_dash("We should move the meeting— Thursday works better."));
-        assert!(super::breaks_at_dash("the report — the long one — is done"));
-        assert!(!super::breaks_at_dash("open 9–5 and the Mac–iPhone sync"));
-        assert!(!super::breaks_at_dash("We shipped it—"));
-        assert!(!super::breaks_at_dash("— and then we left."));
-        assert!(!super::breaks_at_dash("a well-known follow-up"));
+    fn says_which_words_a_dash_breaks_off() {
+        use super::broken_off;
+        // A new sentence after the dash: the one before was given up on.
+        assert_eq!(broken_off("We should move the meeting— Thursday works better."), ["We should move the meeting"]);
+        // Words no sentence ends on, then a fresh start.
+        assert_eq!(broken_off("So I was going to— We should ship it."), ["So I was going to"]);
+        assert_eq!(broken_off("So I was going to—I wanted to ask about it."), ["So I was going to"]);
+        assert_eq!(broken_off("Can you send the - how do I put this."), ["Can you send the"]);
+        // Only the words of its own sentence.
+        assert_eq!(broken_off("We met. So I was going to — we should ship it."), ["So I was going to"]);
+        // Asides, a sentence carrying on, a name, ranges, list lines and the
+        // ends break nothing off.
+        for text in [
+            "the report — the long one — is done",
+            "the report — Sarah's one — is done",
+            "I gave it to — well, Sam — yesterday",
+            "we could go—or not",
+            "We were here first — we're fully booked.",
+            "I talked to— Sarah about it.",
+            "open 9–5 and the Mac–iPhone sync",
+            "We shipped it—",
+            "— and then we left.",
+            "a well-known follow-up",
+            "Groceries:\n— milk\n— eggs",
+            "Wait…what happened?",
+            "I think so…Then we left.",
+        ] {
+            assert!(broken_off(text).is_empty(), "{text:?}");
+        }
     }
 
     #[test]
@@ -1749,22 +1792,22 @@ mod tests {
             mend_stray_stops("We met Tuesday. The two of us agreed. we should wait."),
             "We met Tuesday. The two of us agreed we should wait."
         );
-        // After a word no sentence ends on, even a short stretch carries on.
+        // Only the stop goes, however short the stretch before it: nothing
+        // is put in its place.
         assert_eq!(mend_stray_stops("I went to. the store was shut."), "I went to the store was shut.");
         assert_eq!(mend_stray_stops("We should. try it again."), "We should try it again.");
-        // After a few words said on their own a comma keeps the pause.
-        assert_eq!(mend_stray_stops("Okay. so we start with the keys."), "Okay, so we start with the keys.");
-        assert_eq!(mend_stray_stops("We left. No. it was later."), "We left. No, it was later.");
-        assert_eq!(mend_stray_stops("- Right. that one works"), "- Right, that one works");
-        assert_eq!(mend_stray_stops("I see. it works now."), "I see, it works now.");
-        assert_eq!(mend_stray_stops("We met Tuesday. Sam said. we should wait."), "We met Tuesday. Sam said, we should wait.");
+        assert_eq!(mend_stray_stops("Okay. so we start with the keys."), "Okay so we start with the keys.");
+        assert_eq!(mend_stray_stops("The plan. is simple."), "The plan is simple.");
+        assert_eq!(mend_stray_stops("We left. No. it was later."), "We left. No it was later.");
+        assert_eq!(mend_stray_stops("- Right. that one works"), "- Right that one works");
+        assert_eq!(mend_stray_stops("I see. it works now."), "I see it works now.");
         // A question or an exclamation was said in full: what follows starts
         // a sentence.
         assert_eq!(mend_stray_stops("Is it ready? yes, it is."), "Is it ready? Yes, it is.");
         assert_eq!(mend_stray_stops("That's great! we can ship."), "That's great! We can ship.");
         // Letters from any language.
         assert_eq!(mend_stray_stops("Es war schon sehr spät. über den Rest reden wir."), "Es war schon sehr spät über den Rest reden wir.");
-        assert_eq!(mend_stray_stops("Es war spät. über den Rest reden wir."), "Es war spät, über den Rest reden wir.");
+        assert_eq!(mend_stray_stops("Es war spät. über den Rest reden wir."), "Es war spät über den Rest reden wir.");
     }
 
     #[test]

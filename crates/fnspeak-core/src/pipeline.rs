@@ -9,11 +9,11 @@
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
 use crate::apps::{self, AppKnowledge};
-use crate::cleanup::{guardrail_with, has_repeated_sentence, needs_model, needs_repair, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
+use crate::cleanup::{guardrail_after_breaks, has_repeated_sentence, needs_model, needs_repair, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{
-    breaks_at_dash, drop_dashes, drop_dashes_casual, drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text,
+    broken_off, drop_dashes, drop_dashes_casual, drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text,
     join_conjunction_sentences, settle_pause_before, without_echo,
 };
 use crate::history::History;
@@ -557,11 +557,13 @@ impl Pipeline {
         // A pause with more said after it is where a false start sits, and
         // without the mark nothing else shows it: the model has to look.
         let paused = paused_mid_text(raw, ctx);
+        // Words broken off at a dash: the model gets to look, and may drop
+        // those words, and only those (see `broken_off_at_dashes`).
+        let broken = broken_off_at_dashes(raw, ctx);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_false_starts(raw) };
         let raw = &tidy(raw);
-        // Nor are dashes, which the model would only copy. One that marked a
-        // break counts as a pause (see `paused_mid_text`).
+        // Nor are dashes, which the model would only copy.
         let raw = &without_dashes(raw, ctx);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_restarted_phrases(raw) };
         // "scratch that", "new line" and friends at the end are instructions,
@@ -621,6 +623,7 @@ impl Pipeline {
                 || (!self.always_model
                     && untouched
                     && !paused
+                    && broken.is_empty()
                     && sound_alikes.is_empty()
                     && !needs_model(&result.filtered, ctx.style(), &suggestions)));
         match self.cleaner.as_mut() {
@@ -659,7 +662,7 @@ impl Pipeline {
                 let cleaned = cleaner
                     .clean(&req)
                     .map(|out| without_dashes(&out, ctx))
-                    .and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps, paused).map(|_| out));
+                    .and_then(|out| guardrail_after_breaks(&packed, &out, &vocabulary, &swaps, paused, &broken).map(|_| out));
                 match cleaned {
                     Ok(text) => {
                         // Again on the model's output: it works from the
@@ -750,7 +753,11 @@ impl Pipeline {
         let result = result?;
         let asked = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok(match asked {
-            Some(request) => Captured::Model(Box::new(OwnedRequest { restarted: paused_mid_text(raw, ctx), ..request })),
+            Some(request) => Captured::Model(Box::new(OwnedRequest {
+                restarted: paused_mid_text(raw, ctx),
+                broken_off: broken_off_at_dashes(raw, ctx),
+                ..request
+            })),
             None => Captured::Plain(result.filtered),
         })
     }
@@ -1362,6 +1369,8 @@ struct OwnedRequest {
     sound_alikes: Vec<(String, String)>,
     /// A pause mid-text: the guardrail lets a false start go.
     restarted: bool,
+    /// Words broken off at a dash, which the guardrail lets go.
+    broken_off: Vec<String>,
 }
 
 impl OwnedRequest {
@@ -1374,6 +1383,7 @@ impl OwnedRequest {
             hints: req.hints.to_vec(),
             sound_alikes: req.sound_alikes.to_vec(),
             restarted: false,
+            broken_off: Vec::new(),
         }
     }
 
@@ -1431,9 +1441,9 @@ impl Cleaner for Stitched {
 /// The model step of `clean`: ask, then check the answer against what was asked.
 fn run_model(cleaner: &mut dyn Cleaner, request: &OwnedRequest) -> Result<String, CleanupError> {
     let swaps: Vec<(String, String)> = request.sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
-    cleaner
-        .clean(&request.request())
-        .and_then(|out| guardrail_with(&request.transcript, &out, &request.vocabulary, &swaps, request.restarted).map(|_| out))
+    cleaner.clean(&request.request()).and_then(|out| {
+        guardrail_after_breaks(&request.transcript, &out, &request.vocabulary, &swaps, request.restarted, &request.broken_off).map(|_| out)
+    })
 }
 
 /// Start cleaning a finished part of a dictation. None when it can't be
@@ -1548,8 +1558,20 @@ static REACHES_BACK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
 /// start may sit (see `guardrail_with`'s `restarted`).
 fn paused_mid_text(raw: &str, ctx: &DictationContext) -> bool {
     let raw = if ctx.style() == Style::Code { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
-    // A dash where the speaker broke off and carried on is the same.
-    has_pause_mid_text(&raw) || (!keeps_dashes(ctx) && breaks_at_dash(&raw))
+    has_pause_mid_text(&raw)
+}
+
+/// The words `clean` takes the speaker to have broken off at a dash and
+/// started over from (see [`broken_off`](crate::filter::broken_off)): the
+/// cleanup model is asked, and may drop those words and no others. An
+/// aside or a dash the sentence carries on through gives none, so neither
+/// sends the dictation to the model nor loosens its check. None in a coding
+/// tool, where dashes are typed.
+fn broken_off_at_dashes(raw: &str, ctx: &DictationContext) -> Vec<String> {
+    if keeps_dashes(ctx) {
+        return Vec::new();
+    }
+    broken_off(&crate::stt::drop_starred_text(raw))
 }
 
 /// `text` without the dashes nobody dictates (see
@@ -3130,11 +3152,52 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.cleaner.as_deref(), Some("echo"), "{:?}", r.fallback_reason);
         assert_eq!(r.text, "Thursday works better for everyone.");
+        // Only those words: dropping any after the break is turned down.
+        let mut p = pipeline(said, CleanupMode::Local).with_cleaner(Box::new(Echo("Thursday works better.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner, None);
+        assert!(r.fallback_reason.as_deref().is_some_and(|f| f.contains("dropped")), "{:?}", r.fallback_reason);
         // A range is no break: a clean dictation still skips the model.
         let mut p = pipeline("We're open 9–5 on weekdays.", CleanupMode::Local).with_cleaner(Box::new(Echo("never asked")));
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert!(r.skipped_cleanup);
         assert_eq!(r.text, "We're open 9-5 on weekdays.");
+    }
+
+    #[test]
+    fn an_aside_or_a_carried_on_sentence_lets_no_words_go() {
+        // An aside between dashes, or a dash where the sentence carries on,
+        // is checked as strictly as any dictation: a model that drops a
+        // spoken word is turned down and the rules' text is typed.
+        for (said, answer, rules) in [
+            (
+                "the report — the long one — is done and we can ship it tomorrow",
+                "The long one is done and we can ship it tomorrow.",
+                "the report, the long one, is done and we can ship it tomorrow",
+            ),
+            (
+                "we could go—or wait until Friday and then decide",
+                "We could go and then decide.",
+                "we could go, or wait until Friday and then decide",
+            ),
+            (
+                "the report — Sarah's one — is done and we can ship it",
+                "Sarah's one is done and we can ship it.",
+                "the report, Sarah's one, is done and we can ship it",
+            ),
+        ] {
+            let mut p = pipeline(said, CleanupMode::Cloud).with_cleaner(Box::new(Echo(answer.to_string().leak())));
+            p.always_model = true;
+            let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+            assert_eq!(r.cleaner, None, "{said:?}");
+            assert!(r.fallback_reason.as_deref().is_some_and(|f| f.contains("dropped")), "{said:?} {:?}", r.fallback_reason);
+            assert_eq!(r.text, rules);
+        }
+        // Nor does an aside send a clean dictation to the model.
+        let mut p = pipeline("The report — the long one — is done.", CleanupMode::Local).with_cleaner(Box::new(Echo("never asked")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(r.skipped_cleanup, "{:?}", r.cleaner);
+        assert_eq!(r.text, "The report, the long one, is done.");
     }
 
     #[test]

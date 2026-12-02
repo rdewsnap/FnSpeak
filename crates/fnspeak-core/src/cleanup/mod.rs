@@ -363,6 +363,22 @@ pub fn guardrail_with(
     sound_alikes: &[(String, String)],
     restarted: bool,
 ) -> Result<(), CleanupError> {
+    guardrail_after_breaks(input, output, vocabulary, sound_alikes, restarted, &[])
+}
+
+/// [`guardrail_with`], where the speaker broke off at a dash and started
+/// over: `broken_off` holds the words given up on (see
+/// [`broken_off`](crate::filter::broken_off)), and only those may go. A
+/// word said again after the break still has to be there. Every other word
+/// is checked as strictly as with no break at all.
+pub fn guardrail_after_breaks(
+    input: &str,
+    output: &str,
+    vocabulary: &[String],
+    sound_alikes: &[(String, String)],
+    restarted: bool,
+    broken_off: &[String],
+) -> Result<(), CleanupError> {
     let alike = |a: &str, b: &str| alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a));
     let output = output.trim();
     let input_words = words(input);
@@ -433,6 +449,12 @@ pub fn guardrail_with(
             if rest.len() < input_words.len() {
                 dropped = dropped_from(&rest);
             }
+        }
+        // Words broken off at a dash may go, if they were only said there.
+        if !dropped.is_empty() && !broken_off.is_empty() {
+            let given_up: Vec<String> = broken_off.iter().flat_map(|b| words(b)).collect();
+            let times = |list: &[String], w: &String| list.iter().filter(|x| *x == w).count();
+            dropped.retain(|w| times(&given_up, w) < times(&input_words, w));
         }
         // A misheard word swapped for the vocabulary term it was ("Tori" →
         // "Tauri") leaves the output one word the speaker "said" short.
@@ -597,6 +619,22 @@ mod tests {
         assert!(guardrail(input, "I could like to send the report to their office before it gets too late.", &[]).is_err());
         // The other word was already said, so nothing was swapped for it.
         assert!(guardrail("the wood would not burn in the stove", "The would not burn in the stove.", &[]).is_err());
+    }
+
+    #[test]
+    fn only_words_broken_off_at_a_dash_may_go() {
+        let input = "We should probably move the meeting. Thursday works better for everyone.";
+        let broken = ["We should probably move the meeting".to_string()];
+        assert!(guardrail_after_breaks(input, "Thursday works better for everyone.", &[], &[], false, &broken).is_ok());
+        // Nothing broken off: every word has to stay, as before.
+        assert!(guardrail_after_breaks(input, "Thursday works better for everyone.", &[], &[], false, &[]).is_err());
+        // The words after the break still have to be there.
+        assert!(guardrail_after_breaks(input, "Thursday works better.", &[], &[], false, &broken).is_err());
+        // A word said both before and after the break has to stay.
+        let input = "The meeting should move. The meeting works better on Thursday.";
+        let broken = ["The meeting should move".to_string()];
+        assert!(guardrail_after_breaks(input, "Works better on Thursday.", &[], &[], false, &broken).is_err());
+        assert!(guardrail_after_breaks(input, "The meeting works better on Thursday.", &[], &[], false, &broken).is_ok());
     }
 
     #[test]
