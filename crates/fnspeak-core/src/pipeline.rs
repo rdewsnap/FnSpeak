@@ -13,8 +13,8 @@ use crate::cleanup::{guardrail_with, has_repeated_sentence, needs_model, needs_r
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{
-    drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text, join_conjunction_sentences, settle_pause_before,
-    without_echo,
+    breaks_at_dash, drop_dashes, drop_dashes_casual, drop_pause_ellipses, drop_pause_ellipses_casual, filter, has_pause_mid_text,
+    join_conjunction_sentences, settle_pause_before, without_echo,
 };
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
@@ -560,6 +560,9 @@ impl Pipeline {
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_false_starts(raw) };
         let raw = &tidy(raw);
+        // Nor are dashes, which the model would only copy. One that marked a
+        // break counts as a pause (see `paused_mid_text`).
+        let raw = &without_dashes(raw, ctx);
         let raw = &if style == Some(Style::Code) { raw.to_string() } else { crate::filter::drop_restarted_phrases(raw) };
         // "scratch that", "new line" and friends at the end are instructions,
         // not text; the rest goes on as if they were never said.
@@ -651,7 +654,12 @@ impl Pipeline {
                     sound_alikes: &sound_alikes,
                 };
                 let swaps: Vec<(String, String)> = sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
-                let cleaned = cleaner.clean(&req).and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps, paused).map(|_| out));
+                // The model's dashes go before its answer is checked against
+                // the transcript, which has none.
+                let cleaned = cleaner
+                    .clean(&req)
+                    .map(|out| without_dashes(&out, ctx))
+                    .and_then(|out| guardrail_with(&packed, &out, &vocabulary, &swaps, paused).map(|_| out));
                 match cleaned {
                     Ok(text) => {
                         // Again on the model's output: it works from the
@@ -690,6 +698,14 @@ impl Pipeline {
             let styled = style_rules::apply(&result.text, ctx.style(), ctx);
             if snippets::find(&styled, &active).len() == snippets::find(&result.text, &active).len() {
                 result.text = styled;
+            }
+        }
+        // Last of all, so nothing after it can bring one back: no dash is
+        // typed, whichever step wrote it. Snippet text goes in as saved.
+        if !applied.verbatim {
+            let plain = without_dashes(&result.text, ctx);
+            if snippets::find(&plain, &active).len() == snippets::find(&result.text, &active).len() {
+                result.text = plain;
             }
         }
         let (expanded, ranges) = snippets::expand(&result.text, &active);
@@ -1089,7 +1105,21 @@ impl DictationSession {
 
     /// The words heard so far, for showing while the speaker talks.
     pub fn live_text(&self) -> LiveText {
-        let shown = |text: &str| if text.trim().is_empty() { String::new() } else { filter(&drop_pause_ellipses(text)) };
+        // No dashes either, as in what's typed, and no stop added at the
+        // end, which may still carry on.
+        let keeps = keeps_dashes(&self.ctx);
+        let shown = |text: &str| {
+            if text.trim().is_empty() {
+                String::new()
+            } else {
+                let text = filter(&drop_pause_ellipses(text));
+                if keeps {
+                    text
+                } else {
+                    drop_dashes_casual(&text)
+                }
+            }
+        };
         // With `ahead` dropped (more was said), the last early transcript is
         // still what was heard; showing nothing would blank the pill.
         let heard = self.ahead.as_ref().map(|a| a.text.as_str()).filter(|t| !t.trim().is_empty()).unwrap_or(&self.last_heard);
@@ -1510,7 +1540,29 @@ static REACHES_BACK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::ne
 /// start may sit (see `guardrail_with`'s `restarted`).
 fn paused_mid_text(raw: &str, ctx: &DictationContext) -> bool {
     let raw = if ctx.style() == Style::Code { raw.to_string() } else { crate::stt::drop_starred_text(raw) };
-    has_pause_mid_text(&raw)
+    // A dash where the speaker broke off and carried on is the same.
+    has_pause_mid_text(&raw) || (!keeps_dashes(ctx) && breaks_at_dash(&raw))
+}
+
+/// `text` without the dashes nobody dictates (see
+/// [`drop_dashes`](crate::filter::drop_dashes)), except in a coding tool,
+/// where the user says the symbols they want: by the style, or by the app's
+/// family whatever style the user picked. A chat message or notes get no
+/// full stop at the end.
+pub fn without_dashes(text: &str, ctx: &DictationContext) -> String {
+    if keeps_dashes(ctx) {
+        return text.to_string();
+    }
+    if matches!(ctx.style(), Style::Casual | Style::Notes) {
+        drop_dashes_casual(text)
+    } else {
+        drop_dashes(text)
+    }
+}
+
+/// A coding tool, by style or by family: dashes stay.
+fn keeps_dashes(ctx: &DictationContext) -> bool {
+    ctx.style() == Style::Code || apps::builtin_style(&ctx.app_id, ctx.url.as_deref()) == Some(Style::Code)
 }
 
 /// A piece in lower case carries on the sentence before it.
@@ -2990,6 +3042,116 @@ mod tests {
         assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().text, "We waited... then left...");
     }
 
+    /// Records the transcript the cleanup model is handed, and answers with
+    /// `.1`.
+    struct Peek(Arc<Mutex<String>>, &'static str);
+    impl Cleaner for Peek {
+        fn name(&self) -> String {
+            "peek".into()
+        }
+        fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+            *self.0.lock().unwrap() = req.transcript.to_string();
+            Ok(self.1.to_string())
+        }
+    }
+
+    fn no_dash(text: &str) -> bool {
+        !text.contains(['—', '–', '―', '‒'])
+    }
+
+    #[test]
+    fn dashes_from_the_recognizer_never_reach_the_text() {
+        let said = "because I feel like if— The keyboard. Okay, so we start with the keys.";
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "because I feel like if. The keyboard. Okay, so we start with the keys.");
+        assert_eq!(r.raw, said);
+        assert!(no_dash(&r.insert), "{}", r.insert);
+        let mut p = pipeline("the report — the long one — is done and open 9–5 on pages 5–10", CleanupMode::FilterOnly);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.text, "the report, the long one, is done and open 9-5 on pages 5-10");
+    }
+
+    #[test]
+    fn dashes_from_the_cleanup_model_never_reach_the_text() {
+        let said = "the report the long one is done and we could go or not";
+        let mut p =
+            pipeline(said, CleanupMode::Cloud).with_cleaner(Box::new(Echo("The report — the long one — is done, and we could go—or not.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("echo"));
+        assert_eq!(r.text, "The report, the long one, is done, and we could go, or not.");
+        // A break-off the model wrote with a dash ends the broken sentence.
+        let said = "this tracks with what we know we are fully booked";
+        let mut p = pipeline(said, CleanupMode::Local).with_cleaner(Box::new(Echo("This tracks with what we know— We're fully booked —")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("echo"));
+        assert_eq!(r.text, "This tracks with what we know. We're fully booked.");
+    }
+
+    #[test]
+    fn the_cleanup_model_is_not_handed_dashes() {
+        let seen = Arc::new(Mutex::new(String::new()));
+        let said = "So I was going to—I wanted to ask about the shift — the late one — tomorrow";
+        let mut p = pipeline(said, CleanupMode::Cloud)
+            .with_cleaner(Box::new(Peek(Arc::clone(&seen), "I wanted to ask about the shift, the late one, tomorrow.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen, "So I was going to, I wanted to ask about the shift, the late one, tomorrow");
+        // The guardrail still lets the model drop the opener given up on.
+        assert_eq!(r.cleaner.as_deref(), Some("peek"), "{:?}", r.fallback_reason);
+        assert_eq!(r.text, "I wanted to ask about the shift, the late one, tomorrow.");
+    }
+
+    #[test]
+    fn a_dash_break_lets_the_model_drop_what_was_broken_off() {
+        // As after a pause: the guardrail lets the model take out the words
+        // the speaker gave up on.
+        let said = "We should probably move the meeting— Thursday works better for everyone.";
+        let mut p = pipeline(said, CleanupMode::Local).with_cleaner(Box::new(Echo("Thursday works better for everyone.")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("echo"), "{:?}", r.fallback_reason);
+        assert_eq!(r.text, "Thursday works better for everyone.");
+        // A range is no break: a clean dictation still skips the model.
+        let mut p = pipeline("We're open 9–5 on weekdays.", CleanupMode::Local).with_cleaner(Box::new(Echo("never asked")));
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(r.skipped_cleanup);
+        assert_eq!(r.text, "We're open 9-5 on weekdays.");
+    }
+
+    #[test]
+    fn dashes_stay_in_coding_tools_and_raw_mode() {
+        let code = DictationContext { style: Some(Style::Code), ..Default::default() };
+        let said = "run it with --force — then push to main–dev";
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &code).unwrap().text, said);
+        // A coding tool's family keeps them whatever style the user picked.
+        let terminal = DictationContext { app_id: "com.apple.Terminal".into(), style: Some(Style::Professional), ..Default::default() };
+        let mut p = pipeline(said, CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &terminal).unwrap().text, said);
+        let mut p = pipeline("We waited — then left—", CleanupMode::Raw);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().text, "We waited — then left—");
+    }
+
+    #[test]
+    fn a_dash_at_the_end_ends_the_text_as_a_pause_would() {
+        let casual = DictationContext { style: Some(Style::Casual), ..Default::default() };
+        let mut p = pipeline("sounds good—", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &casual).unwrap().text, "sounds good");
+        let mut p = pipeline("We shipped it—", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().insert, "We shipped it.");
+        // Trailing off mid-clause leaves the sentence open, as after "...".
+        let mut p = pipeline("I need to go to the—", CleanupMode::FilterOnly);
+        assert_eq!(p.dictate(&speech(), &DictationContext::default()).unwrap().insert, "I need to go to the");
+    }
+
+    #[test]
+    fn snippet_text_keeps_its_dashes() {
+        let p = pipeline("Thanks for the notes. rory sign off", CleanupMode::FilterOnly);
+        let mut p = with_snippet(p, "rory sign off", "Best — Rory");
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert!(r.insert.ends_with("Best — Rory"), "{}", r.insert);
+    }
+
     // FnSpeak Cloud, against a stand-in for the server and the speech host.
 
     use crate::hosted::testing::{Play, StandIn};
@@ -3043,6 +3205,18 @@ mod tests {
         assert_eq!(r.cloud_fallback, None);
         assert_eq!(calls(&local), 0, "speech stays off this Mac");
         assert_eq!(host.hits("/v1/dictate"), 1);
+    }
+
+    #[test]
+    fn a_cloud_answer_with_dashes_is_typed_without_them() {
+        // A host that hasn't the rule yet: this Mac takes them out.
+        let host = host_answering(
+            r#"{"text":"Because I feel like if— The keyboard. Okay, so the keys — the big ones — go first.","raw":"because I feel like if— The keyboard. Okay, so the keys the big ones go first.","cleaned":true}"#,
+        );
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(r.cleaner.as_deref(), Some("fnspeak-cloud"), "{:?}", r.fallback_reason);
+        assert_eq!(r.insert, "Because I feel like if. The keyboard. Okay, so the keys, the big ones, go first.");
     }
 
     #[test]

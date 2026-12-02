@@ -525,6 +525,356 @@ fn pause_stop(before: &str, after: &str) -> Option<&'static str> {
     }
 }
 
+/// An em dash, an en dash, a figure dash or a horizontal bar.
+fn is_dash(c: char) -> bool {
+    matches!(c, '—' | '–' | '‒' | '―')
+}
+
+/// A run of dashes ("—", "— —"), a hyphen with a space either side (or
+/// after a space at the very end), or an ellipsis character.
+static DASH_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[—–‒―](?:[ \t]*[—–‒―])*|[ \t]-(?:[ \t]|\s*\z)|…").unwrap());
+const OPENERS: &[char] = &['(', '[', '{', '"', '“', '‘', '\''];
+const CLOSERS: &[char] = &[')', ']', '}', '"', '”', '’', '\''];
+
+/// Nobody says a dash. Speech models write one where the speaker broke off
+/// or put something in the middle of a sentence, and cleanup models where
+/// they'd write one themselves, and typed as is it reads as written by a
+/// machine. Each goes by the part it plays:
+///
+/// - between numbers ("9–5", "5—10", "$5–$10") it's a range: a hyphen. So
+///   is an en dash written tight between two words ("Mac–iPhone");
+/// - before a new sentence (a capital that isn't "I"), the broken-off one
+///   ends with a full stop, as [`drop_pause_ellipses`] ends it: "like if—
+///   The keyboard" → "like if. The keyboard". After a word no sentence ends
+///   on ("to", "the", "should") a capital is a name and the words join ("I
+///   talked to— Sarah" → "I talked to Sarah"), unless what comes next starts
+///   over ("going to— We should" → "going to, we should");
+/// - anywhere else in a sentence, a comma: "we could go—or not" → "we could
+///   go, or not", and a pair around an aside makes a pair of commas: "the
+///   report — the long one — is done" → "the report, the long one, is done";
+/// - next to punctuation or a bracket it just goes, so nothing is doubled
+///   and no space is left before a mark;
+/// - at the start of the text or a line it goes, and the next word takes a
+///   capital; a line that starts with one in a list of such lines keeps it
+///   as a "- " bullet. At the end of the text it ends the sentence as a
+///   pause there does, and at the end of any other line it goes.
+///
+/// A hyphen counts only with a space either side, between words ("the
+/// report - the long one"): never in a word, a number ("-5", "5 - 3"), a
+/// flag ("--force", "-i") or at the start of a line. An ellipsis character
+/// that [`drop_pause_ellipses`] leaves goes the same way when it starts the
+/// text or a line, or sits tight between two words ("Wait…what"). Nothing
+/// in a link or between backticks changes.
+pub fn drop_dashes(text: &str) -> String {
+    drop_dash_marks(text, ".")
+}
+
+/// [`drop_dashes`] for a chat message, which needs no full stop at the end.
+pub fn drop_dashes_casual(text: &str) -> String {
+    drop_dash_marks(text, "")
+}
+
+/// Whether a dash in `text` marks a break with more said after it, which
+/// [`drop_dashes`] turns into a comma or a full stop: where a false start
+/// may sit, as at a pause mid-text. Not a range, nor one at either end.
+pub fn breaks_at_dash(text: &str) -> bool {
+    let sites = dash_sites(text);
+    dash_seps(text, &sites, ".").iter().any(|sep| matches!(sep, Sep::Mark(..) | Sep::Space))
+}
+
+/// Where the marks [`drop_dashes`] looks at are, and what kind they are.
+fn dash_sites(text: &str) -> Vec<(usize, usize, Mark)> {
+    DASH_MARK
+        .find_iter(text)
+        .filter_map(|m| {
+            let s = m.as_str();
+            if s.starts_with(is_dash) {
+                let en = s.chars().filter(|c| !c.is_whitespace()).all(|c| c != '—' && c != '―');
+                Some((m.start(), m.end(), Mark::Dash { en }))
+            } else if s == "…" {
+                Some((m.start(), m.end(), Mark::Ellipsis))
+            } else {
+                // The hyphen alone, after a word and before another or the
+                // end: not a sum ("5 - 3", "x - 1", "n - k").
+                let (at, to) = (m.start() + 1, m.start() + 2);
+                let before = text[..m.start()].chars().next_back();
+                let after = text[m.end()..].chars().next();
+                let word_before = before.is_some_and(|c| c.is_alphanumeric() || CLOSERS.contains(&c));
+                let at_end = text[to..].trim().is_empty();
+                let word_after = at_end || after.is_some_and(|c| c.is_alphanumeric() || OPENERS.contains(&c));
+                let term = |w: Option<&str>| w.is_some_and(|w| w.chars().count() == 1 || w.starts_with(|c: char| c.is_ascii_digit()));
+                let sum = term(text[..m.start()].split_whitespace().next_back()) && term(text[m.end()..].split_whitespace().next());
+                (word_before && word_after && !sum).then_some((at, to, Mark::Hyphen))
+            }
+        })
+        .collect()
+}
+
+/// What each of `sites` becomes.
+fn dash_seps(text: &str, sites: &[(usize, usize, Mark)], end: &'static str) -> Vec<Sep> {
+    let mut seps: Vec<Sep> = sites.iter().map(|&(at, to, mark)| dash_sep(text, at, to, mark, end)).collect();
+    // An aside between two dashes, with the sentence carrying on after the
+    // second: the first is a comma too, whatever came after it.
+    for i in 0..seps.len().saturating_sub(1) {
+        let (to, next_at) = (sites[i].1, sites[i + 1].0);
+        let between = &text[to..next_at];
+        let ends = between.char_indices().any(|(j, c)| matches!(c, '.' | '?' | '!') && between[j + 1..].starts_with(char::is_whitespace));
+        let one_sentence = !between.contains('\n') && !ends && !matches!(sites[i].2, Mark::Ellipsis);
+        if one_sentence && matches!(seps[i], Sep::Mark(".", _) | Sep::Space) && matches!(seps[i + 1], Sep::Mark(",", _)) {
+            seps[i] = Sep::Mark(",", Case::Lower);
+        }
+    }
+    seps
+}
+
+fn drop_dash_marks(text: &str, end: &'static str) -> String {
+    let spaced_hyphen = text.contains(" -") || text.contains("\t-");
+    if !text.contains(is_dash) && !spaced_hyphen && !text.contains('…') {
+        return text.to_string();
+    }
+    let sites = dash_sites(text);
+    let seps = dash_seps(text, &sites, end);
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (i, (&(at, to, _), sep)) in sites.iter().zip(seps).enumerate() {
+        if at < from {
+            // Inside the word the last mark recased.
+            continue;
+        }
+        let before = &text[from..at];
+        let after = &text[to..];
+        let rest = after.trim_start_matches([' ', '\t']);
+        let left = before.trim_end_matches([' ', '\t']);
+        let case = match sep {
+            Sep::Keep => continue,
+            Sep::Tight(s) => {
+                out.push_str(left);
+                out.push_str(s);
+                Case::AsIs
+            }
+            Sep::Space => {
+                out.push_str(left);
+                out.push(' ');
+                Case::AsIs
+            }
+            Sep::Mark(mark, case) => {
+                out.push_str(left);
+                out.push_str(mark);
+                out.push(' ');
+                case
+            }
+            Sep::Gone(case) => {
+                out.push_str(left);
+                let straight_quote = out.ends_with(['"', '\'']) && out[..out.len() - 1].chars().next_back().is_none_or(char::is_whitespace);
+                let open = out.is_empty() || out.ends_with(['\n', '(', '[', '{', '“', '‘']) || straight_quote;
+                let shut = rest.is_empty()
+                    || rest.starts_with(['\n', '.', ',', ';', ':', '?', '!', ')', ']', '}', '”', '’'])
+                    || closes_quote(rest);
+                if !open && !shut {
+                    out.push(' ');
+                }
+                case
+            }
+            Sep::LineStart(bullet) => {
+                // Keep the line's indent and any opening quote.
+                out.push_str(before);
+                if bullet {
+                    out.push_str("- ");
+                    Case::AsIs
+                } else {
+                    Case::Upper
+                }
+            }
+            Sep::End(stop) => {
+                out.push_str(left.trim_end_matches([',', ';']));
+                out.push_str(stop);
+                // Whatever space came after stays, as after a pause.
+                from = to;
+                continue;
+            }
+        };
+        from = to + (after.len() - rest.len());
+        // The first letter of what follows, past any opening quote.
+        let opening: usize = rest.chars().take_while(|c| OPENERS.contains(c)).map(char::len_utf8).sum();
+        // Up to the next space, or the next mark if that comes first.
+        let next_mark = sites.get(i + 1).map_or(text.len(), |s| s.0).max(from) - from;
+        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len()).min(next_mark);
+        let word = &rest[opening.min(word_end)..word_end];
+        let changed = match case {
+            Case::Upper if word.starts_with(char::is_lowercase) => Some(capitalize(word)),
+            Case::Lower if word.starts_with(char::is_uppercase) && !is_i(word) && is_function_word(&dash_key(word)) => {
+                Some(word.chars().next().map(|c| c.to_lowercase().chain(word.chars().skip(1)).collect()).unwrap_or_default())
+            }
+            _ => None,
+        };
+        if let Some(word) = changed {
+            out.push_str(&rest[..opening]);
+            out.push_str(&word);
+            from += word_end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    /// `en`: no em dash or bar in it.
+    Dash {
+        en: bool,
+    },
+    Hyphen,
+    Ellipsis,
+}
+
+/// What a mark becomes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sep {
+    Keep,
+    /// No space either side.
+    Tight(&'static str),
+    Space,
+    /// A comma or full stop, then a space.
+    Mark(&'static str, Case),
+    /// Nothing, with a space where one is needed.
+    Gone(Case),
+    /// Starts a line; `true` as a list bullet.
+    LineStart(bool),
+    /// Ends the text or a line: the stop, after any comma it followed.
+    End(&'static str),
+}
+
+/// What happens to the first letter after the mark. `Lower` only touches a
+/// word that's never a name ("The", "We"), and never "I".
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Case {
+    AsIs,
+    Upper,
+    Lower,
+}
+
+fn dash_key(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').replace('’', "'").to_lowercase()
+}
+
+fn is_i(word: &str) -> bool {
+    matches!(word.trim_end_matches(|c: char| !c.is_alphanumeric()).replace('’', "'").as_str(), "I" | "I'm" | "I'll" | "I've" | "I'd")
+}
+
+/// A word that's never a name: "the", "we", "how".
+fn is_function_word(key: &str) -> bool {
+    DANGLING.contains(&key) || SUBJECTS.contains(&key) || QUESTION_WORDS.contains(&key) || QUESTION_VERBS.contains(&key)
+}
+
+/// A day or a month, which a dash between two of makes a span.
+fn is_calendar_word(key: &str) -> bool {
+    const DAYS: &str = "monday tuesday wednesday thursday friday saturday sunday mon tue wed thu fri sat sun";
+    const MONTHS: &str = "january february march april may june july august september october november december \
+                          jan feb mar apr jun jul aug sep sept oct nov dec";
+    !key.is_empty() && DAYS.split(' ').chain(MONTHS.split_whitespace()).any(|w| w == key)
+}
+
+/// `rest` starts with a straight quote that closes: one with a space, a
+/// mark or nothing after it.
+fn closes_quote(rest: &str) -> bool {
+    rest.starts_with(['"', '\'']) && rest[1..].chars().next().is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
+/// What the mark at `at..to` in `text` becomes (see [`drop_dashes`]).
+fn dash_sep(text: &str, at: usize, to: usize, mark: Mark, end: &'static str) -> Sep {
+    let left = text[..at].trim_end_matches([' ', '\t']);
+    let rest = text[to..].trim_start_matches([' ', '\t']);
+    let line_left = left.rsplit('\n').next().unwrap_or("");
+    let line_rest = rest.split('\n').next().unwrap_or("");
+    // Code and links keep theirs.
+    if text[..at].matches('`').count() % 2 == 1 {
+        return Sep::Keep;
+    }
+    let tight = left.len() == at && text.len() - rest.len() == to;
+    if tight {
+        let from = line_left.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        let upto = line_rest.find(char::is_whitespace).unwrap_or(line_rest.len());
+        let token = format!("{}{}", &line_left[from..], &line_rest[..upto]);
+        let path = token.contains('/') && token.split('/').next().is_some_and(|host| host.contains('.'));
+        if token.contains("://") || token.starts_with("www.") || token.contains('@') || path {
+            return Sep::Keep;
+        }
+    }
+    let prev_token = line_left.rsplit(char::is_whitespace).next().unwrap_or("");
+    if let Mark::Dash { en } = mark {
+        // A spaced em dash between numbers is still a break: "in 2020 — 30
+        // people came".
+        let digit_next = rest.trim_start_matches(['$', '€', '£', '¥']).starts_with(|c: char| c.is_ascii_digit());
+        if (en || tight) && prev_token.chars().any(|c| c.is_ascii_digit()) && digit_next {
+            return Sep::Tight("-");
+        }
+        // "Mac–iPhone", "Q1–Q2", "COVID–19".
+        let joined = left.ends_with(char::is_alphanumeric) && rest.starts_with(char::is_alphanumeric);
+        if en && tight && joined {
+            return Sep::Tight("-");
+        }
+    }
+    if line_left.chars().all(|c| OPENERS.contains(&c)) {
+        if line_rest.chars().all(|c| CLOSERS.contains(&c) || c.is_whitespace()) {
+            return Sep::Gone(Case::AsIs);
+        }
+        // Other lines that start with a dash: a list.
+        let bullets = text.lines().filter(|l| l.trim_start().starts_with(|c: char| is_dash(c) || c == '-')).count();
+        return Sep::LineStart(bullets >= 2 && !matches!(mark, Mark::Ellipsis));
+    }
+    if matches!(mark, Mark::Ellipsis) {
+        // Tight between two words, read as a pause there.
+        if !(tight && left.ends_with(char::is_alphabetic) && rest.starts_with(char::is_alphabetic)) {
+            return Sep::Keep;
+        }
+        return match pause_stop(left, &format!(" {rest}")) {
+            Some(".") => Sep::Mark(".", Case::Upper),
+            Some(_) => Sep::Space,
+            None => Sep::Keep,
+        };
+    }
+    if line_rest.chars().all(|c| CLOSERS.contains(&c) || c.is_whitespace()) {
+        let last = rest[line_rest.len()..].trim().is_empty();
+        return match left.chars().next_back() {
+            Some('.' | '?' | '!' | ':') => Sep::Gone(Case::AsIs),
+            _ if last => Sep::End(end),
+            _ => Sep::End(""),
+        };
+    }
+    if closes_quote(rest) || rest.starts_with(['.', ',', ';', ':', '?', '!', ')', ']', '}', '”', '’']) {
+        return Sep::Gone(Case::AsIs);
+    }
+    let opening_quote = left.ends_with(['"', '\'']) && left[..left.len() - 1].chars().next_back().is_none_or(char::is_whitespace);
+    if opening_quote || left.ends_with(['(', '[', '{', '“', '‘']) {
+        return Sep::Gone(Case::AsIs);
+    }
+    if left.trim_end_matches(CLOSERS).ends_with(['.', '?', '!']) {
+        return Sep::Gone(Case::Upper);
+    }
+    if left.ends_with([',', ';', ':']) {
+        return Sep::Gone(Case::AsIs);
+    }
+    let prev = dash_key(prev_token);
+    let mut next = rest.split_whitespace();
+    let next_word = next.next().unwrap_or("").trim_start_matches(OPENERS);
+    let first = dash_key(next_word);
+    let second = next.next().map(dash_key).unwrap_or_default();
+    let dangling = DANGLING.contains(&prev.as_str()) || MODALS.contains(&prev.as_str());
+    // "Monday – Friday", "Jan - March": a span, written with a hyphen.
+    if !matches!(mark, Mark::Dash { en: false }) && is_calendar_word(&prev) && is_calendar_word(&first) {
+        return Sep::Tight("-");
+    }
+    if next_word.starts_with(char::is_uppercase) && !is_i(next_word) {
+        let fresh = SUBJECTS.contains(&first.as_str()) || asks_or_proposes(&first, &second);
+        return match (dangling, fresh, is_function_word(&first)) {
+            (true, true, _) => Sep::Mark(",", Case::Lower),
+            (true, false, false) => Sep::Space,
+            _ => Sep::Mark(".", Case::AsIs),
+        };
+    }
+    Sep::Mark(",", Case::AsIs)
+}
+
 /// A sentence this short or shorter takes the next one onto it.
 const JOIN_BEFORE_WORDS: usize = 15;
 /// A joined sentence never grows past this, so a chain of "and"s can't
@@ -864,8 +1214,8 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases, filter, join_conjunction_sentences,
-        settle_pause_before, without_echo, without_stuck_tail,
+        drop_dashes, drop_dashes_casual, drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases,
+        filter, join_conjunction_sentences, settle_pause_before, without_echo, without_stuck_tail,
     };
 
     #[test]
@@ -1078,6 +1428,167 @@ mod tests {
         assert_eq!(settled("Did we?...", "Then left."), "Did we?");
         assert_eq!(settled("call foo(...", "bar"), "call foo(...");
         assert_eq!(settled("No pause.", "Next."), "No pause.");
+    }
+
+    fn dash(text: &str) -> String {
+        drop_dashes(text)
+    }
+
+    #[test]
+    fn a_dash_before_a_new_sentence_ends_the_one_broken_off() {
+        assert_eq!(dash("because I feel like if— The keyboard. Okay, so"), "because I feel like if. The keyboard. Okay, so");
+        assert_eq!(dash("We were close—The deadline moved."), "We were close. The deadline moved.");
+        assert_eq!(dash("It broke — Then we fixed it."), "It broke. Then we fixed it.");
+        // The same call as a pause there: "like if... The keyboard".
+        assert_eq!(drop_pause_ellipses("like if... The keyboard"), dash("like if— The keyboard"));
+        // After a word no sentence ends on, a capital is a name.
+        assert_eq!(dash("I talked to— Sarah about it."), "I talked to Sarah about it.");
+        // Unless it plainly starts over: then it stays one sentence for the
+        // cleanup model to judge.
+        assert_eq!(dash("So I was going to— We should ship it."), "So I was going to, we should ship it.");
+        assert_eq!(dash("Can you send the— How do I put this."), "Can you send the, how do I put this.");
+        assert_eq!(dash("I went to the— The store was shut."), "I went to the. The store was shut.");
+        // Its own stop stays, and the next word takes a capital.
+        assert_eq!(dash("We left. — and then it rained."), "We left. And then it rained.");
+        assert_eq!(dash("Really?— yes."), "Really? Yes.");
+    }
+
+    #[test]
+    fn a_dash_inside_a_sentence_becomes_a_comma() {
+        assert_eq!(dash("we could go—or not"), "we could go, or not");
+        assert_eq!(dash("we could go — or not"), "we could go, or not");
+        assert_eq!(dash("I tried it— I mean it works."), "I tried it, I mean it works.");
+        assert_eq!(dash("So I was going to—I wanted to ask you."), "So I was going to, I wanted to ask you.");
+        assert_eq!(dash("it costs 5— no, 6 dollars"), "it costs 5, no, 6 dollars");
+        assert_eq!(dash("the 1990s—the best years"), "the 1990s, the best years");
+        assert_eq!(dash("We were here first — we're fully booked."), "We were here first, we're fully booked.");
+        // Never a doubled mark.
+        assert_eq!(dash("we could go,— or not"), "we could go, or not");
+        assert_eq!(dash("or—? Because"), "or? Because");
+        assert_eq!(dash("we could go —, or not"), "we could go, or not");
+    }
+
+    #[test]
+    fn dashes_around_an_aside_become_a_pair_of_commas() {
+        assert_eq!(dash("the report — the long one — is done"), "the report, the long one, is done");
+        assert_eq!(dash("the report—the long one—is done"), "the report, the long one, is done");
+        assert_eq!(dash("the report — Sarah's one — is done"), "the report, Sarah's one, is done");
+        assert_eq!(dash("I gave it to — well, Sam — yesterday"), "I gave it to, well, Sam, yesterday");
+        assert_eq!(dash("the report — the long one —."), "the report, the long one.");
+        // Two asides, two pairs.
+        assert_eq!(dash("this one — red — and that — blue — are mine"), "this one, red, and that, blue, are mine");
+        // Not across sentences.
+        assert_eq!(dash("It broke — Then we fixed it. We left — and came back."), "It broke. Then we fixed it. We left, and came back.");
+    }
+
+    #[test]
+    fn a_range_takes_a_hyphen() {
+        assert_eq!(dash("open 9–5 on weekdays"), "open 9-5 on weekdays");
+        assert_eq!(dash("pages 5—10 and 12 – 14"), "pages 5-10 and 12-14");
+        assert_eq!(dash("from 2pm–4pm for $5–$10"), "from 2pm-4pm for $5-$10");
+        assert_eq!(dash("the 2020–2024 plan"), "the 2020-2024 plan");
+        assert_eq!(dash("the Mac–iPhone sync"), "the Mac-iPhone sync");
+        assert_eq!(dash("the Q1–Q2 plan and the COVID–19 rules"), "the Q1-Q2 plan and the COVID-19 rules");
+        assert_eq!(dash("open Monday – Friday, Jan - March"), "open Monday-Friday, Jan-March");
+        // A spaced em dash between numbers is a break, not a range.
+        assert_eq!(dash("in 2020 — 30 people came"), "in 2020, 30 people came");
+    }
+
+    #[test]
+    fn a_dash_at_either_end_goes() {
+        assert_eq!(dash("— and then we left."), "And then we left.");
+        assert_eq!(dash("—Hello there."), "Hello there.");
+        assert_eq!(dash("\"—Hello,\" she said."), "\"Hello,\" she said.");
+        assert_eq!(dash("we could go—"), "we could go.");
+        assert_eq!(dash("we could go — "), "we could go. ");
+        assert_eq!(dash("Did we go?—"), "Did we go?");
+        assert_eq!(dash("we could go,—"), "we could go.");
+        assert_eq!(drop_dashes_casual("sounds good—"), "sounds good");
+        assert_eq!(dash("he said \"go—\""), "he said \"go.\"");
+        assert_eq!(dash("—"), "");
+        // At the end of a line that isn't the last, it just goes.
+        assert_eq!(dash("First line—\nSecond line."), "First line\nSecond line.");
+        assert_eq!(dash("Top\n— next thing"), "Top\nNext thing");
+        // A spaced hyphen the recognizer ended on.
+        assert_eq!(dash("I need to go to the -"), "I need to go to the.");
+    }
+
+    #[test]
+    fn a_word_recased_after_one_mark_is_not_typed_twice() {
+        assert_eq!(dash("— and—then we left."), "And, then we left.");
+        assert_eq!(dash("Really?— yes—no"), "Really? Yes, no");
+    }
+
+    #[test]
+    fn says_where_a_dash_breaks_off_mid_text() {
+        assert!(super::breaks_at_dash("We should move the meeting— Thursday works better."));
+        assert!(super::breaks_at_dash("the report — the long one — is done"));
+        assert!(!super::breaks_at_dash("open 9–5 and the Mac–iPhone sync"));
+        assert!(!super::breaks_at_dash("We shipped it—"));
+        assert!(!super::breaks_at_dash("— and then we left."));
+        assert!(!super::breaks_at_dash("a well-known follow-up"));
+    }
+
+    #[test]
+    fn a_list_of_dashed_lines_keeps_hyphen_bullets() {
+        assert_eq!(dash("Groceries:\n— milk\n— eggs"), "Groceries:\n- milk\n- eggs");
+        assert_eq!(dash("Groceries:\n  – milk\n  – eggs"), "Groceries:\n  - milk\n  - eggs");
+        assert_eq!(dash("Groceries:\n- milk\n- eggs"), "Groceries:\n- milk\n- eggs");
+    }
+
+    #[test]
+    fn dashes_by_quotes_and_brackets() {
+        assert_eq!(dash("He said \"stop\"— then left."), "He said \"stop\", then left.");
+        assert_eq!(dash("she said— \"no\""), "she said, \"no\"");
+        assert_eq!(dash("she said — “no way”"), "she said, “no way”");
+        assert_eq!(dash("the plan (—the new one) works"), "the plan (the new one) works");
+        assert_eq!(dash("the plan (the new one—) works"), "the plan (the new one) works");
+        assert_eq!(dash("\"Stop.\" — then he left."), "\"Stop.\" Then he left.");
+        assert_eq!(dash("he said \"wait—\" and left"), "he said \"wait\" and left");
+    }
+
+    #[test]
+    fn letters_from_any_language() {
+        assert_eq!(dash("el café — el bueno — está aquí"), "el café, el bueno, está aquí");
+        assert_eq!(dash("Es war zu spät— Über den Rest reden wir morgen."), "Es war zu spät. Über den Rest reden wir morgen.");
+        assert_eq!(dash("naïve—très naïve"), "naïve, très naïve");
+    }
+
+    #[test]
+    fn a_spaced_hyphen_used_as_a_dash_goes_the_same_way() {
+        assert_eq!(dash("the report - the long one - is done"), "the report, the long one, is done");
+        assert_eq!(dash("send the - how do I put this"), "send the, how do I put this");
+        assert_eq!(dash("It broke - Then we fixed it."), "It broke. Then we fixed it.");
+    }
+
+    #[test]
+    fn leaves_hyphens_that_are_not_dashes() {
+        for text in [
+            "a well-known follow-up",
+            "it was -5 out and 5 - 3 is 2, x - 1 and n - k",
+            "push with --force or -i",
+            "git checkout -- main.rs",
+            "open my-file_v2.txt",
+            "- milk\n- eggs",
+            "see https://example.com/a–b—c",
+            "see example.com/a–b or mail a–b@example.com",
+            "use `a—b` here",
+            "nothing to see here.",
+            "",
+        ] {
+            assert_eq!(dash(text), text);
+        }
+    }
+
+    #[test]
+    fn an_ellipsis_character_the_pause_rule_leaves_goes_too() {
+        assert_eq!(dash("…and then we left."), "And then we left.");
+        assert_eq!(dash("Wait…what happened?"), "Wait what happened?");
+        assert_eq!(dash("I think so…Then we left."), "I think so. Then we left.");
+        // Code's own stay.
+        for text in ["for i in 0…5", "foo(…)", "x = [1, 2, …]", "\"Well\"… then"] {
+            assert_eq!(dash(text), text);
+        }
     }
 
     #[test]

@@ -268,11 +268,14 @@ fn dangles(word: &str) -> bool {
     DANGLING.contains(&word.as_str()) || MODALS.contains(&word.as_str())
 }
 
-/// The recognizer's transcript ends on a pause mark ("..." or "…") right
-/// after a word a sentence can't end on: the speaker trailed off mid-clause.
+/// The recognizer's transcript ends on a pause mark ("...", "…", a dash or
+/// a spaced hyphen) right after a word a sentence can't end on: the speaker
+/// trailed off mid-clause.
 pub fn trails_off(raw: &str) -> bool {
     let raw = raw.trim_end();
-    let Some(body) = raw.strip_suffix('…').or_else(|| raw.strip_suffix("...").map(|b| b.trim_end_matches('.'))) else {
+    let dashes = ['—', '–', '‒', '―'];
+    let dash = raw.strip_suffix(dashes).or_else(|| raw.strip_suffix(" -")).map(|b| b.trim_end_matches(dashes).trim_end());
+    let Some(body) = raw.strip_suffix('…').or_else(|| raw.strip_suffix("...").map(|b| b.trim_end_matches('.'))).or(dash) else {
         return false;
     };
     let word = body.rsplit(char::is_whitespace).next().unwrap_or("");
@@ -435,6 +438,10 @@ mod tests {
         assert!(!trails_off("I went to the..."[..13].trim()));
         assert!(trails_off("I went to the..."));
         assert!(trails_off("send it to... "));
+        assert!(trails_off("I went to the—"));
+        assert!(trails_off("I think we should – "));
+        assert!(trails_off("send it to the -"));
+        assert!(!trails_off("We shipped it—"));
         assert!(!trails_off("into"));
         assert!(!trails_off("Wait, what...?"));
         assert_eq!(fit("We shipped it.", "We shipped it...", &ctx("", "")).insert, "We shipped it.");
