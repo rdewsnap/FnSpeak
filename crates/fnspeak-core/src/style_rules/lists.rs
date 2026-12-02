@@ -189,6 +189,9 @@ fn lay_out_line(line: &str, cue: Cue, checkboxes: bool, gap: &str) -> String {
             return out;
         }
     }
+    if let Some(out) = spoken_numbers(&sentences, cue, gap) {
+        return out;
+    }
     for i in 0..sentences.len() {
         let found = parse(sentences[i], cue).map(|l| (l, i + 1)).or_else(|| {
             // The lead-in said as a sentence of its own: "Grocery list. Apples, ..."
@@ -335,6 +338,116 @@ fn ordinal_marker(sentence: &str, n: usize, counted: bool) -> Option<usize> {
         return (end < body.len()).then_some(end);
     }
     None
+}
+
+/// Forms of "be" that end a lead-in with its first number: "The steps are
+/// one."
+const BE_FORMS: &[&str] = &["is", "are", "was", "were"];
+
+/// "One. Is there an issue? Two. What is it? Three. Is it ours?": a list
+/// numbered out loud, as a speech model writes it, with the numbers said as
+/// words (or written as digits). Each number marks the item after it: the
+/// number as a sentence of its own ("Two."), at the start of one with a
+/// comma or colon after it ("Two, what is it?"), or the first one ending
+/// the lead-in ("The steps are one."). An item runs to the next number, the
+/// last one to the end of the line.
+///
+/// Only a run that counts up from one with something said after every
+/// number, three or more of them, or two after a lead-in that names or
+/// counts the list; a count has to match. A number in a sentence ("I have
+/// one", "Two goals came later") or asked about ("Two?") marks nothing.
+fn spoken_numbers(sentences: &[&str], cue: Cue, gap: &str) -> Option<String> {
+    // (sentence, where its item text starts in the trimmed sentence)
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    let mut lead_with_one: Option<&str> = None;
+    for (i, sentence) in sentences.iter().enumerate() {
+        if let Some(at) = number_marker(sentence, marks.len()) {
+            marks.push((i, at));
+        } else if marks.is_empty() {
+            if let Some(lead) = lead_ending_in_one(sentence) {
+                lead_with_one = Some(lead);
+                marks.push((i, sentence.trim().len()));
+            }
+        }
+    }
+    let first = marks.first()?.0;
+    let items: Vec<String> = marks
+        .iter()
+        .enumerate()
+        .map(|(k, &(i, at))| {
+            let upto = marks.get(k + 1).map_or(sentences.len(), |m| m.0);
+            let own = sentences[i].trim()[at..].trim_start_matches([',', ':', ' ']);
+            std::iter::once(own)
+                .chain(sentences[i + 1..upto].iter().map(|s| s.trim()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if items.iter().any(|item| !item.chars().any(char::is_alphanumeric)) {
+        return None;
+    }
+    // The lead-in: the words before "one", or a sentence of its own before
+    // the first number that names or counts the list.
+    let (intro_end, heading) = match lead_with_one {
+        Some(lead) => (first, Some(lead)),
+        None => match first.checked_sub(1).map(|j| (j, sentences[j].trim().trim_end_matches(['.', ':']))) {
+            Some((j, lead)) if matches!(lead_in(lead, Cue::Loose), Some((_, ""))) => (j, Some(lead)),
+            _ => (first, None),
+        },
+    };
+    let counted = heading.is_some_and(|h| COUNT_LEAD.is_match(h));
+    let named = counted || heading.is_some_and(|h| LIST_NOUN.is_match(h) || NAMED_LEAD.is_match(h));
+    // Coding agents list only what was counted out loud.
+    if items.len() < 2 || (items.len() < MIN_ITEMS && !named) || (cue == Cue::Count && !counted) {
+        return None;
+    }
+    if let Some(caps) = heading.and_then(|h| COUNT_LEAD.captures(h)) {
+        if count_of(&caps[1]) != items.len() {
+            return None;
+        }
+    }
+    let block = numbered("", heading, items, cue)?;
+    let intro = sentences[..intro_end].concat();
+    Some(if intro.trim().is_empty() { block } else { format!("{}{gap}{block}", intro.trim_end()) })
+}
+
+/// Where the item starts after the number for position `n` at the start of
+/// `sentence` ("Two.", "Two, what is it?", "2: what is it?"), if it's there.
+fn number_marker(sentence: &str, n: usize) -> Option<usize> {
+    let body = sentence.trim();
+    let digits = (n + 1).to_string();
+    for word in [CARDINALS.get(n).copied().unwrap_or(""), digits.as_str()] {
+        if word.is_empty() {
+            continue;
+        }
+        let Some(rest) = body.get(..word.len()).filter(|p| p.eq_ignore_ascii_case(word)).map(|_| &body[word.len()..]) else {
+            continue;
+        };
+        if matches!(rest, "." | ":") {
+            return Some(body.len());
+        }
+        if let Some(after) = rest.strip_prefix([',', ':']) {
+            if after.starts_with(char::is_whitespace) && !after.trim().is_empty() {
+                return Some(body.len() - after.trim_start().len());
+            }
+        }
+    }
+    None
+}
+
+/// The lead-in of a sentence that ends with the list's first number: "The
+/// steps are one." → "The steps are". It ends with "is" or "are", or a
+/// colon or comma: "I only have one." is a sentence.
+fn lead_ending_in_one(sentence: &str) -> Option<&str> {
+    let body = sentence.trim().strip_suffix(['.', ':'])?;
+    let lead = ["one", "1"].iter().find_map(|w| {
+        let at = body.len().checked_sub(w.len())?;
+        (body.get(at..)?.eq_ignore_ascii_case(w) && body[..at].ends_with(char::is_whitespace)).then(|| body[..at].trim_end())
+    })?;
+    let last = lead.rsplit(char::is_whitespace).next().unwrap_or("");
+    let ends_lead = lead.ends_with([':', ',']) || BE_FORMS.contains(&last.to_lowercase().as_str());
+    (ends_lead && lead.split_whitespace().count() >= 2).then(|| lead.trim_end_matches(','))
 }
 
 /// "1. A. B. 2. C." as the model sometimes writes a list on one line: each
@@ -1096,6 +1209,75 @@ mod tests {
     fn two_counted_comma_items_are_not_a_list() {
         let text = "I want two things, peace, quiet and a coffee.";
         assert_eq!(professional(text), text);
+    }
+
+    #[test]
+    fn numbers_said_as_words_with_the_recognizers_stops_make_a_list() {
+        let said = "The steps are one. Is there an issue? Two. What is the issue? Three. Is it ours? Yours or mine?";
+        let list = "The steps are:\n1. Is there an issue?\n2. What is the issue?\n3. Is it ours? Yours or mine?";
+        assert_eq!(professional(said), list);
+        assert_eq!(casual(said), list);
+        assert_eq!(notes(said), list);
+        assert_eq!(email(said, "Hi Jo,\n\n"), list);
+        assert_eq!(
+            professional("One. Call the bank. Two. Pay the bill. Three. File the receipt."),
+            "1. Call the bank.\n2. Pay the bill.\n3. File the receipt."
+        );
+        assert_eq!(
+            professional("Here are three steps. One, is there an issue? Two, what is the issue? Three, is it ours?"),
+            "Here are three steps:\n1. Is there an issue?\n2. What is the issue?\n3. Is it ours?"
+        );
+        assert_eq!(
+            notes("Here are three steps. One. Is there an issue? Two. What is the issue? Three. Is it ours?"),
+            "Here are three steps:\n1. Is there an issue?\n2. What is the issue?\n3. Is it ours?"
+        );
+        assert_eq!(
+            professional("We talked for an hour. The steps are 1. Check the logs. 2. Find the issue. 3. Decide whose it is."),
+            "We talked for an hour.\n\nThe steps are:\n1. Check the logs.\n2. Find the issue.\n3. Decide whose it is."
+        );
+        // Two, after a lead-in that names or counts the list.
+        assert_eq!(professional("Two things. One. Fix the login. Two. Ship it."), "Two things:\n1. Fix the login.\n2. Ship it.");
+        assert_eq!(professional("The steps are one. Fix it. Two. Ship it."), "The steps are:\n1. Fix it.\n2. Ship it.");
+        // Past ten, by digits.
+        let long: String = (1..=12).map(|n| format!("{n}. Step {n}. ")).collect::<String>();
+        let laid_out = professional(&format!("The steps are {}", long.trim_end()));
+        assert!(laid_out.ends_with("\n11. Step 11.\n12. Step 12."), "{laid_out}");
+        // Coding agents only take a list that was counted.
+        assert_eq!(agent(said), said);
+        assert_eq!(
+            agent("Here are three steps. One. Check the logs. Two. Find the issue. Three. Decide whose it is."),
+            "Here are three steps:\n1. Check the logs.\n2. Find the issue.\n3. Decide whose it is."
+        );
+    }
+
+    #[test]
+    fn numbers_in_prose_are_not_a_list() {
+        for text in [
+            "I have one. Do you have two? Three would be too many.",
+            "We need one. Two. Three.",
+            "One. Two. Three. Go!",
+            "The score was one. Two goals came later. Three fans cheered.",
+            "Just one, two, three, and we're done.",
+            "One of them left. Two stayed. Three more came.",
+            "It costs one. Two would be better.",
+            "There's only one. That's the issue. Two. We can't fix it.",
+            "The answer is one. Two is wrong. Three is wrong.",
+            "The answer is one. Two. Three.",
+            "One, I think it's fine. Two, I'm not sure.",
+            "Pick one. Then two more. Three days later we left.",
+            "Two. Fix it. Three. Ship it. Four. Rest.",
+            "One. Fix it. Three. Ship it. Two. Rest.",
+            "Here are three steps. One. Fix it. Two. Ship it.",
+            "The steps are one. Fix it.",
+            "Is it one? Two. Fix it. Three. Ship it.",
+        ] {
+            assert_eq!(professional(text), text, "{text:?}");
+            assert!(!notes(text).contains("\n1."), "{text:?}");
+            assert!(!notes(text).starts_with("1."), "{text:?}");
+        }
+        let text = "One. Call the bank. Two. Pay the bill. Three. File the receipt.";
+        assert_eq!(editor(text), text);
+        assert_eq!(apply_with(text, Style::Professional, &ctx("com.microsoft.Word", "", ""), false), text);
     }
 
     #[test]
