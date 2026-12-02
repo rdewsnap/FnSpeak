@@ -3,42 +3,51 @@
 
 import AppKit
 import ApplicationServices
+import Carbon
 import Combine
 
-/// Watches the dictation hotkey (Fn by default, see `Hotkey`).
-///
-/// How a press behaves depends on the trigger style in settings:
-/// - hold: record while held, transcribe on release.
-/// - toggle: press to start, press again to finish.
-/// - both: hold to talk, or double-tap for hands-free and press again to finish.
-///
-/// A lone modifier key used as a modifier (Fn+arrow, Right ⌘+C) right after
-/// it goes down cancels instead of dictating. Esc cancels a recording.
+/// Watches the dictation hotkey (Fn by default, see `Hotkey`) and hands its
+/// events to a `HotkeyTrigger`, which decides what a press does.
 ///
 /// Events come from an event tap when Accessibility is granted, which lets
 /// the hotkey and Esc be consumed instead of reaching the frontmost app.
 /// Without it, plain NSEvent monitors still observe them.
 final class HotkeyMonitor {
     /// Return false if recording didn't start (paused, excluded app, no mic).
-    var onStart: (() -> Bool)?
-    var onFinish: (() -> Void)?
-    var onCancel: (() -> Void)?
+    var onStart: (() -> Bool)? {
+        get { trigger.onStart }
+        set { trigger.onStart = newValue }
+    }
+    var onFinish: (() -> Void)? {
+        get { trigger.onFinish }
+        set { trigger.onFinish = newValue }
+    }
+    var onCancel: (() -> Void)? {
+        get { trigger.onCancel }
+        set { trigger.onCancel = newValue }
+    }
     /// A double-tap switched a running recording to hands-free.
-    var onHandsFree: (() -> Void)?
+    var onHandsFree: (() -> Void)? {
+        get { trigger.onHandsFree }
+        set { trigger.onHandsFree = newValue }
+    }
     /// ⌃⌥Z: swap the last dictation for its raw transcript.
-    var onSwapToRaw: (() -> Void)?
+    var onSwapToRaw: (() -> Void)? {
+        get { trigger.onSwapToRaw }
+        set { trigger.onSwapToRaw = newValue }
+    }
+    /// Why the last `onStart` said no, for the log.
+    var whyNotStarted: (() -> String)? {
+        get { trigger.whyNotStarted }
+        set { trigger.whyNotStarted = newValue }
+    }
 
     /// Set while the shortcut recorder is capturing keys.
     static var isSuspended = false
 
-    private static let zKeyCode: UInt16 = 6
-    private static let escKeyCode: UInt16 = 53
-    /// Second tap must come within this long for a double-tap.
-    private let doubleTapWindow: TimeInterval = 0.35
-    /// A press shorter than this is a tap, not a hold.
-    private let tapMax: TimeInterval = 0.25
-
     private let prefs = Preferences.shared
+    private let trigger = HotkeyTrigger()
+    private var environment = HotkeyEnvironmentLog()
     private var monitors: [Any] = []
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
@@ -46,22 +55,6 @@ final class HotkeyMonitor {
     private var tapLoop: CFRunLoop?
     private var prefsWatch: AnyCancellable?
     private var upgradeTimer: Timer?
-
-    private var triggerDown = false
-    /// A recording started by this monitor is running.
-    private var active = false { didSet { refreshTapView() } }
-    /// When the key went down, on the event's own clock (seconds since boot).
-    /// Events can sit in the queue while the microphone starts, so the time
-    /// they are handled says nothing about how long the key was held.
-    private var pressedAt: TimeInterval = 0
-    private var handsFree = false
-    /// The running recording was started from the pill, not by this monitor.
-    private var startedElsewhere = false
-    private var awaitingSecondTap = false
-    private var usedAsModifier = false
-    /// The current press was refused or cancelled; ignore it until released.
-    private var ignoreUntilRelease = false
-    private var tapTimer: Timer?
 
     /// How long after the dictation key goes down another key still makes
     /// the press a shortcut. Fn+arrow lands within a few hundred milliseconds.
@@ -119,32 +112,18 @@ final class HotkeyMonitor {
         return fnKeyCodes.contains(keyCode) || (keyCode == hotkey.keyCode && !Hotkey.isTypingKey(keyCode))
     }
 
-    /// A flagsChanged event for Fn has been seen this run. Until one is,
-    /// the Globe key's own key down and up stand in for it.
-    private var sawFnFlags = false
-    private var fnLogsLeft = 40
-
-    /// One line per Fn event, so a report from a Mac we can't test on says
-    /// which path saw the key and what was made of it. Never other keys.
-    private func logFn(_ key: Key, _ outcome: String) {
-        guard fnLogsLeft > 0 else { return }
-        fnLogsLeft -= 1
-        let kind: String
-        switch key.kind {
-        case .flags: kind = "flags change"
-        case .down: kind = "key down"
-        case .up: kind = "key up"
-        }
-        let setting = FnKeySetting.current.map(String.init) ?? "unknown"
-        Log.info("Fn key: \(key.fromTap ? "tap" : "monitor") saw \(kind) code \(key.keyCode), fn flag \(key.flags.contains(.function) ? "on" : "off"), Globe setting \(setting): \(outcome)\(fnLogsLeft == 0 ? " (no more of these this run)" : "")")
-    }
-
-    private enum Style: String { case hold, toggle, both }
-    private var style: Style { Style(rawValue: prefs.triggerStyle) ?? .both }
-
     func start() {
+        trigger.onActiveChange = { [weak self] _ in self?.refreshTapView() }
+        // Looked at once the event has been handled, never ahead of it.
+        trigger.onHotkeyEvent = { [weak self] press in
+            DispatchQueue.main.async { self?.checkEnvironment(press: press) }
+        }
         // The tap's thread works from a copy of the settings it needs.
-        prefsWatch = prefs.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.refreshTapView() }
+        prefsWatch = prefs.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
+            self?.refreshTapView()
+            self?.checkEnvironment(press: false, settingsChanged: true)
+        }
+        checkEnvironment(press: false)
         if installTap() { return }
         installMonitors()
         // Accessibility is often granted after launch; switch to the tap when it is.
@@ -167,64 +146,12 @@ final class HotkeyMonitor {
 
     /// A recording was started some other way (the pill's menu) and runs
     /// hands-free: the next press of the hotkey finishes it.
-    func recordingStartedElsewhere() {
-        active = true
-        startedElsewhere = true
-    }
+    func recordingStartedElsewhere() { trigger.recordingStartedElsewhere() }
 
     /// The recording ended some way other than the hotkey (auto-stop, a menu action).
-    func recordingEnded() {
-        startedElsewhere = false
-        active = false
-        handsFree = false
-        awaitingSecondTap = false
-        tapTimer?.invalidate()
-        if triggerDown { ignoreUntilRelease = true }
-    }
+    func recordingEnded() { trigger.recordingEnded() }
 
     // MARK: - Event sources
-
-    /// A key event, cut down to what the monitor needs, so it can be read
-    /// on the tap's thread and handled on the main one.
-    private struct Key {
-        enum Kind { case flags, down, up }
-        let kind: Kind
-        /// Seen by the event tap, or by the NSEvent monitors. For the log.
-        let fromTap: Bool
-        let keyCode: UInt16
-        let flags: NSEvent.ModifierFlags
-        let isRepeat: Bool
-        /// Seconds since boot, from the event itself.
-        let time: TimeInterval
-
-        init?(_ event: NSEvent) {
-            switch event.type {
-            case .flagsChanged: kind = .flags
-            case .keyDown: kind = .down
-            case .keyUp: kind = .up
-            default: return nil
-            }
-            fromTap = false
-            keyCode = event.keyCode
-            flags = event.modifierFlags
-            isRepeat = kind == .down && event.isARepeat
-            time = event.timestamp
-        }
-
-        init?(_ type: CGEventType, _ event: CGEvent) {
-            switch type {
-            case .flagsChanged: kind = .flags
-            case .keyDown: kind = .down
-            case .keyUp: kind = .up
-            default: return nil
-            }
-            fromTap = true
-            keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-            flags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
-            isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            time = TimeInterval(event.timestamp) / 1_000_000_000
-        }
-    }
 
     /// What the tap's thread needs to decide on the spot whether an event
     /// is kept from other apps. Written on the main thread.
@@ -244,7 +171,7 @@ final class HotkeyMonitor {
     private func refreshTapView() {
         let hotkey = prefs.hotkey
         let view = TapView(hotkeyCode: hotkey.keyCode, hotkeyModifiers: hotkey.modifiers, modifierOnly: hotkey.isModifierOnly,
-                           escapeCancels: prefs.escapeCancels, active: active)
+                           escapeCancels: prefs.escapeCancels, active: trigger.active)
         viewLock.withLock { tapView = view }
     }
 
@@ -252,7 +179,7 @@ final class HotkeyMonitor {
         guard monitors.isEmpty else { return }
         Log.info("Hotkey: no event tap (Accessibility is off), watching keys with event monitors")
         let handler: (NSEvent) -> Void = { [weak self] in
-            if let key = Key($0) { self?.handle(key) }
+            if let key = HotkeyEvent($0) { self?.handle(key) }
         }
         let types: [NSEvent.EventTypeMask] = [.flagsChanged, .keyDown, .keyUp]
         for type in types {
@@ -310,7 +237,11 @@ final class HotkeyMonitor {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard !Self.isSuspended, let key = Key(type, event) else { return Unmanaged.passUnretained(event) }
+        guard let key = HotkeyEvent(type, event) else { return Unmanaged.passUnretained(event) }
+        if Self.isSuspended {
+            if key.kind == .flags { DispatchQueue.main.async { [weak self] in self?.handle(key) } }
+            return Unmanaged.passUnretained(event)
+        }
         let view = viewLock.withLock { tapView }
         let mods = key.flags.intersection(Hotkey.relevant)
         var consume = false
@@ -318,7 +249,7 @@ final class HotkeyMonitor {
         case .flags:
             break
         case .down:
-            if key.keyCode == Self.escKeyCode && mods.isEmpty && view.escapeCancels && view.active {
+            if key.keyCode == 53 && mods.isEmpty && view.escapeCancels && view.active {
                 consume = true
             } else if !view.modifierOnly && key.keyCode == view.hotkeyCode && mods == view.hotkeyModifiers {
                 tapComboDown = true
@@ -338,180 +269,84 @@ final class HotkeyMonitor {
 
     /// Main thread. Events arrive in order, possibly a while after they
     /// happened; `time` says when.
-    private func handle(_ key: Key) {
+    private func handle(_ key: HotkeyEvent) {
+        // Fn pressed into the shortcut recorder still shows this keyboard sends it.
+        if FnKeyWatch.isFnEvent(key) { FnKeyWatch.shared.sawFn() }
         guard !Self.isSuspended else { return }
-        switch key.kind {
-        case .flags: handleFlags(key)
-        case .down: handleKeyDown(key)
-        case .up: handleKeyUp(key)
-        }
+        trigger.hotkey = prefs.hotkey
+        trigger.style = HotkeyTrigger.Style(rawValue: prefs.triggerStyle) ?? .both
+        trigger.escapeCancels = prefs.escapeCancels
+        trigger.handle(key)
     }
 
-    private func handleFlags(_ key: Key) {
-        let hotkey = prefs.hotkey
-        if hotkey.isFn {
-            switch Self.readFn(keyCode: key.keyCode, flags: key.flags, wasDown: triggerDown) {
-            case .notFn:
-                break
-            case .unclear:
-                logFn(key, "no fn flag on an Fn event, not treated as a press")
-            case .down:
-                sawFnFlags = true
-                logFn(key, triggerDown ? "already down" : "press")
-                setTrigger(true, at: key.time)
-            case .up:
-                sawFnFlags = true
-                logFn(key, triggerDown ? "release" : "already up")
-                setTrigger(false, at: key.time)
-            }
-        } else if hotkey.isModifierOnly {
-            if key.keyCode == hotkey.keyCode {
-                setTrigger(hotkey.isDown(in: key.flags), at: key.time)
-            }
-        } else if triggerDown {
-            // Let go of the modifiers before the key: that ends the press too.
-            let held = key.flags.intersection(Hotkey.relevant)
-            if !held.isSuperset(of: hotkey.modifiers) { setTrigger(false, at: key.time) }
-        }
-    }
+    // MARK: - What else is going on
 
-    private func handleKeyDown(_ key: Key) {
-        let mods = key.flags.intersection(Hotkey.relevant)
-        if key.keyCode == Self.escKeyCode && mods.isEmpty && prefs.escapeCancels && active {
-            return cancel()
-        }
-        if key.keyCode == Self.zKeyCode && mods == [.control, .option] {
-            onSwapToRaw?()
-            return
-        }
-
+    /// Secure input, the frontmost app at a press, and macOS's own use of
+    /// the same shortcut: each logged once, then again only when it changes.
+    /// macOS's shortcuts are read again at a press or when the hotkey
+    /// changes, not for every modifier key or other setting. A lone modifier
+    /// key can't clash with one.
+    private func checkEnvironment(press: Bool, settingsChanged: Bool = false) {
         let hotkey = prefs.hotkey
-        if Self.isFnKeyCode(key.keyCode, hotkey: hotkey) {
-            if !sawFnFlags && !key.isRepeat {
-                logFn(key, "no flags change seen for Fn yet, using the key down as the press")
-                setTrigger(true, at: key.time)
-            } else {
-                logFn(key, "ignored, the flags change is the press")
-            }
-            return
-        }
         if hotkey.isModifierOnly {
-            // Fn+arrow and the like: the key was a modifier, not a dictation.
-            // Only right after the press, though. A key tapped well into a
-            // dictation (space, to move off the last sentence) is typing,
-            // and the dictation carries on. The recording stops at once, so
-            // the pill never says Listening over a press that will be dropped.
-            if triggerDown && !handsFree && active && style != .toggle && Self.makesShortcut(keyCode: key.keyCode, hotkey: hotkey)
-                && Self.isShortcut(keyAt: key.time, pressedAt: pressedAt) {
-                usedAsModifier = true
-                cancel()
-            }
-            return
+            shortcutCache = "none (a lone modifier key)"
+        } else if press || shortcutCache == nil || (settingsChanged && hotkey != shortcutHotkey) {
+            shortcutCache = SymbolicHotkeys.describe(for: hotkey)
         }
-        guard key.keyCode == hotkey.keyCode, mods == hotkey.modifiers else { return }
-        if !key.isRepeat { setTrigger(true, at: key.time) }
+        shortcutHotkey = hotkey
+        let lines = environment.update(
+            secureInput: SecureInput.describe(),
+            frontmost: press ? (NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown") : nil,
+            shortcut: shortcutCache ?? "unknown",
+            hotkeyName: hotkey.displayName)
+        lines.forEach { Log.info($0) }
     }
 
-    private func handleKeyUp(_ key: Key) {
-        let hotkey = prefs.hotkey
-        if Self.isFnKeyCode(key.keyCode, hotkey: hotkey) {
-            if !sawFnFlags {
-                logFn(key, "no flags change seen for Fn yet, using the key up as the release")
-                setTrigger(false, at: key.time)
-            } else {
-                logFn(key, "ignored, the flags change is the release")
-            }
-            return
-        }
-        guard !hotkey.isModifierOnly, key.keyCode == hotkey.keyCode else { return }
-        setTrigger(false, at: key.time)
+    private var shortcutCache: String?
+    private var shortcutHotkey: Hotkey?
+}
+
+/// Whether some app has secure input on, which keeps key presses (though
+/// not modifier keys) from every other app, FnSpeak's event tap included.
+enum SecureInput {
+    static var isOn: Bool { IsSecureEventInputEnabled() }
+
+    /// The app holding it, if macOS says.
+    static var holder: String? {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let pid = session["kCGSSessionSecureInputPID"] as? Int32, pid > 0 else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "process \(pid)"
     }
 
-    // MARK: - Trigger
-
-    private func setTrigger(_ down: Bool, at time: TimeInterval) {
-        guard down != triggerDown else { return }
-        triggerDown = down
-        down ? pressed(at: time) : released(at: time)
+    static func describe() -> String {
+        guard isOn else { return "off" }
+        return "on" + (holder.map { ", held by \($0)" } ?? "")
     }
+}
 
-    private func pressed(at time: TimeInterval) {
-        usedAsModifier = false
-        ignoreUntilRelease = false
-        if startedElsewhere {
-            startedElsewhere = false
-            ignoreUntilRelease = true
-            return finish()
-        }
-        switch style {
-        case .toggle:
-            active ? finish() : begin()
-        case .hold:
-            pressedAt = time
-            begin()
-        case .both:
-            if handsFree {
-                finish()
-            } else if awaitingSecondTap {
-                // Double-tap: recording is already running from the first tap.
-                awaitingSecondTap = false
-                tapTimer?.invalidate()
-                handsFree = true
-                Log.debug("Hotkey: double-tap, hands-free")
-                onHandsFree?()
-            } else {
-                pressedAt = time
-                begin()
-            }
-        }
-    }
+/// Logs the hotkey's surroundings only when they change, so one line says
+/// it once per run.
+struct HotkeyEnvironmentLog {
+    private var secureInput: String?
+    private var frontmost: String?
+    private var shortcut: String?
 
-    private func released(at time: TimeInterval) {
-        if ignoreUntilRelease {
-            ignoreUntilRelease = false
-            return
+    /// The lines to log for what changed since the last call. A nil
+    /// `frontmost` means there was no press to look at it for.
+    mutating func update(secureInput: String, frontmost: String?, shortcut: String, hotkeyName: String) -> [String] {
+        var lines: [String] = []
+        if secureInput != self.secureInput {
+            self.secureInput = secureInput
+            lines.append("Hotkey: secure input is \(secureInput)\(secureInput == "off" ? "" : " (keys other than modifiers can't reach FnSpeak while it is)")")
         }
-        guard active else { return }
-        switch style {
-        case .toggle:
-            return
-        case .hold:
-            usedAsModifier ? cancel() : finish()
-        case .both:
-            if handsFree { return }
-            if usedAsModifier {
-                cancel()
-            } else if time - pressedAt >= tapMax {
-                finish()
-            } else {
-                // A quick tap: wait to see whether it's the first half of a double-tap.
-                awaitingSecondTap = true
-                tapTimer?.invalidate()
-                tapTimer = Timer.scheduledTimer(withTimeInterval: doubleTapWindow, repeats: false) { [weak self] _ in
-                    guard let self, self.awaitingSecondTap else { return }
-                    self.cancel()
-                }
-            }
+        if let frontmost, frontmost != self.frontmost {
+            self.frontmost = frontmost
+            lines.append("Hotkey: frontmost app at the press: \(frontmost)")
         }
-    }
-
-    private func begin() {
-        if onStart?() == true {
-            active = true
-        } else {
-            Log.info("Hotkey: press seen, dictation didn't start (paused, an excluded app, or no microphone)")
-            ignoreUntilRelease = true
+        if shortcut != self.shortcut {
+            self.shortcut = shortcut
+            lines.append("Hotkey: \(hotkeyName); macOS shortcuts on the same keys: \(shortcut)")
         }
-    }
-
-    private func finish() {
-        active = false
-        handsFree = false
-        onFinish?()
-    }
-
-    private func cancel() {
-        recordingEnded()
-        onCancel?()
+        return lines
     }
 }

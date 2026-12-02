@@ -90,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onCancel = { [weak self] in self?.cancelRecording() }
         hotkeys.onHandsFree = { [weak self] in self?.overlay.show(.listening(handsFree: true)) }
         hotkeys.onSwapToRaw = { [weak self] in self?.swapToRaw() }
+        hotkeys.whyNotStarted = { [weak self] in self?.startRefusal ?? "unknown" }
         editWatcher.onEdit = { [weak self] in self?.learn($0) }
         notes.start(engine: engine, toggleMic: { [weak self] in self?.toggleNoteDictation() },
                     cancelMic: { [weak self] in
@@ -292,16 +293,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Dictation
 
+    /// Why `startRecording` last said no, for the hotkey's log line.
+    private var startRefusal = "unknown"
+
     private func startRecording() -> Bool {
         // A new dictation replaces the one waiting to be copied.
         copyBar.hide()
         // Whatever the user did to the last dictation, they're done with it.
         editWatcher.finish()
         guard !prefs.paused else {
+            startRefusal = "paused"
             overlay.show(.message("Dictation is paused"))
             return false
         }
         guard AudioRecorder.hasPermission else {
+            startRefusal = "no microphone permission"
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 // Never asked, e.g. settings carried over from another Mac or
                 // an older name: ask now rather than sending them to Settings.
@@ -317,12 +323,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let front = NSWorkspace.shared.frontmostApplication,
            let id = front.bundleIdentifier, prefs.excludedApps.contains(id) {
+            startRefusal = "dictation is off in \(id)"
             overlay.show(.message("Dictation is off in \(front.localizedName ?? "this app")"))
             return false
         }
         // No speech model here and no FnSpeak Cloud: say so now, not after
         // the user has talked.
         if let code = engine.blockedReason {
+            startRefusal = "no speech model here and no FnSpeak Cloud"
             showOffline(code)
             return false
         }
@@ -351,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         } catch {
             Log.error("Couldn't start recording: \(error.localizedDescription)")
+            startRefusal = "the microphone didn't start"
             endLiveDictation()
             overlay.show(.error("Couldn't start the microphone"))
             return false
