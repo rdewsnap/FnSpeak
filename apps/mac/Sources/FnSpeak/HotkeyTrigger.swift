@@ -73,7 +73,13 @@ struct HotkeyEvent {
 final class HotkeyTrigger {
     enum Style: String { case hold, toggle, both }
 
-    var hotkey: Hotkey = .fn
+    var hotkey: Hotkey = .fn {
+        didSet {
+            // A held Fn won't send its release to a trigger that no longer
+            // listens for Fn: end the press now.
+            if oldValue.isFn && !hotkey.isFn { fnLost("the hotkey changed") }
+        }
+    }
     var style: Style = .both
     var escapeCancels = true
 
@@ -335,7 +341,10 @@ final class HotkeyTrigger {
     /// The keyboard's HID values say the Fn / Globe usage went down or up.
     /// Only acted on with Fn as the hotkey.
     func handleHIDFn(down: Bool, at time: TimeInterval, page: UInt32, usage: UInt32, vendor: Int, product: Int) {
-        guard hotkey.isFn, !HotkeyMonitor.isSuspended else { return }
+        guard hotkey.isFn else { return }
+        // While the recorder listens a new press is its, but the release of
+        // a press made before it opened still ends that press.
+        if HotkeyMonitor.isSuspended && down { return }
         let outcome = fnPaths.report(.hid, down: down, at: time)
         if hidLogsLeft > 0 {
             hidLogsLeft -= 1
@@ -350,6 +359,23 @@ final class HotkeyTrigger {
         apply(outcome, at: time)
     }
 
+    /// Fn's release will never come (its keyboard went away, the listener
+    /// stopped, the Mac slept, the hotkey changed). A recording held open
+    /// by it finishes as if released; hands-free carries on.
+    func fnLost(_ why: String) {
+        guard fnPaths.down else { return }
+        fnPaths.reset()
+        decide("Fn released because \(why)")
+        guard triggerDown else { return }
+        triggerDown = false
+        if ignoreUntilRelease {
+            ignoreUntilRelease = false
+            return
+        }
+        stopWaitingForSecondTap()
+        if active && !handsFree && style != .toggle { finish() }
+    }
+
     private func fnReport(_ path: FnPath, down: Bool, at time: TimeInterval) {
         apply(fnPaths.report(path, down: down, at: time), at: time)
     }
@@ -362,11 +388,14 @@ final class HotkeyTrigger {
         }
     }
 
-    /// A key down that arrives with an Fn press read from HID, within a few
+    /// ⌃Space arriving with an Fn press read from HID, within a few
     /// milliseconds, is the same physical key (a keyboard that sends ⌃Space
-    /// alongside its Fn usage), not Fn used as a modifier.
+    /// alongside its Fn usage), not Fn used as a modifier. Only ⌃Space:
+    /// Fn+arrow or Fn+Delete pressed quickly on an Apple keyboard, seen by
+    /// HID first, still counts as Fn used as a modifier.
     private func isSamePhysicalKey(_ key: HotkeyEvent) -> Bool {
-        hotkey.isFn && fnPaths.pressedBy == .hid && abs(key.time - pressTime) <= Self.momentaryMax
+        hotkey.isFn && fnPaths.pressedBy == .hid && key.keyCode == 49 && key.flags.contains(.control)
+            && abs(key.time - pressTime) <= Self.momentaryMax
     }
 
     /// Keeps track of when a chord hotkey's modifiers went down, to tell a

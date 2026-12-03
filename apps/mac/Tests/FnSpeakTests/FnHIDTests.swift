@@ -21,14 +21,10 @@ final class FnHIDTests: XCTestCase {
     }
 
     func testTheRawLogNeverSeesTypingKeys() {
-        for usage: UInt32 in [0x04, 0x1D, 0x1E, 0x27, 0x28, 0x2C, 0x38, 0x54, 0x59, 0x62, 0x67] {
+        for usage: UInt32 in [0x04, 0x1D, 0x1E, 0x27, 0x28, 0x2C, 0x38, 0x39, 0x4F, 0x54, 0x67, 0x87, 0x89, 0xB0, 0xDD] {
             XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x07, usage: usage), "keyboard usage \(usage)")
         }
-        XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x07, usage: 0))
-        XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x07, usage: 0xFFFF_FFFF))
-        for usage: UInt32 in [0xE0, 0xE3, 0xE6, 0x39, 0x3A, 0x4F, 0x65 + 3] {
-            XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0x07, usage: usage), "keyboard usage \(usage)")
-        }
+        for usage: UInt32 in 0xE0...0xE7 { XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0x07, usage: usage)) }
         XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0xFF, usage: 0x03))
         XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0x0C, usage: 0x29D))
         XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0xFF00, usage: 0x77))

@@ -19,6 +19,8 @@ struct HotkeyChooser: View {
         KitPicker("Dictate with", selection: $prefs.hotkeyPreset, width: 230) {
             ForEach(HotkeyPreset.allCases) { Text($0.label).tag($0.rawValue) }
         }
+        // Input Monitoring may have been granted since the listener last looked.
+        .onAppear { FnHIDListener.shared.refresh() }
         if prefs.hotkeyPreset == HotkeyPreset.custom.rawValue || recordingNewKey || recordAtOnce {
             LabeledContent("Shortcut") {
                 HotkeyRecorder(hotkey: prefs.customHotkey, startsRecording: recordingNewKey || recordAtOnce,

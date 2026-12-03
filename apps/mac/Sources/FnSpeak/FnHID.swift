@@ -34,16 +34,20 @@ enum FnHIDUsage {
         matched.contains { $0.page == page && $0.usage == usage }
     }
 
-    /// For the tester's raw HID log: whether a value may be written down.
-    /// The keyboard page's letters, digits, Return, Esc, Delete, Tab, Space
-    /// and punctuation (0x04 to 0x38) and the keypad's digits and symbols
-    /// (0x54 to 0x67) never are: they would say what was typed. Modifiers,
-    /// vendor pages, the consumer page and anything unknown are.
+    /// For the tester's raw HID log: whether an element may be written down
+    /// at all. An allowlist: on the keyboard page only the eight modifiers
+    /// (0xE0 to 0xE7), since every other usage there, international and
+    /// keypad keys included, can say what was typed. Other pages may be.
     static func isLoggableRaw(page: UInt32, usage: UInt32) -> Bool {
-        guard page == 0x07 else { return true }
-        if (0x04...0x38).contains(usage) || (0x54...0x67).contains(usage) { return false }
-        // Array placeholders and the "no event" usages say nothing.
-        return usage != 0 && usage != 0xFFFF_FFFF
+        if page == 0x07 { return (0xE0...0xE7).contains(usage) }
+        return true
+    }
+
+    /// Whether the value may be written too, not just the page and usage.
+    /// Only on Apple's two Fn pages and the consumer page: some keyboards
+    /// report key codes as values on a vendor page.
+    static func logsRawValue(page: UInt32) -> Bool {
+        page == topCasePage || page == vendorKeyboardPage || page == consumerPage
     }
 }
 
@@ -68,6 +72,7 @@ struct FnPaths {
 
     private(set) var down = false
     private var releasedAt: TimeInterval?
+    private var pressedAt: TimeInterval?
     /// The path that started the current press.
     private(set) var pressedBy: FnPath?
 
@@ -77,9 +82,16 @@ struct FnPaths {
             if let releasedAt, time < releasedAt + Self.echo { return .none }
             down = true
             pressedBy = path
+            pressedAt = time
             return .press
         }
         guard down else { return .none }
+        // An up from before this press went down belongs to the last one:
+        // it was queued behind the other path. Both clocks are seconds
+        // since boot (mach_absolute_time, which stops during sleep): HID
+        // values' timestamps converted with the timebase, and the tap's
+        // CGEvent and NSEvent timestamps.
+        if let pressedAt, time < pressedAt { return .none }
         down = false
         releasedAt = time
         return .release
@@ -88,6 +100,7 @@ struct FnPaths {
     mutating func reset() {
         down = false
         pressedBy = nil
+        pressedAt = nil
     }
 }
 
@@ -125,6 +138,63 @@ enum InputMonitoring {
 final class FnHIDListener {
     static let shared = FnHIDListener()
 
+    /// IOReturn codes (IOKit's are macros Swift doesn't import).
+    static let ioReturnError = Int32(bitPattern: 0xE000_02BC)
+    static let ioReturnExclusiveAccess = Int32(bitPattern: 0xE000_02C5)
+    static let ioReturnNotPermitted = Int32(bitPattern: 0xE000_02E2)
+
+    /// Whether to keep listening after `IOHIDManagerOpen` returned this.
+    /// It reports a single keyboard's failure (one another tool holds
+    /// exclusively) for the whole manager, and the other keyboards are
+    /// open and working. Only a refusal of the whole thing stops it.
+    static func keepsListening(after result: IOReturn) -> Bool {
+        result != ioReturnNotPermitted
+    }
+
+    /// How long to wait before trying again after `failures` refusals in a
+    /// row; then nothing until a setting changes.
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval? {
+        switch failures {
+        case 1: return 1
+        case 2: return 5
+        case 3: return 30
+        default: return nil
+        }
+    }
+
+    init(notifications: NotificationCenter = .default) {
+        // Input Monitoring is granted in System Settings: look again when
+        // the user comes back.
+        notifications.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.refresh()
+        }
+    }
+
+    /// Fn was down on a keyboard that went away, or the listener stopped
+    /// mid-press: no release will come. Says why.
+    var onLost: ((String) -> Void)?
+    /// Keyboards whose Fn is down, by device.
+    private var fnHeld: Set<Int> = []
+    private(set) var refreshCount = 0
+    private var failures = 0
+    private var retryAt: TimeInterval?
+    private var loggedOpenResults: Set<Int32> = []
+
+    func track(fnDown: Bool, device: Int) {
+        if fnDown { fnHeld.insert(device) } else { fnHeld.remove(device) }
+    }
+
+    func deviceRemoved(_ device: Int) {
+        guard fnHeld.remove(device) != nil else { return }
+        onLost?("the keyboard holding Fn went away")
+    }
+
+    func forgetHeldKeys(because why: String) {
+        guard !fnHeld.isEmpty else { return }
+        fnHeld.removeAll()
+        onLost?(why)
+    }
+
     /// An Fn usage went down or up. `time` is seconds since boot.
     struct Report {
         let down: Bool
@@ -152,15 +222,21 @@ final class FnHIDListener {
     /// Something needs (or no longer needs) the listener.
     func use(_ user: String, _ wanted: Bool) {
         if wanted { users.insert(user) } else { users.remove(user) }
+        // A change of setting is worth another try after refusals.
+        failures = 0
+        retryAt = nil
         refresh()
     }
 
     /// Start or stop to match who needs it and whether it may run. Cheap;
     /// called again when permission may have changed.
     func refresh() {
-        let access = InputMonitoring.status
+        refreshCount += 1
         let want = !users.isEmpty
-        if want && access == .allowed && !isRunning { start() }
+        guard want || isRunning else { return } // nothing to do, and nothing to ask macOS
+        let access = InputMonitoring.status
+        let waiting = retryAt.map { ProcessInfo.processInfo.systemUptime < $0 } ?? false
+        if want && access == .allowed && !isRunning && !waiting { start() }
         if (!want || access != .allowed) && isRunning { stop() }
         let state = isRunning ? "running" : want ? "not running, Input Monitoring is \(access.rawValue)" : "off"
         if state != lastLoggedState {
@@ -181,21 +257,41 @@ final class FnHIDListener {
             guard let context else { return }
             Unmanaged<FnHIDListener>.fromOpaque(context).takeUnretainedValue().received(value)
         }, context)
+        // IOKit sends no release for a key held on a keyboard that goes away.
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { context, _, _, device in
+            guard let context else { return }
+            Unmanaged<FnHIDListener>.fromOpaque(context).takeUnretainedValue().deviceRemoved(FnHIDListener.id(device))
+        }, context)
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)
         self.manager = manager
         applyValueMatching()
         let result = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        if result != kIOReturnSuccess {
-            Log.error("Fn HID listener: couldn't open keyboards (IOReturn \(result))")
-            teardown()
+        let code = "0x" + String(UInt32(bitPattern: result), radix: 16)
+        if Self.keepsListening(after: result) {
+            if result != kIOReturnSuccess, loggedOpenResults.insert(result).inserted {
+                Log.error("Fn HID listener: a keyboard didn't open (IOReturn \(code)); listening to the others")
+            }
+            failures = 0
+            retryAt = nil
+            isRunning = true
             return
         }
-        isRunning = true
+        failures += 1
+        retryAt = Self.retryDelay(afterFailures: failures).map { ProcessInfo.processInfo.systemUptime + $0 } ?? .infinity
+        if loggedOpenResults.insert(result).inserted {
+            Log.error("Fn HID listener: macOS refused the keyboards (IOReturn \(code)); trying again later")
+        }
+        teardown()
     }
 
     private func stop() {
+        forgetHeldKeys(because: "the Fn listener stopped")
         teardown()
         isRunning = false
+    }
+
+    static func id(_ device: IOHIDDevice) -> Int {
+        Int(bitPattern: Unmanaged.passUnretained(device).toOpaque())
     }
 
     private func teardown() {
@@ -240,6 +336,7 @@ final class FnHIDListener {
                             time: Double(IOHIDValueGetTimeStamp(value)) / Self.ticksPerSecond,
                             page: page, usage: usage,
                             vendor: Self.number(device, kIOHIDVendorIDKey), product: Self.number(device, kIOHIDProductIDKey))
+        track(fnDown: report.down, device: Self.id(device))
         FnKeyWatch.shared.sawFn(.hid)
         onRecorderFn?(report)
         onFn?(report)
@@ -269,7 +366,8 @@ final class FnHIDListener {
         let since = lastRawAt.map { "\(Int(((time - $0) * 1000).rounded())) ms since the last" } ?? "first"
         lastRawAt = time
         let device = IOHIDElementGetDevice(IOHIDValueGetElement(value))
-        let line = "HID raw: page 0x\(String(page, radix: 16)) usage 0x\(String(usage, radix: 16)) value \(IOHIDValueGetIntegerValue(value)), device vendor \(Self.number(device, kIOHIDVendorIDKey)) product \(Self.number(device, kIOHIDProductIDKey)), \(since)"
+        let shown = FnHIDUsage.logsRawValue(page: page) ? " value \(IOHIDValueGetIntegerValue(value))" : ""
+        let line = "HID raw: page 0x\(String(page, radix: 16)) usage 0x\(String(usage, radix: 16))\(shown), device vendor \(Self.number(device, kIOHIDVendorIDKey)) product \(Self.number(device, kIOHIDProductIDKey)), \(since)"
         switch rawLog.take() {
         case .write: Log.info(line)
         case .summary(let n): Log.info("HID raw: \(n) more values not logged")

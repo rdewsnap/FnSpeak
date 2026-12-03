@@ -55,6 +55,7 @@ final class HotkeyMonitor {
     private var tapLoop: CFRunLoop?
     private var prefsWatch: AnyCancellable?
     private var upgradeTimer: Timer?
+    private var sleepWatch: Any?
 
     /// How long after the dictation key goes down another key still makes
     /// the press a shortcut. Fn+arrow lands within a few hundred milliseconds.
@@ -122,6 +123,8 @@ final class HotkeyMonitor {
         prefsWatch = prefs.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
             guard let self else { return }
             self.refreshTapView()
+            // A hotkey change ends a press of the old one at once.
+            self.syncTrigger()
             FnHIDListener.shared.use("hotkey", self.prefs.hotkey.isFn)
             self.checkEnvironment(press: false, settingsChanged: true)
         }
@@ -131,7 +134,12 @@ final class HotkeyMonitor {
             self.trigger.handleHIDFn(down: report.down, at: report.time, page: report.page, usage: report.usage,
                                      vendor: report.vendor, product: report.product)
         }
+        FnHIDListener.shared.onLost = { [weak self] why in self?.trigger.fnLost(why) }
         FnHIDListener.shared.use("hotkey", prefs.hotkey.isFn)
+        sleepWatch = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.trigger.fnLost("the Mac went to sleep")
+        }
         checkEnvironment(press: false)
         if installTap() { return }
         installMonitors()
