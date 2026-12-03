@@ -598,7 +598,44 @@ pub fn repeats_far_side(started_ms: i64, ended_ms: i64, text: &str, far: &[(i64,
         return false;
     }
     let lines: Vec<&str> = near.iter().map(|f| f.2).collect();
-    text_is_echo(text, &lines)
+    text_is_echo(text, &lines) || near.iter().any(|f| same_line_at_once(started_ms, ended_ms, text, f))
+}
+
+/// A mic line this many words long or more that the far side said word
+/// for word at the same moment is echo, even with too few content words
+/// for [`text_is_echo`]: "I think that's right" on both sides at once is
+/// the speakers heard again, not the user agreeing.
+pub const ECHO_EXACT_MIN_WORDS: usize = 3;
+/// "At once": the two lines start this close together, by their own times
+/// (not stretched), and overlap for at least half the mic line. A read-back
+/// comes after the far side, not on top of it.
+const ECHO_EXACT_START_MS: i64 = 500;
+/// The mic line must be nearly all of the far line, not a phrase out of it.
+const ECHO_EXACT_SHARE: f32 = 0.8;
+
+/// The far side's line `far` said the same words as this mic line, at the
+/// same moment: the speakers heard by the microphone.
+fn same_line_at_once(started_ms: i64, ended_ms: i64, me: &str, far: &(i64, i64, &str)) -> bool {
+    let overlap = ended_ms.min(far.1) - started_ms.max(far.0);
+    if (started_ms - far.0).abs() > ECHO_EXACT_START_MS || (overlap as f32) < 0.5 * (ended_ms - started_ms).max(1) as f32 {
+        return false;
+    }
+    said_word_for_word(me, far.2)
+}
+
+/// Is every word of `me`, in order and back to back, in `far`, and is it
+/// nearly all of `far`?
+fn said_word_for_word(me: &str, far: &str) -> bool {
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase().replace('\u{2019}', "'"))
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+    let (mine, theirs) = (words(me), words(far));
+    mine.len() >= ECHO_EXACT_MIN_WORDS
+        && mine.len() as f32 >= ECHO_EXACT_SHARE * theirs.len() as f32
+        && theirs.windows(mine.len()).any(|w| w == mine.as_slice())
 }
 
 /// Does this mic line mostly repeat what the far side was saying around
@@ -940,5 +977,24 @@ pub(crate) mod tests {
         // A real answer that shares some words.
         assert!(!text_is_echo("Tuesday afternoon is bad for me, the review needs the whole team", &far));
         assert!(!text_is_echo("move the launch to Tuesday afternoon after review", &[]));
+    }
+
+    #[test]
+    fn a_short_line_said_word_for_word_by_the_far_side_is_echo() {
+        // Two content words: too few for the word share, but the far side
+        // said exactly this at the same moment, 140 ms apart.
+        let far = [(7_900, 9_460, "Yeah, I think that's right.")];
+        assert!(repeats_far_side(7_760, 9_320, "Yeah, I think that's right.", &far));
+        assert!(repeats_far_side(7_760, 9_320, "I think that's right", &far));
+        // Too short to call, or said later than echo arrives.
+        assert!(!repeats_far_side(7_760, 9_320, "Yeah, right.", &far));
+        assert!(!repeats_far_side(20_000, 21_500, "I think that's right", &far));
+        // Not word for word.
+        assert!(!repeats_far_side(7_760, 9_320, "I think that's wrong", &far));
+        // A read-back after the far side finished is the user's.
+        assert!(!repeats_far_side(9_600, 10_900, "Yeah, I think that's right.", &far));
+        // A short phrase out of a longer far line is not called on its words alone.
+        let long = [(7_900, 12_000, "so I think that's right for the launch plan next week")];
+        assert!(!repeats_far_side(7_760, 9_320, "I think that's right", &long));
     }
 }
