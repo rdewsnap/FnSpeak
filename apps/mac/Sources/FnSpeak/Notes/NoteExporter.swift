@@ -17,6 +17,13 @@ enum NoteExporter {
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
+    /// The folder itself while one is connected, whether or not notes are
+    /// sent to it now: a deleted note's file is removed from it either way.
+    static var connectedFolder: URL? {
+        let path = Preferences.shared.notesExportFolder
+        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
     static func fileName(for note: Note) -> String {
         "\(safeTitle(note.title))-\(note.id).md"
     }
@@ -40,7 +47,7 @@ enum NoteExporter {
 
     /// Delete a note's file, e.g. after the note was deleted.
     static func remove(id: Int64) {
-        guard let folder else { return }
+        guard let folder = connectedFolder else { return }
         for url in files(for: id, in: folder) { try? FileManager.default.removeItem(at: url) }
     }
 
