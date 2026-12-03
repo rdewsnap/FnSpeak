@@ -12,9 +12,6 @@ struct AdvancedTab: View {
     @State private var hardware = detectHardware()
     @State private var exportNotice: String?
     @AppStorage(ModelLocator.fastModelKey) private var fastModel = ""
-    @State private var apiKey = ""
-    @State private var testing = false
-    @State private var testResult: CloudConnectionTest.Outcome?
     #if FNSPEAK_TESTER
     @State private var reporting = false
     #endif
@@ -62,8 +59,6 @@ struct AdvancedTab: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-
-            if !prefs.usesCloud { ownModelSection }
 
             KitSection(title: "This Mac") {
                 LabeledContent("Memory", value: String(format: "%.0f GB", hardware.totalMemoryGb))
@@ -122,77 +117,6 @@ struct AdvancedTab: View {
     private func useRecommended() {
         prefs.applySetupChoice(recommendedChoice)
         engine.reconfigureCleanup()
-    }
-
-    // MARK: - Your own cleanup model
-
-    /// Cleanup by the user's own API key or endpoint, with speech on this
-    /// Mac. Kept from before FnSpeak Cloud did both, for people who set it up.
-    private var ownModelSection: some View {
-        KitSection(title: "Your own cleanup model") {
-            Toggle("Clean up with my own model", isOn: Binding(
-                get: { prefs.mode == "ownModel" },
-                set: { on in
-                    prefs.mode = on ? "ownModel" : "local"
-                    engine.reconfigureCleanup()
-                }
-            ))
-            Text("Speech stays on this Mac; only the transcript text goes to the provider you pick, such as your own API key or a model server like Ollama or LM Studio.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if prefs.mode == "ownModel" {
-                KitPicker("Provider", selection: $prefs.cloudProvider) {
-                    ForEach(prefs.ownModelProviders) { Text($0.label).tag($0) }
-                }
-                .onChange(of: prefs.cloudProvider) {
-                    prefs.applyProviderDefaults()
-                    apiKey = prefs.apiKey ?? ""
-                    testResult = nil
-                }
-                if prefs.cloudProvider == .custom {
-                    TextField("Endpoint", text: $prefs.customBaseURL, prompt: Text("http://localhost:11434/v1"))
-                    Text("Any server that speaks the OpenAI chat completions API. The key is optional.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                if prefs.cloudProvider == .fnspeak {
-                    FnSpeakCleanupNote()
-                } else {
-                    SecureField("API key", text: $apiKey)
-                    TextField("Model for corrections", text: $prefs.cloudModel)
-                    TextField("Model for everything else", text: $prefs.cloudLightModel)
-                }
-                HStack {
-                    Button("Save") {
-                        prefs.apiKey = apiKey
-                        engine.reconfigureCleanup()
-                    }
-                    Button("Test connection", action: testConnection).disabled(testing)
-                    if testing { ProgressView().controlSize(.small) }
-                    if let testResult {
-                        Label(testResult.message, systemImage: testResult.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(testResult.ok ? Color.green : Color.red)
-                            .font(.callout)
-                    }
-                }
-                Text("The key is stored in your Keychain. A test sends one tiny request containing the word \"hi\".")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .onAppear { apiKey = prefs.apiKey ?? "" }
-    }
-
-    private func testConnection() {
-        testing = true
-        testResult = nil
-        let provider = prefs.cloudProvider
-        let url = prefs.customBaseURL
-        let key = apiKey
-        let model = prefs.cloudLightModel.trimmingCharacters(in: .whitespaces).isEmpty ? prefs.cloudModel : prefs.cloudLightModel
-        Task {
-            let outcome = await CloudConnectionTest.run(provider: provider, customBaseURL: url, apiKey: key, model: model)
-            testResult = outcome
-            testing = false
-        }
     }
 
     private func label(_ mode: Mode) -> String {

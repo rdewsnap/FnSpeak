@@ -45,19 +45,17 @@ struct GeneralTab: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
 
-            KitSection(title: "Overlay") {
-                KitPicker("Position", selection: $prefs.overlayPosition, width: 170) {
-                    Text("Bottom center").tag("bottom")
-                    Text("Top center").tag("top")
-                    Text("Left side").tag("left")
-                    Text("Right side").tag("right")
-                    Text("Near the pointer").tag("cursor")
-                    Text("Hidden").tag("hidden")
+            ChoiceCards(title: "Where the pill shows", options: PillPositionChoice.allCases, minWidth: 160) { choice in
+                ChoiceCard(title: choice.title, selected: prefs.overlayPosition == choice.rawValue,
+                           action: { prefs.overlayPosition = choice.rawValue }) {
+                    PillPositionGlyph(position: choice.rawValue).padding(.top, 4)
                 }
-                KitPicker("Size", selection: $prefs.overlaySize, width: 170) {
-                    Text("Small").tag("small")
-                    Text("Medium").tag("medium")
-                    Text("Large").tag("large")
+            }
+
+            KitSection(title: "Pill") {
+                LabeledContent("Size") {
+                    KitSegmented(selection: $prefs.overlaySize,
+                                 options: [("small", "Small"), ("medium", "Medium"), ("large", "Large")])
                 }
                 Toggle("Show words as I speak", isOn: $prefs.showLiveWords)
                     .disabled(prefs.overlayPosition == "hidden" || !engine.showsLiveWords)

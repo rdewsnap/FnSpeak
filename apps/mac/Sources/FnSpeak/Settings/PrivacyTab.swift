@@ -120,7 +120,7 @@ struct PrivacyTab: View {
                             engine.clearVocabulary { count in notice = "Deleted \(count) terms." }
                         }
                     } message: {
-                        Text("Names from projects, contacts and your calendar come back at the next re-index unless you turn those off in Context.")
+                        Text("Names from projects, contacts and your calendar come back at the next re-index unless you turn those off in Apps and context, or disconnect Contacts under Connectors.")
                     }
             }
 

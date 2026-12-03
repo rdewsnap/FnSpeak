@@ -15,12 +15,13 @@ struct CleanupTab: View {
 
     var body: some View {
         KitForm {
-            KitSection(title: "Where FnSpeak runs") {
-                KitPicker("Speech and cleanup", selection: $prefs.runsOn) {
-                    Text("On this Mac").tag("mac")
-                    Text("FnSpeak Cloud").tag("cloud")
+            ChoiceCards(title: "Where dictation runs", options: RunsOnChoice.allCases, minWidth: 160) { choice in
+                ChoiceCard(title: choice.title, detail: choice.detail, symbol: choice.symbol, selected: runsOn == choice) {
+                    choose(choice)
                 }
-                .onChange(of: prefs.runsOn) { engine.reconfigureCleanup() }
+            }
+
+            KitSection {
                 Text(placeExplanation).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if prefs.usesCloud && account.isSignedIn && account.usesCloud {
@@ -31,20 +32,23 @@ struct CleanupTab: View {
                 if prefs.usesCloud { cloudAccount }
             }
 
-            if !prefs.usesCloud {
-                KitSection(title: "Cleanup on this Mac") {
-                    KitPicker("Cleanup", selection: shownMode) {
-                        Text("Local model").tag("local")
-                        Text("Raw").tag("raw")
-                        if prefs.mode == "ownModel" { Text("Your own model").tag("ownModel") }
+            if runsOn == .ownModel {
+                OwnModelSection(engine: engine)
+            }
+
+            if runsOn == .mac {
+                ChoiceCards(title: "Cleanup on this Mac", options: CleanupChoice.allCases, minWidth: 200) { choice in
+                    ChoiceCard(title: choice.title, detail: choice.detail, selected: Self.shownMode(for: prefs.mode) == choice.rawValue) {
+                        prefs.mode = choice.rawValue
                     }
-                    .onChange(of: prefs.mode) { engine.reconfigureCleanup() }
-                    Text(cleanupExplanation).font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let hardware {
-                        Label(recommendation(hardware), systemImage: "sparkles")
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
+                }
+                .onChange(of: prefs.mode) { engine.reconfigureCleanup() }
+
+                if let hardware {
+                    Label(recommendation(hardware), systemImage: "sparkles")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding(.leading, 2)
+                        .padding(.top, -Theme.Space.m)
                 }
 
                 if Self.shownMode(for: prefs.mode) == "local" {
@@ -124,6 +128,17 @@ struct CleanupTab: View {
 
     // MARK: - Helpers
 
+    private var runsOn: RunsOnChoice { .current(runsOn: prefs.runsOn, mode: prefs.mode) }
+
+    /// Writes what the old controls wrote: the runs-on picker for this Mac
+    /// and FnSpeak Cloud, Advanced's own-model switch for your own model.
+    private func choose(_ choice: RunsOnChoice) {
+        let next = choice.settings(currentMode: prefs.mode)
+        if prefs.runsOn != next.runsOn { prefs.runsOn = next.runsOn }
+        if prefs.mode != next.mode { prefs.mode = next.mode }
+        engine.reconfigureCleanup()
+    }
+
     /// "Filter only" is no longer offered. Someone who still has it keeps
     /// it, since it's what runs, and the picker shows the nearest choice,
     /// Local model, with a button to turn the model on.
@@ -139,20 +154,10 @@ struct CleanupTab: View {
         if prefs.usesCloud {
             return "Your audio is sent to FnSpeak Cloud, which turns it into text and tidies it, along with the app name, the text before your cursor and any of your vocabulary that helps. Fast on any Mac. If FnSpeak Cloud can't be reached, that dictation is done on this Mac instead, so nothing is lost."
         }
-        return "Speech is turned into text on this Mac and the audio never leaves it. How the text is tidied is set below."
-    }
-
-    private var cleanupExplanation: String {
-        switch prefs.mode {
-        case "local":
-            return "A small language model on this Mac fixes fillers, repeats and self-corrections. Nothing leaves your Mac. It adds a moment of delay and needs a few GB of memory."
-        case "ownModel":
-            return "The transcript text goes to the model you set up under Advanced. Your voice stays on this Mac."
-        case "filterOnly":
-            return "Right now fixed rules remove ums, stutters and repeated words, but nothing follows corrections like \"no, I meant\". Turn on the local model below for full cleanup."
-        default:
-            return "Inserts exactly what the speech engine heard, with no cleanup at all."
+        if prefs.mode == "ownModel" {
+            return "Speech is turned into text on this Mac and the audio never leaves it. The text goes to your own model to be tidied, set up below."
         }
+        return "Speech is turned into text on this Mac and the audio never leaves it. How the text is tidied is set below."
     }
 
     private func recommendation(_ hardware: Hardware) -> String {

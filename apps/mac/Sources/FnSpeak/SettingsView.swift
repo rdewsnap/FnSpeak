@@ -17,14 +17,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .style: return "Style"
         case .general: return "General"
         case .dictation: return "Dictation"
-        case .cleanup: return "Cleanup"
+        case .cleanup: return "Speech and cleanup"
         case .vocabulary: return "Vocabulary"
         case .snippets: return "Snippets"
-        case .context: return "Context"
+        case .context: return "Apps and context"
         case .notes: return "Notes"
         case .meetings: return "Meetings"
         case .integrations: return "Connectors"
-        case .mcp: return "MCP"
+        case .mcp: return "AI assistants"
         case .phone: return "iPhone"
         case .selfHosting: return "Self-hosting"
         case .account: return "Account"
@@ -67,28 +67,33 @@ extension SettingsTab {
     static let main: [SettingsTab] = [.home, .meetingsPage, .notesPage, .vocabulary, .snippets, .style]
     /// The iPhone page has no row: its switch is under Self-hosting until the
     /// iPhone app is out. The case stays, and the router sends it there.
-    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .context, .notes, .meetings, .integrations, .mcp, .account, .selfHosting, .privacy, .advanced, .about]
+    ///
+    /// In the order people reach for them: how FnSpeak starts and shows
+    /// itself, how you dictate, where it runs, then the two things it makes
+    /// (notes and meetings), what it's connected to, and last the pages
+    /// most people set once or never.
+    static let settings: [SettingsTab] = [.general, .dictation, .cleanup, .notes, .meetings, .integrations, .mcp, .context, .account, .privacy, .selfHosting, .advanced, .about]
 
     /// One line under the page title.
     var subtitle: String? {
         switch self {
         case .home, .history, .meetingsPage, .notesPage: return nil
-        case .style: return "How FnSpeak should write in each kind of app."
+        case .style: return "How FnSpeak writes in each kind of app, and in the apps you pick."
         case .snippets: return "Say a snippet's trigger while dictating and its text is typed in its place."
-        case .general: return "Startup, where FnSpeak shows up, and the pill."
-        case .dictation: return "The hotkey, how it's triggered, and your microphone."
-        case .cleanup: return "What tidies the transcript after it's heard."
+        case .general: return "Startup, where FnSpeak shows up, the pill and its sounds."
+        case .dictation: return "The hotkey, how a press works, and your microphone."
+        case .cleanup: return "Where your speech is turned into text, and what tidies it."
         case .vocabulary: return "Names and terms FnSpeak spells your way."
-        case .context: return "What FnSpeak reads to get names and tone right."
-        case .notes: return "The notes bar and where notes are kept."
-        case .meetings: return "Recording, transcripts and summaries."
-        case .integrations: return "Calendars, AI assistants and where your notes can go."
+        case .context: return "What FnSpeak reads to get names right, and how it treats each app."
+        case .notes: return "The notes bar, and where notes are sent."
+        case .meetings: return "Recording, reminders, transcripts and summaries."
+        case .integrations: return "Everything FnSpeak connects to, in one place."
         case .mcp: return "Let your AI search your notes, meetings and dictations."
         case .phone: return "Dictate on your iPhone and let this Mac turn it into text."
         case .account: return "Optional. Everything works on this Mac without one."
         case .selfHosting: return "Your own FnSpeak server, and your iPhone through this Mac."
         case .privacy: return "What stays on this Mac, and what you can delete."
-        case .advanced: return "Speech engine, models and troubleshooting."
+        case .advanced: return "Models, this Mac, and troubleshooting."
         case .about: return nil
         }
     }
@@ -150,7 +155,7 @@ struct SettingsView: View {
             case .context: ContextTab(engine: engine, indexer: indexer)
             case .notes: NotesTab()
             case .meetings: MeetingsTab()
-            case .integrations: ConnectorsTab()
+            case .integrations: ConnectorsTab(indexer: indexer)
             case .mcp: MCPTab()
             case .phone: PhoneTab()
             case .account: AccountTab()

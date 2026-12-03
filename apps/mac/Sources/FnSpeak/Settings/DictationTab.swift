@@ -12,7 +12,14 @@ struct DictationTab: View {
     var body: some View {
         KitForm {
             KitSection(title: "Hotkey") {
-                HotkeyChooser(prefs: prefs)
+                HotkeyChooser(prefs: prefs, showsBehavior: false)
+            }
+
+            ChoiceCards(title: "How a press works", options: TriggerChoice.allCases, minWidth: 150) { choice in
+                ChoiceCard(title: choice.title, detail: choice.detail(key: prefs.hotkey.displayName), symbol: choice.symbol,
+                           selected: (TriggerChoice(rawValue: prefs.triggerStyle) ?? .both) == choice) {
+                    prefs.triggerStyle = choice.rawValue
+                }
             }
 
             KitSection(title: "While recording") {
