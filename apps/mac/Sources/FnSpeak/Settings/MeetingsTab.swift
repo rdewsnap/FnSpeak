@@ -20,7 +20,9 @@ struct MeetingsTab: View {
     /// Reading `revision` re-checks the disk after a download lands.
     private var state: MeetingsSectionState {
         _ = downloader.revision
-        return .of(enabled: prefs.meetingsEnabled, missing: MeetingsSectionState.missing(isPresent: \.isPresent))
+        return .of(enabled: prefs.meetingsEnabled, missing: MeetingsSectionState.missing(usesCloud: prefs.usesCloud, mode: prefs.mode,
+                                                                                    lacksSummaryModel: ModelLocator.lacksSummaryModel,
+                                                                                    isPresent: \.isPresent))
     }
 
     var body: some View {

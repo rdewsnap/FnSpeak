@@ -21,9 +21,16 @@ final class MeetingsSettingsTests: XCTestCase {
     }
 
     func testTheDownloadIsWhatThePillOffersForAMeeting() {
-        XCTAssertEqual(MeetingsSectionState.missing { _ in false }, [.whisper, .cleanup, .speakers])
-        XCTAssertEqual(MeetingsSectionState.missing { $0 != .speakers }, [.speakers])
-        XCTAssertEqual(MeetingsSectionState.missing { _ in true }, [])
+        // The same set switching meetings on downloads: no cleanup model on
+        // Cloud, which writes summaries itself; a summary model on Local
+        // when the cleanup model there can't write them.
+        XCTAssertEqual(MeetingsSectionState.missing(usesCloud: true, mode: "local", lacksSummaryModel: true) { _ in false },
+                       [.whisper, .speakers])
+        XCTAssertEqual(MeetingsSectionState.missing(usesCloud: false, mode: "local", lacksSummaryModel: true) { _ in false },
+                       [.whisper, .speakers, .general])
+        XCTAssertEqual(MeetingsSectionState.missing(usesCloud: false, mode: "local", lacksSummaryModel: false) { $0 != .speakers },
+                       [.speakers])
+        XCTAssertEqual(MeetingsSectionState.missing(usesCloud: false, mode: "local", lacksSummaryModel: true) { _ in true }, [])
     }
 
     // MARK: Reminder lead times

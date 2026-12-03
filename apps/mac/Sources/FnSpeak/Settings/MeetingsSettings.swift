@@ -19,11 +19,12 @@ enum MeetingsSectionState: Equatable {
         return missing.isEmpty ? .ready : .needsDownload(missing)
     }
 
-    /// What one install for meetings fetches: the speech and cleanup models
-    /// every offline Mac gets, plus the speaker model, the same set the pill
-    /// offers when a meeting can't start.
-    static func missing(isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
-        OfflineModels.toInstall(after: OfflineModels.meetingCode, isPresent: isPresent)
+    /// What meetings still need on this Mac: the same set switching them on
+    /// downloads (`MeetingsGate.modelsToTurnOn`), so the page never asks
+    /// for a model the switch didn't fetch, or misses one it did.
+    static func missing(usesCloud: Bool, mode: String, lacksSummaryModel: Bool,
+                        isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
+        MeetingsGate.modelsToTurnOn(usesCloud: usesCloud, mode: mode, isPresent: isPresent, lacksSummaryModel: lacksSummaryModel)
     }
 
     var isActive: Bool { self != .off }
