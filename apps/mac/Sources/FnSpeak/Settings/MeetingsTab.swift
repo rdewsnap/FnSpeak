@@ -76,10 +76,10 @@ struct MeetingsTab: View {
         }
     }
 
+    /// The app delegate watches the preference and starts or stops call
+    /// detection, calendar reads and reminders straight away.
     private func setEnabled(_ on: Bool) {
         prefs.meetingsEnabled = on
-        // Start watching for calls now, rather than at the next launch.
-        if on { AppActions.shared.meetingsSwitchedOn() }
     }
 
     // MARK: - Reminders

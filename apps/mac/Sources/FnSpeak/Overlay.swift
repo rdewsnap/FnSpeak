@@ -305,7 +305,11 @@ final class Overlay {
     /// The idle pill's menu, in order.
     var actions: [PillAction] {
         get { model.actions }
-        set { model.actions = newValue }
+        set {
+            // Meetings switched on or off add or take away a button.
+            model.objectWillChange.send()
+            model.actions = newValue
+        }
     }
 
     /// Room for a row of text at the top or bottom of the screen, and for

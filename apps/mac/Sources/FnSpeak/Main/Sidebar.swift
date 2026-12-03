@@ -9,6 +9,11 @@ struct Sidebar: View {
     @ObservedObject var engine: EngineController
     let actions: MainWindowActions
 
+    /// The Meetings page is only listed while meetings are on.
+    private var showsMeetings: Bool {
+        MeetingsGate(enabled: prefs.meetingsEnabled, hasLocalSpeech: engine.hasLocalSpeech).showsMeetingsPage
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
@@ -20,9 +25,13 @@ struct Sidebar: View {
             .padding(.bottom, 12)
 
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(SettingsTab.main) { row($0) }
+                ForEach(SettingsTab.main.filter { $0 != .meetingsPage || showsMeetings }) { row($0) }
             }
             .padding(.horizontal, 8)
+            // Meetings switched off while their page was open: go Home.
+            .onChange(of: showsMeetings) { _, shown in
+                if !shown, router.tab == .meetingsPage { router.tab = .home }
+            }
 
             SetupChecklist()
                 .padding(.horizontal, 10)

@@ -25,6 +25,12 @@ final class MeetingReminders {
         check()
     }
 
+    /// Meetings were switched off: stop checking. Turning them back on starts it again.
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
     private func check() {
         let prefs = Preferences.shared
         guard prefs.meetingsEnabled, prefs.meetingNotifyBefore, Self.canNotify else { return }

@@ -116,10 +116,12 @@ final class Preferences: ObservableObject {
     /// Ending a dictation with "send it" presses Return after the text.
     @Published var allowSendCommand: Bool { didSet { defaults.set(allowSendCommand, forKey: "allowSendCommand") } }
 
-    // MARK: Settings redesign: meetings switch, reminders and where notes and meetings are sent
+    // MARK: Meetings: the opt-in switch, reminders, and where notes and meetings are sent
 
-    /// Meetings are on: recording, call suggestions and reminders. Shared
-    /// with onboarding, which decides how it loads for a new install.
+    /// The user records meetings with FnSpeak: recording, call suggestions
+    /// and reminders. Off, nothing about meetings shows or runs (see
+    /// `MeetingsGate`). Loaded by `loadMeetingsEnabled`; switched in
+    /// onboarding and on Settings > Meetings.
     @Published var meetingsEnabled: Bool { didSet { defaults.set(meetingsEnabled, forKey: "meetingsEnabled") } }
     /// A notification before each meeting on the calendar.
     @Published var meetingNotifyBefore: Bool { didSet { defaults.set(meetingNotifyBefore, forKey: "meetingNotifyBefore") } }
@@ -180,10 +182,8 @@ final class Preferences: ObservableObject {
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false
 
-        // Settings redesign. The onboarding branch replaces how
-        // meetingsEnabled loads (off for a fresh install); this keeps today's
-        // behaviour, meetings on.
-        meetingsEnabled = defaults.object(forKey: "meetingsEnabled") as? Bool ?? true
+        // Meetings opt-in: existing installs keep meetings, new ones choose in onboarding.
+        meetingsEnabled = Self.loadMeetingsEnabled(defaults, onboarded: defaults.bool(forKey: "onboarded"))
         meetingNotifyBefore = defaults.object(forKey: "meetingNotifyBefore") as? Bool ?? false
         meetingNotifyMinutes = defaults.object(forKey: "meetingNotifyMinutes") as? Int ?? 1
         notesSendToFolder = defaults.object(forKey: "notesSendToFolder") as? Bool ?? true

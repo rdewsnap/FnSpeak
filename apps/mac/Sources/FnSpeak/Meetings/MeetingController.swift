@@ -73,9 +73,14 @@ final class MeetingController: NSObject, ObservableObject {
     var readyToRecord: Bool {
         Self.ready(loaded: core != nil, micAllowed: AVCaptureAuthorization.microphone == .authorized, hasLocalSpeech: engine.hasLocalSpeech)
     }
+    /// Whether meetings are on (the opt-in) and what that allows right now.
+    var gate: MeetingsGate {
+        MeetingsGate(enabled: prefs.meetingsEnabled, hasLocalSpeech: engine.hasLocalSpeech, autoDetect: prefs.meetingAutoDetect)
+    }
     /// Meetings are only transcribed on this Mac, so recording isn't offered
-    /// (prompts, call notifications, Record buttons) without its speech model.
-    var offersRecording: Bool { engine.hasLocalSpeech }
+    /// (prompts, call notifications, Record buttons) without its speech
+    /// model, nor at all with meetings switched off.
+    var offersRecording: Bool { gate.offersRecording }
 
     static func ready(loaded: Bool, micAllowed: Bool, hasLocalSpeech: Bool) -> Bool {
         loaded && micAllowed && hasLocalSpeech
@@ -169,7 +174,16 @@ final class MeetingController: NSObject, ObservableObject {
                 self?.purgeOld()
             }
             .store(in: &subscriptions)
-        detector.start()
+        // The detector asks for notification permission, so it only runs
+        // once meetings are on.
+        if prefs.meetingsEnabled { detector.start() }
+    }
+
+    /// Meetings were switched on or off: start or stop noticing calls. A
+    /// meeting already recording carries on until it's stopped.
+    func meetingsSwitched(on: Bool) {
+        guard began else { return }
+        if on { detector.start() } else { detector.stop() }
     }
 
     private var core: FnSpeakEngine? { engine.isReady ? engine.core : nil }
@@ -182,6 +196,12 @@ final class MeetingController: NSObject, ObservableObject {
     /// away, without asking.
     func requestStart(title: String? = nil) {
         guard phase == .idle else { return dock.show() }
+        // Only a direct ask gets here with meetings off (a Shortcut, a link):
+        // say where to turn them on, and start or download nothing.
+        guard gate.start != .off else {
+            Log.info("Meeting start ignored: meetings are switched off")
+            return overlay.show(.message("Meetings are off. Turn them on in Settings → Meetings."))
+        }
         guard core != nil else {
             if case .failed(let message) = engine.status { return overlay.show(.error(Overlay.reason(message))) }
             return overlay.show(.message("Still loading the speech model"))
@@ -669,11 +689,15 @@ final class MeetingController: NSObject, ObservableObject {
     }
 
     @objc func showList() {
+        // Meetings off: no Meetings page, unless one recorded before the switch is still being shown.
+        guard gate.showsMeetingsPage || phase != .idle || finished != nil else { return }
         if let showLibrary { showLibrary() } else { listWindow.show() }
     }
 
     /// "Start meeting…" or "Stop meeting", and "Meetings…".
     func addMenuItems(to menu: NSMenu) {
+        // A meeting started before meetings were switched off keeps its Stop.
+        guard gate.showsMenuItems || phase != .idle else { return }
         let toggle: NSMenuItem
         switch phase {
         case .recording:

@@ -23,7 +23,7 @@ struct SetupChecklist: View {
         _ = tick
         _ = downloader.revision
         let router = SettingsRouter.shared
-        return [
+        let all = [
             Step(id: "mic", title: "Allow the microphone", done: Permission.microphone.state == .allowed) {
                 Permission.microphone.request()
             },
@@ -44,6 +44,8 @@ struct SetupChecklist: View {
                 router.tab = .mcp
             },
         ]
+        // The calendar is for meetings; with them off it isn't part of setting up.
+        return Preferences.shared.meetingsEnabled ? all : all.filter { $0.id != "calendar" }
     }
 
     var body: some View {

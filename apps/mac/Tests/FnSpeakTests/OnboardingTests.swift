@@ -16,7 +16,12 @@ final class OnboardingTests: XCTestCase {
 
     func testTryingItIsTheLastStep() {
         XCTAssertEqual(OnboardingStep.allCases.last, .tryIt)
-        XCTAssertEqual(OnboardingStep.allCases.count, 5)
+        XCTAssertEqual(OnboardingStep.allCases.count, 6)
+    }
+
+    /// Permissions, the mode, its models, connectors (skippable), the hotkey, the test.
+    func testTheStepOrder() {
+        XCTAssertEqual(OnboardingStep.allCases, [.permissions, .cleanup, .models, .connectors, .hotkey, .tryIt])
     }
 
     func testOnboardingNoLongerOffersFilterOnly() {
