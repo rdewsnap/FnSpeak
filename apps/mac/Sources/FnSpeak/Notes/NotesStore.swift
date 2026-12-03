@@ -98,8 +98,19 @@ final class NotesStore: ObservableObject {
         guard let folder = NoteExporter.folder else { return completion(.success(0)) }
         run({ core -> Int in
             let all = try core.notes(limit: UInt32.max)
-            for note in all { try NoteExporter.write(note, to: folder) }
-            return all.count
+            // A missing or unwritable folder stops it; one note that can't
+            // be written (a symlinked file, say) is skipped, not the rest.
+            try SafePath.checkFolder(folder)
+            var written = 0
+            for note in all {
+                do {
+                    try NoteExporter.write(note, to: folder)
+                    written += 1
+                } catch {
+                    Log.error("Couldn't export note \(note.id): \(error.localizedDescription)")
+                }
+            }
+            return written
         }, completion: completion)
     }
 
