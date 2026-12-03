@@ -116,6 +116,24 @@ final class Preferences: ObservableObject {
     /// Ending a dictation with "send it" presses Return after the text.
     @Published var allowSendCommand: Bool { didSet { defaults.set(allowSendCommand, forKey: "allowSendCommand") } }
 
+    // MARK: Settings redesign: meetings switch, reminders and where notes and meetings are sent
+
+    /// Meetings are on: recording, call suggestions and reminders. Shared
+    /// with onboarding, which decides how it loads for a new install.
+    @Published var meetingsEnabled: Bool { didSet { defaults.set(meetingsEnabled, forKey: "meetingsEnabled") } }
+    /// A notification before each meeting on the calendar.
+    @Published var meetingNotifyBefore: Bool { didSet { defaults.set(meetingNotifyBefore, forKey: "meetingNotifyBefore") } }
+    /// How many minutes before a meeting that notification comes: 0, 1, 5 or 10.
+    @Published var meetingNotifyMinutes: Int { didSet { defaults.set(meetingNotifyMinutes, forKey: "meetingNotifyMinutes") } }
+    /// Notes are copied into `notesExportFolder` while it's set. Off keeps
+    /// the folder connected (for meetings) without writing notes there.
+    @Published var notesSendToFolder: Bool { didSet { defaults.set(notesSendToFolder, forKey: "notesSendToFolder") } }
+    /// A finished meeting is also added to Apple Notes.
+    @Published var meetingSendToAppleNotes: Bool { didSet { defaults.set(meetingSendToAppleNotes, forKey: "meetingSendToAppleNotes") } }
+    /// What a finished meeting sends to the folder and Apple Notes: a
+    /// `MeetingSendContent` raw value, `both` (as before), `summary` or `transcript`.
+    @Published var meetingSendContent: String { didSet { defaults.set(meetingSendContent, forKey: "meetingSendContent") } }
+
     private init() {
         onboarded = defaults.bool(forKey: "onboarded")
         Self.migrateToRunsOn(defaults)
@@ -161,6 +179,16 @@ final class Preferences: ObservableObject {
         autoStopSeconds = defaults.object(forKey: "autoStopSeconds") as? Double ?? 3
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false
+
+        // Settings redesign. The onboarding branch replaces how
+        // meetingsEnabled loads (off for a fresh install); this keeps today's
+        // behaviour, meetings on.
+        meetingsEnabled = defaults.object(forKey: "meetingsEnabled") as? Bool ?? true
+        meetingNotifyBefore = defaults.object(forKey: "meetingNotifyBefore") as? Bool ?? false
+        meetingNotifyMinutes = defaults.object(forKey: "meetingNotifyMinutes") as? Int ?? 1
+        notesSendToFolder = defaults.object(forKey: "notesSendToFolder") as? Bool ?? true
+        meetingSendToAppleNotes = defaults.object(forKey: "meetingSendToAppleNotes") as? Bool ?? false
+        meetingSendContent = defaults.string(forKey: "meetingSendContent") ?? "both"
     }
 
     func categoryStyle(_ category: AppCategory) -> WritingStyle {

@@ -39,7 +39,10 @@ final class AccountController: ObservableObject {
     private let prefs = Preferences.shared
 
     private init() {
-        phase = Keychain.read(account: Preferences.accountKeychainAccount) == nil ? .signedOut : .signedIn
+        // The preview hooks decide before the Keychain is read, so a render
+        // run from another binary never asks for the saved sign-in.
+        let previewing = ProcessInfo.processInfo.environment["FNSPEAK_PREVIEW_SIGNIN"] != nil || Self.previewsPlan
+        phase = !previewing && Keychain.read(account: Preferences.accountKeychainAccount) != nil ? .signedIn : .signedOut
         if ProcessInfo.processInfo.environment["FNSPEAK_PREVIEW_SIGNIN"] != nil {
             // Dev hook: draw the account page signed out, with Google on offer.
             phase = .signedOut

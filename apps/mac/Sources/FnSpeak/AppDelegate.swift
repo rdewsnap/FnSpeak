@@ -227,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.load()
         hotkeys.start()
         meetings.begin()
+        MeetingReminders.shared.start()
         PhoneLink.shared.begin(engine: engine, isMacDictating: { [weak self] in self?.phase != .idle })
         MainActor.assumeIsolated { SyncEngine.shared.start(engine: engine, meetings: meetings) }
         // Contacts and Calendar prompts wait until onboarding is done.
@@ -249,6 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         actions.stopMeeting = { [weak self] in self?.meetings.stop() }
         actions.openMeeting = { [weak self] id in self?.whenEngineReady { self?.meetings.open(id: id) } }
         actions.isRecordingMeeting = { [weak self] in self?.meetings.isRecording ?? false }
+        actions.meetingsSwitchedOn = { [weak self] in self?.meetings.begin(); MeetingReminders.shared.start() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

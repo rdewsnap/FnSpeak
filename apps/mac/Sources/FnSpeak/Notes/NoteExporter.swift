@@ -8,10 +8,13 @@ import Foundation
 /// `<title>-<id>.md`; the id keeps the name unique and lets a renamed note
 /// replace its old file. Finished meetings can be saved the same way.
 enum NoteExporter {
-    /// The export folder from settings, or nil when exporting is off.
+    /// The export folder from settings, or nil when exporting is off: no
+    /// folder chosen, or notes switched off for it under Notes → Send notes to.
     static var folder: URL? {
-        let path = Preferences.shared.notesExportFolder
-        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        let prefs = Preferences.shared
+        let path = prefs.notesExportFolder
+        guard !path.isEmpty, prefs.notesSendToFolder else { return nil }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     static func fileName(for note: Note) -> String {
@@ -25,8 +28,9 @@ enum NoteExporter {
 
     static func write(_ note: Note, to folder: URL) throws {
         let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(fileName(for: note))
+        // Never made again if it's gone, and never written outside of.
+        try SafePath.checkFolder(folder)
+        guard let url = SafePath.file(fileName(for: note), in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
         try document(for: note).write(to: url, atomically: true, encoding: .utf8)
         // A renamed note leaves its old file behind; remove it.
         for old in files(for: note.id, in: folder) where old.lastPathComponent != url.lastPathComponent {
@@ -82,8 +86,8 @@ enum NoteExporter {
     @discardableResult
     static func write(_ meeting: Meeting, markdown: String, to folder: URL) throws -> URL {
         let fm = FileManager.default
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(fileName(for: meeting))
+        try SafePath.checkFolder(folder)
+        guard let url = SafePath.file(fileName(for: meeting), in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
         try document(for: meeting, markdown: markdown).write(to: url, atomically: true, encoding: .utf8)
         let suffix = "-meeting-\(meeting.id).md"
         let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []

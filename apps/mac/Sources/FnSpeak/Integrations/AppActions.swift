@@ -14,6 +14,9 @@ final class AppActions {
     var stopMeeting: () -> Void = {}
     var openMeeting: (Int64) -> Void = { _ in }
     var isRecordingMeeting: () -> Bool = { false }
+    /// Meetings were switched on in Settings: start watching for calls and
+    /// the reminders now, without a relaunch.
+    var meetingsSwitchedOn: () -> Void = {}
 
     func createNote(_ text: String, completion: ((Result<Note, Error>) -> Void)? = nil) {
         NotesStore.shared.create(text: text, source: .quick, completion: completion)

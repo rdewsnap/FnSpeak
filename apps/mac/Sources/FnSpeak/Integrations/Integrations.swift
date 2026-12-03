@@ -34,16 +34,32 @@ enum Integrations {
         let prefs = Preferences.shared
         let folder = NoteExporter.meetingFolder
         let appendToCalendar = prefs.calendarAppendSummary && meeting.calendarEventId != nil
-        guard folder != nil || appendToCalendar else { return }
+        let toAppleNotes = prefs.meetingSendToAppleNotes
+        // The folder and Apple Notes get the part chosen under Meetings.
+        let content = MeetingSendContent.stored(prefs.meetingSendContent)
+        guard folder != nil || appendToCalendar || toAppleNotes else { return }
         DispatchQueue.global(qos: .utility).async {
             if appendToCalendar { CalendarNotes.append(meeting) }
+            guard folder != nil || toAppleNotes else { return }
+            let markdown: String
+            do {
+                markdown = content.select(from: try core.exportMeetingMarkdown(id: meeting.id))
+            } catch {
+                return Log.error("Couldn't export meeting \(meeting.id): \(error.localizedDescription)")
+            }
             if let folder {
                 do {
-                    let markdown = try core.exportMeetingMarkdown(id: meeting.id)
                     let url = try NoteExporter.write(meeting, markdown: markdown, to: folder)
                     Log.info("Saved meeting \(meeting.id) to \(url.path)")
                 } catch {
                     Log.error("Couldn't save meeting \(meeting.id) as Markdown: \(error.localizedDescription)")
+                }
+            }
+            if toAppleNotes {
+                AppleNotes.send(title: meeting.title, markdown: markdown) { result in
+                    if case .failure(let error) = result {
+                        Log.error("Couldn't send meeting \(meeting.id) to Apple Notes: \(error.localizedDescription)")
+                    }
                 }
             }
         }
