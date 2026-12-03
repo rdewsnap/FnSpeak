@@ -248,6 +248,19 @@ enum ReportGatherers {
             s.line("Device", describeAudioDevice(device) + (marks.isEmpty ? "" : "  [\(marks.joined(separator: ", "))]"))
         }
 
+        s.section("Sounds")
+        let prefs = Preferences.shared
+        s.line("Sounds", prefs.soundsEnabled ? "on" : "off")
+        s.line("Start sound", prefs.startSound)
+        s.line("Stop sound", prefs.stopSound)
+        s.line("Volume", String(format: "%.2f", prefs.soundVolume))
+        s.line("Start sound plays", Sounds.timingNow())
+        s.line("Sounds on this Mac", Sounds.availability().map { "\($0.name) \($0.ms.map { "\($0) ms" } ?? "missing")" }.joined(separator: ", "))
+        s.line("Last dictation", Sounds.lastLine ?? "none since FnSpeak started")
+
+        s.section("App icon")
+        for (label, value) in IconCheck.reportLines() { s.line(label, value) }
+
         s.section("Displays")
         for screen in NSScreen.screens {
             let size = screen.frame.size
