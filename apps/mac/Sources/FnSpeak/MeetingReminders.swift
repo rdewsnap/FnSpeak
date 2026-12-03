@@ -35,6 +35,9 @@ final class MeetingReminders {
         let prefs = Preferences.shared
         guard prefs.meetingsEnabled, prefs.meetingNotifyBefore, Self.canNotify else { return }
         let now = Date()
+        // Forget occurrences that started over a day ago; they can't be due again.
+        let cutoff = Int(now.timeIntervalSince1970) - 86_400
+        sent = sent.filter { key in key.split(separator: "|").last.flatMap { Int($0) }.map { $0 > cutoff } ?? false }
         for meeting in Self.due(UpcomingMeetings.shared.today, minutes: prefs.meetingNotifyMinutes, now: now, sent: sent) {
             sent.insert(Self.key(meeting))
             post(meeting, now: now)
