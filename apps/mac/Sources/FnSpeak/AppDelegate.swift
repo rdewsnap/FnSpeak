@@ -351,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try recorder.start(onChunk: sink)
             heardSpeech = false
             silentSince = nil
-            Sounds.start()
+            Sounds.start(micAlreadyOpen: AudioRecorder.lender != nil)
             phase = .listening
             // Words only come with the setting on, a live session, and not on Cloud.
             overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
@@ -392,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let released = Date()
         let audio = recorder.stop()
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
-        Sounds.stop()
+        Sounds.stop(mic: recorder.lastTimings)
         let soundMs = Int(Date().timeIntervalSince(released) * 1000) - stopMs
         if stopMs + soundMs > 50 { Log.debug("After release: stopping the mic took \(stopMs) ms, the sound \(soundMs) ms") }
         phase = .idle
@@ -526,6 +526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cancelRecording() {
         recorder.stop()
+        Sounds.cancel(mic: recorder.lastTimings)
         endLiveDictation()
         phase = .idle
         pendingContext = nil

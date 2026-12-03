@@ -42,6 +42,24 @@ final class AudioRecorder {
     private var announcedSession: Int?
     /// The recording in progress, if any. Audio from any other is dropped.
     private var liveSession: Int?
+    /// When this recording's microphone came up, for the log.
+    private var timings = MicTimings()
+
+    /// How the microphone came up for one recording: numbers only.
+    struct MicTimings: Equatable {
+        /// From the key to the first buffer of any kind, and to the first
+        /// that wasn't silence (a headset in call mode sends zeros first).
+        var firstBufferMs: Int?
+        var liveMs: Int?
+        /// The input's rate and transport (blue, bltn, usb…) as opened.
+        var rate: Int?
+        var transport: String?
+        /// Read from a meeting's microphone, which was already open.
+        var borrowed = false
+    }
+
+    /// The last recording's, set by `stop()`. Main thread.
+    private(set) var lastTimings = MicTimings()
 
     // Written as audio arrives, read for the log and the silence check.
     private var startedAt = Date()
@@ -175,6 +193,7 @@ final class AudioRecorder {
             emitted = 0
             self.onChunk = onChunk
             liveSession = session
+            timings = MicTimings(borrowed: Self.lender != nil)
         }
         isRecording = true
         if let lender = Self.lender {
@@ -193,6 +212,7 @@ final class AudioRecorder {
         isRecording = false
         let (audio, loudest): ([Float], Float) = lock.withLock {
             liveSession = nil
+            lastTimings = timings
             emitChunk(force: true)
             onChunk = nil
             // Hand the recording over rather than keep a copy until the next one.
@@ -234,6 +254,12 @@ final class AudioRecorder {
         do {
             let rate = try openInput(session)
             let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            let transport = pinned.map { AudioDevices.transportCode(of: $0.device) }
+            lock.withLock {
+                guard liveSession == session else { return }
+                timings.rate = rate
+                timings.transport = transport
+            }
             let name = pinned.map { AudioDevices.name(of: $0.device) } ?? "default microphone"
             if attempt == 1 {
                 Log.debug("Microphone opened in \(ms) ms at \(rate) Hz (\(name))")
@@ -432,7 +458,9 @@ final class AudioRecorder {
         guard let converter = tap.converter else { return }
         if !heardAudio {
             heardAudio = true
-            Log.debug("First audio \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms after the key")
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
+            lock.withLock { if liveSession == tap.session, timings.firstBufferMs == nil { timings.firstBufferMs = ms } }
+            Log.debug("First audio \(ms) ms after the key")
         }
         let ratio = target.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
@@ -468,13 +496,15 @@ final class AudioRecorder {
             // The first real audio of this recording: the microphone, and a
             // headset's switch to its call mode, are done. Now the start
             // sound can be heard.
+            let ms = Int(Date().timeIntervalSince(startedAt) * 1000)
             let first: Bool = lock.withLock {
                 guard announcedSession != tap.session, liveSession == tap.session else { return false }
                 announcedSession = tap.session
+                timings.liveMs = ms
                 return true
             }
             if first {
-                Log.debug("Microphone live \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms after the key")
+                Log.debug("Microphone live \(ms) ms after the key")
                 DispatchQueue.main.async { Sounds.microphoneLive() }
             }
         }

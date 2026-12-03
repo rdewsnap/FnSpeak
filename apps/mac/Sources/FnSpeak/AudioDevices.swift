@@ -81,6 +81,43 @@ enum AudioDevices {
         number(device, kAudioDevicePropertyDeviceIsAlive) == 1
     }
 
+    /// Where the system is sending sound, our start and stop sounds included.
+    static func systemOutput() -> AudioDeviceID? {
+        number(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice).flatMap { $0 == 0 ? nil : $0 }
+    }
+
+    /// The device's rate as Core Audio has it set now, 0 if it won't say.
+    /// A Bluetooth headset's output drops to 16 or 24 kHz in its call mode.
+    static func nominalRate(of device: AudioDeviceID) -> Double {
+        var rate = Float64(0)
+        var size = UInt32(MemoryLayout<Float64>.size)
+        var addr = address(kAudioDevicePropertyNominalSampleRate)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &rate) == noErr ? rate : 0
+    }
+
+    /// The device's persistent id. Both halves of a Bluetooth headset share
+    /// its address, with ":input" or ":output" after it.
+    static func uid(of device: AudioDeviceID) -> String {
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var addr = address(kAudioDevicePropertyDeviceUID)
+        guard AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr, let value else { return "" }
+        return value.takeRetainedValue() as String
+    }
+
+    /// The transport as Core Audio's four letters (blue, bltn, usb, hdmi…),
+    /// for the log: says what kind of device without naming it.
+    static func transportCode(of device: AudioDeviceID) -> String {
+        guard let value = number(device, kAudioDevicePropertyTransportType) else { return "?" }
+        return fourCC(value)
+    }
+
+    static func fourCC(_ value: UInt32) -> String {
+        let bytes = [24, 16, 8, 0].map { UInt8((value >> $0) & 0xFF) }
+        let text = String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return text.isEmpty ? "?" : text
+    }
+
     static func name(of device: AudioDeviceID) -> String {
         var name: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -98,7 +135,7 @@ enum AudioDevices {
                              &device, UInt32(MemoryLayout<AudioDeviceID>.size))
     }
 
-    private static func deviceID(forUID uid: String) -> AudioDeviceID? {
+    static func deviceID(forUID uid: String) -> AudioDeviceID? {
         var cfUID = uid as CFString
         var device = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
