@@ -116,6 +116,12 @@ final class Preferences: ObservableObject {
     /// Ending a dictation with "send it" presses Return after the text.
     @Published var allowSendCommand: Bool { didSet { defaults.set(allowSendCommand, forKey: "allowSendCommand") } }
 
+    // MARK: Meetings opt-in (onboarding and the Meetings settings)
+
+    /// The user records meetings with FnSpeak. Off, nothing about meetings
+    /// shows or runs (see `MeetingsGate`). Loaded by `loadMeetingsEnabled`.
+    @Published var meetingsEnabled: Bool { didSet { defaults.set(meetingsEnabled, forKey: "meetingsEnabled") } }
+
     private init() {
         onboarded = defaults.bool(forKey: "onboarded")
         Self.migrateToRunsOn(defaults)
@@ -161,6 +167,8 @@ final class Preferences: ObservableObject {
         autoStopSeconds = defaults.object(forKey: "autoStopSeconds") as? Double ?? 3
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false
+        // Meetings opt-in: existing installs keep meetings, new ones choose in onboarding.
+        meetingsEnabled = Self.loadMeetingsEnabled(defaults, onboarded: defaults.bool(forKey: "onboarded"))
     }
 
     func categoryStyle(_ category: AppCategory) -> WritingStyle {

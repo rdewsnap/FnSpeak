@@ -205,8 +205,15 @@ struct HomeView: View {
 
     // MARK: - Up next
 
+    /// Meetings off: no meeting card and no Start a meeting button.
+    private var showsMeetings: Bool {
+        MeetingsGate(enabled: prefs.meetingsEnabled, hasLocalSpeech: engine.hasLocalSpeech).showsMeetingsPage
+    }
+
     @ViewBuilder private var upNext: some View {
-        if let meeting = upcoming.next {
+        if !showsMeetings {
+            EmptyView()
+        } else if let meeting = upcoming.next {
             Card(padding: 12) {
                 HStack(spacing: 10) {
                     Image(systemName: "calendar").foregroundStyle(.secondary).frame(width: 18)
@@ -328,7 +335,7 @@ struct HomeView: View {
             }
             HStack(spacing: 14) {
                 Button("New note", action: actions.newNote)
-                Button("Start a meeting", action: actions.startMeeting)
+                if showsMeetings { Button("Start a meeting", action: actions.startMeeting) }
                 Spacer()
                 Button("Change the hotkey…") { SettingsRouter.shared.tab = .dictation }
                     .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)

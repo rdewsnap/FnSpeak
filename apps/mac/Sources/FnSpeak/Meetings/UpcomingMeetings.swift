@@ -217,6 +217,8 @@ final class UpcomingMeetings: ObservableObject {
     /// so the minute timer skips it until it's due (see `shouldReadLater`).
     private var laterReadAt: Date?
     private var laterFreshness = LaterFreshness()
+    /// Bumped by `stop`, so a read already under way lands nowhere.
+    private var generation = 0
 
     /// How far ahead to look for the next meeting after today.
     static let laterDays = 14
@@ -294,6 +296,23 @@ final class UpcomingMeetings: ObservableObject {
         }
     }
 
+    /// Meetings were switched off: stop reading the calendar for them and
+    /// forget what was read, so nothing offers a meeting from it.
+    func stop() {
+        generation += 1
+        reading = false
+        readAgain = false
+        timer?.invalidate()
+        timer = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        laterReadAt = nil
+        laterFreshness = LaterFreshness()
+        if !meetings.isEmpty { meetings = [] }
+        if !today.isEmpty { today = [] }
+        if later != nil { later = nil }
+    }
+
     /// Read the calendar now, the days ahead included: something changed, or
     /// a page that shows meetings just opened.
     func refresh() {
@@ -318,11 +337,18 @@ final class UpcomingMeetings: ObservableObject {
                                     joinURL: URL(string: "https://meet.google.com/abc-defg-hij"))
             return
         }
+        // Meetings off: say whether calendars may be read, and read no events.
+        guard Preferences.shared.meetingsEnabled else {
+            let access = MeetingCalendar.hasAccess
+            if hasCalendarAccess != access { hasCalendarAccess = access }
+            return
+        }
         if reading {
             readAgain = true
             return
         }
         reading = true
+        let readGeneration = self.generation
         let access = MeetingCalendar.hasAccess
         let readLater = access && Self.shouldReadLater(lastRead: laterReadAt, stale: laterFreshness.stale)
         // Reading the calendar can take a moment with many accounts.
@@ -334,6 +360,7 @@ final class UpcomingMeetings: ObservableObject {
             let ahead = readLater ? Self.nextAfterToday(
                 MeetingCalendar.upcoming(starting: Self.laterWindow(now: now), limit: 1, at: now), now: now) : nil
             DispatchQueue.main.async {
+                guard readGeneration == self.generation else { return }
                 if self.hasCalendarAccess != access { self.hasCalendarAccess = access }
                 if self.today != rest { self.today = rest }
                 if self.meetings != found { self.meetings = found }

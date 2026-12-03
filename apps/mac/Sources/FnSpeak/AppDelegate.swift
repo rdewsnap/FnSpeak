@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var promptObserver: AnyCancellable?
     private var phaseObserver: AnyCancellable?
     private var agendaObserver: AnyCancellable?
+    private var meetingsObserver: AnyCancellable?
+    /// What `meetingsEnabled` was last seen as, to tell a switch from launch.
+    private var meetingsWereEnabled: Bool?
     /// The calendar event a call was last noticed during.
     private var detectedCall: MeetingCalendar.Event?
     /// Meetings whose pill prompt was used or waved away.
@@ -119,19 +122,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let promptTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.updateMeetingPrompt() }
         promptTimer.tolerance = 5
         RunLoop.main.add(promptTimer, forMode: .common)
-        overlay.actions = [
-            .init(id: "dictate", symbol: "mic.fill", label: "Dictate",
-                  hint: "Start dictating. Press \(prefs.hotkey.displayName) to finish.", key: prefs.hotkey.displayName) { [weak self] in self?.dictateFromPill() },
-            .init(id: "note", symbol: "square.and.pencil", label: "Note",
-                  hint: "Jot a note and start talking.") { [weak self] in self?.notes.newNote() },
-            .init(id: "meeting", symbol: "record.circle", label: "Meeting",
-                  hint: "Record and transcribe a meeting.") { [weak self] in self?.meetingFromPill() },
-        ]
+        overlay.actions = pillActions()
         #if FNSPEAK_CAPTURE
-        // The tester build captures too, but keeps the customer app's pill.
-        #if !FNSPEAK_TESTER
-        overlay.actions.append(capture.pillAction)
-        #endif
         capture.start()
         #endif
         #if FNSPEAK_TESTER
@@ -155,7 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetings.showLibrary = { [weak self] in self?.showSettings(tab: .meetingsPage) }
         // Docking a meeting to the edge takes the place of the main window.
         meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }
-        UpcomingMeetings.shared.start()
+        // Starts the calendar reads, the pill's Meeting button and (once
+        // `begin` has run) the call detector, if meetings are on.
+        meetingsObserver = prefs.$meetingsEnabled
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] on in self?.meetingsSwitched(on: on) }
         ModelDownloader.shared.onReady = { [weak self] item in self?.modelArrived(item) }
 
         if prefs.onboarded {
@@ -205,6 +202,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent),
                                     replacing: broken ? [.whisper] : [])
         }
+    }
+
+    /// The pill's buttons. Meeting only while meetings are on.
+    private func pillActions() -> [Overlay.PillAction] {
+        var actions: [Overlay.PillAction] = [
+            .init(id: "dictate", symbol: "mic.fill", label: "Dictate",
+                  hint: "Start dictating. Press \(prefs.hotkey.displayName) to finish.", key: prefs.hotkey.displayName) { [weak self] in self?.dictateFromPill() },
+            .init(id: "note", symbol: "square.and.pencil", label: "Note",
+                  hint: "Jot a note and start talking.") { [weak self] in self?.notes.newNote() },
+        ]
+        if meetings.gate.showsMeetingButton {
+            actions.append(.init(id: "meeting", symbol: "record.circle", label: "Meeting",
+                                 hint: "Record and transcribe a meeting.") { [weak self] in self?.meetingFromPill() })
+        }
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        // The tester build captures too, but keeps the customer app's pill.
+        actions.append(capture.pillAction)
+        #endif
+        return actions
+    }
+
+    /// Meetings were switched on or off (or the app just started). On: read
+    /// the calendar, show the Meeting button, notice calls, and, when it was
+    /// switched on after onboarding (from Settings), download what meetings
+    /// need. Onboarding has its own download step. Off: all of that stops,
+    /// and whatever was on offer goes.
+    private func meetingsSwitched(on: Bool) {
+        let switchedOn = on && meetingsWereEnabled == false
+        meetingsWereEnabled = on
+        Log.info("Meetings \(on ? "on" : "off")")
+        overlay.actions = pillActions()
+        meetings.meetingsSwitched(on: on)
+        // The app menu's Meetings… (a hidden item isn't validated again, so set it here).
+        NSApp.mainMenu?.items.first?.submenu?.items.first { $0.action == #selector(showMeetings(_:)) }?.isHidden = !on
+        if on {
+            UpcomingMeetings.shared.start()
+            if switchedOn, prefs.onboarded {
+                let items = MeetingsGate.modelsToTurnOn(usesCloud: prefs.usesCloud, mode: prefs.mode, isPresent: \.isPresent,
+                                                        lacksSummaryModel: ModelLocator.lacksSummaryModel)
+                if !items.isEmpty {
+                    Log.info("Meetings switched on: downloading \(items.map(\.rawValue).joined(separator: ", "))")
+                    ModelDownloader.shared.install(items)
+                }
+            }
+        } else {
+            UpcomingMeetings.shared.stop()
+            detectedCall = nil
+        }
+        updateMeetingPrompt()
     }
 
     /// Start recording a meeting from a prompt, the agenda or the menu, and
@@ -657,6 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showMeetings(_ sender: Any?) {
+        guard meetings.gate.showsMeetingsPage else { return }
         meetings.showList()
     }
 
@@ -701,6 +748,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// meeting that's on or starts in the next ten minutes.
     /// What's left of today's calendar, for the pill's meeting button.
     private func updateAgenda() {
+        guard meetings.gate.showsMeetingButton else {
+            return overlay.setAgenda([], calendarConnected: UpcomingMeetings.shared.hasCalendarAccess) {}
+        }
         let now = Date()
         let busy = !meetings.canStart
         let items = UpcomingMeetings.shared.today.map { meeting in
@@ -790,14 +840,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The meeting that's on or about to start, at the top of the menu.
     private func addUpcomingMeeting(to menu: NSMenu) {
-        guard let meeting = UpcomingMeetings.shared.next else { return }
+        let shown = meetings.gate.upcomingInMenu
+        guard shown != .hidden, let meeting = UpcomingMeetings.shared.next else { return }
         let box = MeetingBox(meeting)
         let title = meeting.title.count > 40 ? String(meeting.title.prefix(39)) + "…" : meeting.title
         let header = NSMenuItem(title: "\(title) · \(meeting.when())", action: nil, keyEquivalent: "")
         header.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: nil)
         menu.addItem(header)
         // Without the speech model only joining is offered.
-        let records = meetings.offersRecording
+        let records = shown == .joinAndRecord
         if meeting.joinURL != nil {
             let service = meeting.service.map { " on \($0)" } ?? ""
             let icon = meeting.serviceIcon.map { image -> NSImage in
@@ -843,6 +894,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = "FnSpeak"
         window.styleMask = [.titled, .closable]
+        window.backgroundColor = Theme.pageNSColor
         window.isReleasedWhenClosed = false
         onboardingWindow = window
         NSApp.activate(ignoringOtherApps: true)
@@ -1004,6 +1056,15 @@ extension AppDelegate: NSMenuDelegate {
         ProblemReportWindow.show()
     }
     #endif
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    /// The app menu's Meetings… does nothing while meetings are off (it's
+    /// hidden then too, by `meetingsSwitched`).
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(showMeetings(_:)) else { return true }
+        return meetings.gate.showsMeetingsPage
+    }
 }
 
 /// A meeting carried by a menu item, which can only hold objects.

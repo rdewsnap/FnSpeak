@@ -71,6 +71,18 @@ final class MeetingDetector: NSObject {
         self.timer = timer
     }
 
+    /// Meetings were switched off: stop looking, and take back a call on offer.
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        unscheduledChecks = 0
+        lastUnscheduled = nil
+        if offeredUnscheduled {
+            offeredUnscheduled = false
+            controller?.onCallDetected?(nil)
+        }
+    }
+
     private func check() {
         // A Mac that can't transcribe a meeting doesn't suggest recording one.
         guard prefs.meetingAutoDetect, let controller, controller.offersRecording else { return }
