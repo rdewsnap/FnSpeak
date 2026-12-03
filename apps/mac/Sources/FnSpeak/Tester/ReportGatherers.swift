@@ -211,13 +211,18 @@ enum ReportGatherers {
         s.line("Use F1, F2… as standard keys", (UserDefaults.standard.object(forKey: "com.apple.keyboard.fnState") as? Bool ?? false) ? "on" : "off")
         s.line("Keyboard type", keyboardType())
         let keyboards = AttachedKeyboard.read()
-        for keyboard in keyboards { s.line("Keyboard", keyboard.summary) }
-        s.line("Only non-Apple keyboards", AttachedKeyboard.onlyThirdParty(keyboards) ? "yes (Fn may never arrive)" : "no")
-        s.line("Fn key seen this run", FnKeyWatch.shared.fnSeen ? "yes" : "no")
+        for keyboard in keyboards {
+            s.line("Keyboard", keyboard.summary)
+            s.line("  HID descriptor", keyboard.descriptor?.text ?? "not readable")
+        }
+        s.line("Only non-Apple keyboards", AttachedKeyboard.onlyThirdParty(keyboards) ? "yes (macOS won't make their Fn a modifier)" : "no")
+        s.line("Fn key seen on this Mac", FnKeyWatch.shared.seenText)
+        s.line("Fn HID listener", FnHIDListener.shared.isRunning ? "running" : "not running")
+        s.line("Input Monitoring (for reading Fn from HID)", InputMonitoring.status.rawValue)
         s.line("Secure input", SecureInput.describe())
         let hotkey = Preferences.shared.hotkey
         let shortcuts = SymbolicHotkeys.read()
-        s.line("Dictation hotkey", "\(hotkey.displayName) (key code \(hotkey.keyCode), modifiers 0x\(String(hotkey.modifiers.rawValue, radix: 16)))")
+        s.line("Dictation hotkey", HotkeyEnvironmentLog.bound(preset: Preferences.shared.hotkeyPreset, hotkey: hotkey, style: Preferences.shared.triggerStyle))
         s.line("macOS shortcuts on the hotkey", SymbolicHotkeys.describe(for: hotkey, in: shortcuts))
         if let shortcuts {
             for entry in shortcuts where SymbolicHotkeys.names[entry.id] != nil {
