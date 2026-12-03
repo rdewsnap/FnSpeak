@@ -215,7 +215,8 @@ struct SettingsWindowView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .frame(width: 190)
+            // Wide enough for the longest page name, Speech and cleanup.
+            .frame(width: 206)
             .background(Theme.sunk)
             Divider()
             Page(title: router.settingsPage.title, subtitle: router.settingsPage.subtitle) {

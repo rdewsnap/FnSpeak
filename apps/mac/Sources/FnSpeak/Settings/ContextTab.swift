@@ -31,9 +31,15 @@ struct ContextTab: View {
                         Button("Choose…", action: chooseFolder)
                     }
                 }
-                Toggle("Contacts", isOn: $prefs.indexContacts)
-                    .onChange(of: prefs.indexContacts) { if prefs.indexContacts { indexer.indexContacts() } }
-                Toggle("Calendar", isOn: $prefs.indexCalendar)
+                // Contacts are connected and disconnected under Connectors.
+                LabeledContent("Contacts") {
+                    HStack {
+                        Text(prefs.indexContacts && ContactsAccess.current == .allowed ? "Connected" : "Not connected")
+                            .foregroundStyle(.secondary)
+                        Button("Connectors…") { SettingsRouter.shared.tab = .integrations }
+                    }
+                }
+                Toggle("Names from calendar events", isOn: $prefs.indexCalendar)
                     .onChange(of: prefs.indexCalendar) { if prefs.indexCalendar { indexer.indexCalendar() } }
                 HStack {
                     Button("Re-index now", action: indexer.indexAll)

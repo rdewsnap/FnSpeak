@@ -7,8 +7,6 @@ import SwiftUI
 struct NotesTab: View {
     @ObservedObject var prefs = Preferences.shared
     @State private var shortcutError: String?
-    @State private var exportStatus: String?
-    @State private var exporting = false
 
     var body: some View {
         KitForm {
@@ -58,37 +56,7 @@ struct NotesTab: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
 
-            KitSection(title: "Markdown files") {
-                LabeledContent("Export to") {
-                    HStack {
-                        Text(prefs.notesExportFolder.isEmpty ? "Off" : abbreviated(prefs.notesExportFolder))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Button("Choose…") { chooseFolder() }
-                        if !prefs.notesExportFolder.isEmpty {
-                            Button("Turn Off") {
-                                prefs.notesExportFolder = ""
-                                exportStatus = nil
-                            }
-                        }
-                    }
-                }
-                Text("Each note is kept in sync as **title-id.md** with front matter (title, created, updated, tags, source), ready for Obsidian or any Markdown editor.")
-                    .font(.callout).foregroundStyle(.secondary)
-                if !prefs.notesExportFolder.isEmpty {
-                    HStack {
-                        Button("Export All Notes Now") { exportAll() }
-                            .disabled(exporting)
-                        if exporting { ProgressView().controlSize(.small) }
-                        if let exportStatus { Text(exportStatus).font(.callout).foregroundStyle(.secondary) }
-                        Spacer()
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: prefs.notesExportFolder, isDirectory: true))
-                        }
-                    }
-                }
-            }
+            NotesSendToSection()
         }
     }
 
@@ -99,35 +67,5 @@ struct NotesTab: View {
         }
         shortcutError = nil
         prefs.notesHotkey = hotkey
-    }
-
-    private func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Export Here"
-        panel.message = "Choose a folder for your notes as Markdown files, such as a folder in your Obsidian vault."
-        if !prefs.notesExportFolder.isEmpty { panel.directoryURL = URL(fileURLWithPath: prefs.notesExportFolder) }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        prefs.notesExportFolder = url.path
-        exportAll()
-    }
-
-    private func exportAll() {
-        exporting = true
-        exportStatus = nil
-        NotesStore.shared.exportAll { result in
-            exporting = false
-            switch result {
-            case .success(let count): exportStatus = count == 1 ? "Exported 1 note" : "Exported \(count) notes"
-            case .failure(let error): exportStatus = "Couldn't export: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func abbreviated(_ path: String) -> String {
-        (path as NSString).abbreviatingWithTildeInPath
     }
 }

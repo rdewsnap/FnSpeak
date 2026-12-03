@@ -2,191 +2,172 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import AppKit
-import EventKit
 import SwiftUI
 
 struct ConnectorsTab: View {
+    /// For Contacts: connecting reads their names in straight away.
+    var indexer: PersonalIndexer?
     @ObservedObject var prefs = Preferences.shared
+    @ObservedObject private var model = ConnectorsModel.shared
+    @ObservedObject private var calendars = CalendarAccountList.shared
     @State private var secret = ""
     @State private var testing = false
     @State private var testResult: (ok: Bool, message: String)?
-    @State private var calendarAccess = CalendarNotes.hasAccess
-    @ObservedObject private var calendars = CalendarAccountList.shared
-    /// The calendar card whose Connect was just pressed, to say what to do next.
-    @State private var guiding: CalendarAccount.Service?
-    @State private var assistantConnected = MCPSetup.isConnected
-    @State private var notesAccess = AppleNotes.access
 
     var body: some View {
         KitForm {
-            connectors
-            appleNotes
-            markdown
-            calendar
+            CardsSection(title: "Calendars", footer: "Calendars are read through macOS, on this Mac. FnSpeak never signs in to Google or Microsoft, and your events aren't sent anywhere.") {
+                row(.appleCalendar)
+                row(.googleCalendar)
+                row(.outlookCalendar)
+            }
+            CardsSection(title: "People") {
+                row(.contacts)
+            }
+            CardsSection(title: "Notes and meetings") {
+                row(.markdownFolder)
+                row(.appleNotes)
+                row(.aiAssistants)
+            }
             webhook
             shortcuts
         }
         .onAppear {
             secret = prefs.webhookSecret ?? ""
-            calendarAccess = CalendarNotes.hasAccess
-            assistantConnected = MCPSetup.isConnected
-            notesAccess = AppleNotes.access
-            calendars.start()
+            model.start()
         }
         .onChange(of: calendars.accounts) { _, _ in
-            calendarAccess = CalendarNotes.hasAccess
             // The account that was being added has arrived.
-            if let guiding, !calendars.accounts(for: guiding).isEmpty { self.guiding = nil }
+            if let guiding = model.guiding, !calendars.accounts(for: guiding).isEmpty { model.guiding = nil }
         }
     }
 
-    // MARK: - Connectors
+    // MARK: - One row per connector
 
-    private var connectors: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.m) {
-            calendarCard(.google, icon: .logo("google-calendar"), name: "Google Calendar",
-                         detail: "Reminders and join links for the meetings on your Google calendar.")
-            calendarCard(.outlook, icon: .logo("outlook"), name: "Outlook Calendar",
-                         detail: "Reminders and join links for Outlook and Microsoft 365 meetings.")
-            if !calendars.accounts(for: .other).isEmpty {
-                calendarCard(.other, icon: .app("com.apple.iCal"), name: "Apple Calendar",
-                             detail: "Reminders and join links for meetings on iCloud and the other calendars on this Mac.")
-            }
-            ConnectorCard(icon: .symbol("sparkles"), name: "AI assistants", tags: [],
-                          detail: "Let Claude, ChatGPT, Cursor and other AI tools search your notes and meetings. Runs on this Mac.") {
-                if assistantConnected { ConnectedMark() }
-                Button(assistantConnected ? "Manage" : "Set up") { SettingsRouter.shared.tab = .mcp }
-            }
-            Text("Calendars are read through macOS, on this Mac. FnSpeak never signs in to Google or Microsoft, and your events aren't sent anywhere.")
-                .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 2)
+    private func row(_ kind: ConnectorKind) -> some View {
+        let state = model.state(kind)
+        return ConnectorCard(icon: kind.icon, name: kind.name, tags: state.tags, detail: kind.purpose,
+                             note: model.note(kind), noteIsWarning: state == .denied || isProblem(state)) {
+            trailing(kind, state)
+        } extra: {
+            extra(kind, state)
         }
     }
 
-    private func calendarCard(_ service: CalendarAccount.Service, icon: ConnectorIcon, name: String, detail: String) -> some View {
-        let accounts = calendars.accounts(for: service)
-        let used = accounts.filter { !prefs.calendarIgnoredAccounts.contains($0.id) }
-        return ConnectorCard(icon: icon, name: name, tags: accounts.map(\.label), detail: detail,
-                             note: note(for: service, connected: !accounts.isEmpty)) {
-            if accounts.isEmpty {
-                Button("Connect") {
-                    guiding = calendars.access == .allowed ? service : nil
-                    calendars.connect()
+    private func isProblem(_ state: ConnectorState) -> Bool {
+        if case .problem = state { return true }
+        return false
+    }
+
+    @ViewBuilder private func trailing(_ kind: ConnectorKind, _ state: ConnectorState) -> some View {
+        switch state {
+        case .connected:
+            ConnectedMark()
+            options(kind)
+        case .problem:
+            KitTag(text: "Needs attention", kind: .warning)
+            options(kind)
+        case .off:
+            KitTag(text: "Off")
+            options(kind)
+        case .notConnected:
+            Button(kind == .aiAssistants ? "Set Up" : "Connect") { model.connect(kind, indexer: indexer) }
+        case .denied:
+            // The way to fix it sits under the note, where there's room.
+            KitTag(text: "Not allowed", kind: .warning)
+        }
+    }
+
+    /// The menu on a connected row: what can be changed, and how to disconnect.
+    private func options(_ kind: ConnectorKind) -> some View {
+        Menu {
+            switch kind {
+            case .appleCalendar, .googleCalendar, .outlookCalendar:
+                let service: CalendarAccount.Service = kind == .googleCalendar ? .google : kind == .outlookCalendar ? .outlook : .other
+                ForEach(calendars.accounts(for: service)) { account in
+                    let off = prefs.calendarIgnoredAccounts.contains(account.id)
+                    Button(off ? "Use \(account.label)" : "Stop using \(account.label)") { model.setUsed([account], off) }
                 }
-            } else {
-                if used.isEmpty { KitTag(text: "Off") } else { ConnectedMark() }
-                Menu {
-                    ForEach(accounts) { account in
-                        let off = prefs.calendarIgnoredAccounts.contains(account.id)
-                        Button(off ? "Use \(account.label)" : "Stop using \(account.label)") { setUsed(account, off) }
-                    }
-                    Divider()
+                Divider()
+                if kind == .appleCalendar {
+                    Button("Add an account…") { UpcomingMeetings.openInternetAccounts() }
+                    Button("Calendar access in System Settings…") { ConnectorsModel.openPermission(for: kind) }
+                } else {
                     Button("Manage in System Settings…") { UpcomingMeetings.openInternetAccounts() }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("\(name) options")
+            case .contacts:
+                Button("Read names again") { indexer?.indexContacts() }
+                Divider()
+                Button("Disconnect") { model.disconnect(kind) }
+            case .markdownFolder:
+                Button("Choose another folder…") { model.chooseFolder() }
+                Button("Use a different folder for meetings…") { model.chooseMeetingsFolder() }
+                Button("Show in Finder") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: FolderConnection.current.mainFolder, isDirectory: true))
+                }
+                Divider()
+                Button("Disconnect") { model.disconnect(kind) }
+            case .appleNotes:
+                Button("Automation settings…") { AppleNotes.openAutomationSettings() }
+                if prefs.meetingSendToAppleNotes {
+                    Divider()
+                    Button("Stop sending meetings") { model.disconnect(kind) }
+                }
+            case .aiAssistants:
+                Button("Manage…") { SettingsRouter.shared.tab = .mcp }
             }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 26, height: 26).contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("\(kind.name) options")
     }
 
-    /// What to do next, under a calendar card that isn't connected yet.
-    private func note(for service: CalendarAccount.Service, connected: Bool) -> String? {
-        guard !connected else { return nil }
-        if calendars.access == .refused {
-            return "FnSpeak isn't allowed to read calendars. Connect opens the setting to switch it on."
+    /// Settings that belong to one connector, under its row.
+    @ViewBuilder private func extra(_ kind: ConnectorKind, _ state: ConnectorState) -> some View {
+        if state == .denied {
+            Button("Open System Settings") { ConnectorsModel.openPermission(for: kind) }
         }
-        guard guiding == service else { return nil }
-        let account = service == .google ? "Google" : "Microsoft Exchange"
-        return "In System Settings, choose Add Account, then \(account), and leave Calendars switched on. This card updates when it's there."
-    }
-
-    private func setUsed(_ account: CalendarAccount, _ used: Bool) {
-        var ignored = prefs.calendarIgnoredAccounts.filter { $0 != account.id }
-        if !used { ignored.append(account.id) }
-        prefs.calendarIgnoredAccounts = ignored
-        UpcomingMeetings.shared.refresh()
+        switch kind {
+        case .markdownFolder where state.isConnected:
+            let folder = FolderConnection.current
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Text("Send here").font(Theme.Fonts.caption).foregroundStyle(Theme.textSoft)
+                HStack(spacing: Theme.Space.l) {
+                    Toggle("Notes", isOn: Binding(
+                        get: { folder.notesGoThere },
+                        set: { on in
+                            if folder.notesFolder.isEmpty { return model.chooseFolder() }
+                            prefs.notesSendToFolder = on
+                            if on { NotesStore.shared.exportAll { _ in } }
+                        }))
+                        .toggleStyle(.kitCheckbox)
+                    Toggle("Meetings", isOn: Binding(get: { folder.sendMeetings }, set: { folder.sendingMeetings($0).save(to: prefs) }))
+                        .toggleStyle(.kitCheckbox)
+                }
+                if !folder.notesFolder.isEmpty {
+                    Text("Notes: \(FolderConnection.abbreviated(folder.notesFolder))")
+                        .font(Theme.Fonts.caption).foregroundStyle(Theme.textFaint).lineLimit(1).truncationMode(.middle)
+                }
+                if folder.sendMeetings {
+                    Text("Meetings: \(FolderConnection.abbreviated(folder.meetingsTarget))")
+                        .font(Theme.Fonts.caption).foregroundStyle(Theme.textFaint).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        case .appleNotes:
+            LabeledContent("Put them in this Notes folder") {
+                TextField("Folder", text: $prefs.appleNotesFolder, prompt: Text("FnSpeak"))
+                    .frame(width: 180)
+            }
+            .font(Theme.Fonts.support)
+        default:
+            EmptyView()
+        }
     }
 
     // MARK: - Sections
-
-    private var appleNotes: some View {
-        KitSection(title: "Apple Notes") {
-            Text("Copy a note or a meeting summary into the Apple Notes app. Open one in FnSpeak and choose **Send to Apple Notes**.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            LabeledContent("Put them in this folder") {
-                TextField("Folder", text: $prefs.appleNotesFolder, prompt: Text("FnSpeak"))
-                    .frame(width: 220)
-            }
-            HStack {
-                switch notesAccess {
-                case .allowed:
-                    Label("FnSpeak is allowed to add to Notes.", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.good)
-                    Spacer(minLength: 0)
-                case .refused:
-                    Text("FnSpeak isn't allowed to add to Notes. Switch it on under FnSpeak in Automation settings.")
-                        .font(.callout).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Theme.Space.m)
-                    Button("Open Automation Settings") { AppleNotes.openAutomationSettings() }
-                case .unknown:
-                    Text("macOS asks whether FnSpeak may add to Notes the first time you send something. You can allow it now instead.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: Theme.Space.m)
-                    Button("Allow…") { AppleNotes.requestAccess { notesAccess = $0 } }
-                }
-            }
-        }
-    }
-
-    private var markdown: some View {
-        KitSection(title: "Obsidian and Markdown") {
-            LabeledContent("Notes") {
-                HStack {
-                    Text(prefs.notesExportFolder.isEmpty ? "Off" : abbreviated(prefs.notesExportFolder))
-                        .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Button("Change in Notes") { SettingsRouter.shared.tab = .notes }
-                }
-            }
-            Toggle("Save each meeting as Markdown when it ends", isOn: $prefs.meetingAutoExport)
-            LabeledContent("Meetings folder") {
-                HStack {
-                    Text(abbreviated(prefs.meetingExportFolder)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    Button("Same as Notes") { prefs.meetingExportFolder = prefs.notesExportFolder }
-                        .disabled(prefs.notesExportFolder.isEmpty || prefs.notesExportFolder == prefs.meetingExportFolder)
-                    Button("Choose…", action: chooseMeetingFolder)
-                }
-            }
-            Text("Meetings are written as **date title-meeting-id.md** with front matter (title, date, participants, tags) followed by the summary, action items and transcript.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var calendar: some View {
-        KitSection(title: "Calendar events") {
-            Toggle("Add a summary to the calendar event when a meeting ends", isOn: $prefs.calendarAppendSummary)
-            Text("Only for meetings started during an event. A few lines of the summary and a **fnspeak://** link back to the meeting go at the end of the event's notes. If the calendar syncs, other attendees may see them.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if prefs.calendarAppendSummary && !calendarAccess {
-                HStack {
-                    Label("Needs full calendar access.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange).font(.callout)
-                    Spacer()
-                    Button("Allow") {
-                        MeetingCalendar.requestAccessIfNeeded { calendarAccess = CalendarNotes.hasAccess }
-                        if EKEventStore.authorizationStatus(for: .event) != .notDetermined, !CalendarNotes.hasAccess,
-                           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     private var webhook: some View {
         KitSection(title: "Webhook") {
@@ -266,59 +247,73 @@ struct ConnectorsTab: View {
         }
     }
 
-    private func abbreviated(_ path: String) -> String {
-        path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~")
-    }
-
-    private func chooseMeetingFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = URL(fileURLWithPath: prefs.meetingExportFolder, isDirectory: true)
-        if panel.runModal() == .OK, let url = panel.url { prefs.meetingExportFolder = url.path }
-    }
 }
 
 /// One thing FnSpeak can be connected to: what it is, what it's for, and
 /// on the right either the way to connect it or the sign that it is.
-struct ConnectorCard<Trailing: View>: View {
+/// Anything that belongs to it alone (a folder's choices, say) goes under.
+struct ConnectorCard<Trailing: View, Extra: View>: View {
     let icon: ConnectorIcon
     let name: String
-    /// The accounts connected, shown beside the name.
+    /// What's connected (accounts, calendars, folders), shown beside the name.
     let tags: [String]
     let detail: String
     var note: String?
+    /// The note is a problem or a refusal, not just the next step.
+    var noteIsWarning = true
     @ViewBuilder var trailing: Trailing
+    @ViewBuilder var extra: Extra
 
     var body: some View {
         Card {
-            HStack(alignment: .center, spacing: Theme.Space.m) {
-                icon
-                VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    HStack(spacing: Theme.Space.s) {
-                        Text(name).font(Theme.Fonts.heading).foregroundStyle(Theme.text)
-                        ForEach(tags, id: \.self) { tag in
-                            Text(tag)
-                                .font(Theme.Fonts.caption).foregroundStyle(Theme.textSoft)
-                                .lineLimit(1).truncationMode(.middle)
-                                .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous).fill(Theme.sunk))
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                HStack(alignment: .center, spacing: Theme.Space.m) {
+                    icon
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        // Wraps under the name when the row is narrow.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Theme.Space.s) { title; tagList }
+                            VStack(alignment: .leading, spacing: Theme.Space.xs) { title; HStack(spacing: Theme.Space.s) { tagList } }
+                        }
+                        Text(detail).font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let note {
+                            Label(note, systemImage: noteIsWarning ? "exclamationmark.triangle.fill" : "info.circle")
+                                .font(Theme.Fonts.support).foregroundStyle(noteIsWarning ? Theme.warning : Theme.textSoft)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
                         }
                     }
-                    Text(detail).font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let note {
-                        Label(note, systemImage: "info.circle")
-                            .font(Theme.Fonts.support).foregroundStyle(Theme.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 2)
-                    }
+                    Spacer(minLength: Theme.Space.m)
+                    HStack(spacing: Theme.Space.s) { trailing }
                 }
-                Spacer(minLength: Theme.Space.m)
-                HStack(spacing: Theme.Space.s) { trailing }
+                extra.padding(.leading, 32 + Theme.Space.m)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
+    }
+
+    private var title: some View {
+        Text(name).font(Theme.Fonts.heading).foregroundStyle(Theme.text)
+    }
+
+    private var tagList: some View {
+        ForEach(tags, id: \.self) { tag in
+            Text(tag)
+                .font(Theme.Fonts.caption).foregroundStyle(Theme.textSoft)
+                .lineLimit(1).truncationMode(.middle)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous).fill(Theme.sunk))
+        }
+    }
+}
+
+extension ConnectorCard where Extra == EmptyView {
+    init(icon: ConnectorIcon, name: String, tags: [String], detail: String, note: String? = nil,
+         noteIsWarning: Bool = true, @ViewBuilder trailing: () -> Trailing) {
+        self.init(icon: icon, name: name, tags: tags, detail: detail, note: note, noteIsWarning: noteIsWarning,
+                  trailing: trailing) { EmptyView() }
     }
 }
 

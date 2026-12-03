@@ -10,6 +10,9 @@ struct HotkeyChooser: View {
     /// Open with the recorder already listening for a custom key, the
     /// hotkey unchanged until one is pressed.
     var recordAtOnce = false
+    /// Settings shows how a press works as cards of its own (see
+    /// `TriggerChoice`); onboarding keeps it here.
+    var showsBehavior = true
     private var fnDoesSomethingElse: Bool { FnKeySetting.doesSomethingElse }
     /// The recorder is shown for a new key without switching to Custom
     /// first, which would make the old custom key live before one is pressed.
@@ -57,12 +60,14 @@ struct HotkeyChooser: View {
             }
         }
 
-        KitPicker("Behavior", selection: $prefs.triggerStyle, width: 230) {
-            Text("Hold to talk").tag("hold")
-            Text("Press to start, press to stop").tag("toggle")
-            Text("Both").tag("both")
+        if showsBehavior {
+            KitPicker("Behavior", selection: $prefs.triggerStyle, width: 230) {
+                Text("Hold to talk").tag("hold")
+                Text("Press to start, press to stop").tag("toggle")
+                Text("Both").tag("both")
+            }
+            Text(styleHelp).font(.callout).foregroundStyle(.secondary)
         }
-        Text(styleHelp).font(.callout).foregroundStyle(.secondary)
     }
 
     /// Read when the view draws, which a change of hotkey causes.
