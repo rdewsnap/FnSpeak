@@ -17,9 +17,8 @@ struct VocabularyTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            AddRow(canAdd: !newTerm.trimmingCharacters(in: .whitespaces).isEmpty, add: addTerm) {
                 TextField("Add a name or term", text: $newTerm).textFieldStyle(.roundedBorder).onSubmit(addTerm)
-                Button("Add", action: addTerm).disabled(newTerm.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
             HStack {
@@ -37,24 +36,18 @@ struct VocabularyTab: View {
                         Text(term.text)
                         Spacer()
                         SourceBadge(source: term.source)
-                        Button {
+                        RemoveButton(name: term.text) {
                             engine.removeTerm(term.text)
                             terms.removeAll { $0.text == term.text }
-                        } label: { Image(systemName: "minus.circle") }
-                            .buttonStyle(.borderless)
-                            .help("Remove \(term.text)")
+                        }
                     }
                     .contextMenu { TeamGlossaryMenuItems(term: term.text) }
                 }
             }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            .background(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).fill(Theme.raised))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.corner, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+            .listWell()
             .overlay {
                 if visible.isEmpty {
-                    Text(terms.isEmpty ? "No terms yet. Add some, import a list, or point FnSpeak at your projects in Context." : "No matches.")
+                    Text(terms.isEmpty ? "No terms yet. Add some, import a list, or point FnSpeak at your projects in Apps and context." : "No matches.")
                         .foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
                 }
             }
