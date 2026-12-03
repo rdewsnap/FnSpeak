@@ -58,9 +58,21 @@ private final class RecorderModel: ObservableObject {
     /// keyboard let go of it at once.
     private var releaseWatch: Any?
 
+    /// When HID last said Fn went down, to catch a chord that arrived just
+    /// before it from the same key.
+    private var lastHIDFnDownAt: TimeInterval?
+    /// A chord waiting a moment in case HID says it was the Fn key.
+    private var held: (hotkey: Hotkey, at: TimeInterval, oneKey: Bool)?
+
     func start() {
         guard !recording else { return }
         recording = true
+        lastHIDFnDownAt = nil
+        held = nil
+        FnHIDListener.shared.use("recorder", true)
+        FnHIDListener.shared.rawLogging(true)
+        SystemDefinedLog.shared.use(true)
+        FnHIDListener.shared.onRecorderFn = { [weak self] report in self?.hid(report) }
         error = nil
         notice = nil
         endReleaseWatch()
@@ -74,6 +86,11 @@ private final class RecorderModel: ObservableObject {
     func stop() {
         guard recording else { return }
         recording = false
+        held = nil
+        FnHIDListener.shared.onRecorderFn = nil
+        FnHIDListener.shared.rawLogging(false)
+        SystemDefinedLog.shared.use(false)
+        FnHIDListener.shared.use("recorder", false)
         capture = HotkeyCapture()
         HotkeyMonitor.isSuspended = false
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -96,11 +113,50 @@ private final class RecorderModel: ObservableObject {
         case .captured(let hotkey):
             error = nil
             let oneKey = capture.lastCaptureCameAsOneKey
-            stop()
-            onCapture?(hotkey)
-            if oneKey { explainChord(hotkey, downAt: event.timestamp) }
+            if HotkeyCapture.sameKeyAsFn(keyAt: event.timestamp, fnAt: lastHIDFnDownAt) {
+                // HID already said this press is the Fn key.
+                finish(.fn, oneKey: false, at: event.timestamp)
+            } else if !hotkey.modifiers.isEmpty && FnHIDListener.shared.isRunning {
+                // HID may say so a moment later: wait for it before deciding.
+                held = (hotkey, event.timestamp, oneKey)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    guard let self, let held = self.held else { return }
+                    self.held = nil
+                    self.finish(held.hotkey, oneKey: held.oneKey, at: held.at)
+                }
+            } else {
+                finish(hotkey, oneKey: oneKey, at: event.timestamp)
+            }
         }
         return nil
+    }
+
+    private func finish(_ hotkey: Hotkey, oneKey: Bool, at time: TimeInterval) {
+        stop()
+        onCapture?(hotkey)
+        if hotkey.isFn && FnKeyWatch.shared.seenByHID && !FnKeyWatch.shared.seenByFlag {
+            notice = "FnSpeak reads Fn on this keyboard from the keyboard itself (Input Monitoring), since macOS doesn't treat it as Fn."
+        }
+        if oneKey { explainChord(hotkey, downAt: time) }
+    }
+
+    /// Fn read from HID while recording.
+    private func hid(_ report: FnHIDListener.Report) {
+        guard recording else { return }
+        if report.down {
+            lastHIDFnDownAt = report.time
+            if let held, HotkeyCapture.sameKeyAsFn(keyAt: held.at, fnAt: report.time) {
+                // The chord just captured came with Fn from the same key: it is Fn.
+                self.held = nil
+                Log.info("Hotkey recorder: \(held.hotkey.displayName) came with the HID Fn usage from the same key; recording Fn")
+                _ = capture.hidFn(down: true, at: report.time)
+                finish(.fn, oneKey: false, at: report.time)
+                return
+            }
+        }
+        if case .captured(let hotkey) = capture.hidFn(down: report.down, at: report.time) {
+            finish(hotkey, oneKey: false, at: report.time)
+        }
     }
 
     /// A chord that came from one key: say so, then watch briefly for its
@@ -154,12 +210,37 @@ struct HotkeyCapture {
     /// within `HotkeyTrigger.chordGap` of each other, as a keyboard that
     /// sends ⌃Space for its Globe key does.
     private(set) var lastCaptureCameAsOneKey = false
+    /// The keyboard's HID values say Fn is down (event clock), when Fn is
+    /// read that way: see `FnHIDListener`.
+    private(set) var hidFnDownAt: TimeInterval?
+
+    /// Fn read from the keyboard's HID values. A press and release records
+    /// Fn, whatever chord the same key also sends meanwhile.
+    mutating func hidFn(down: Bool, at time: TimeInterval) -> Outcome {
+        if down {
+            hidFnDownAt = time
+            pending = nil
+            return .nothing
+        }
+        guard hidFnDownAt != nil else { return .nothing }
+        hidFnDownAt = nil
+        return .captured(.fn)
+    }
+
+    /// Whether a key that arrived at `keyAt` came from the same physical
+    /// press as an Fn read from HID at `fnAt`, in either order.
+    static func sameKeyAsFn(keyAt: TimeInterval, fnAt: TimeInterval?) -> Bool {
+        guard let fnAt else { return false }
+        return abs(keyAt - fnAt) <= HotkeyTrigger.momentaryMax
+    }
 
     mutating func keyDown(keyCode: UInt16, flags: NSEvent.ModifierFlags, at time: TimeInterval? = nil) -> Outcome {
         // Some Macs send a key down for the Globe key alongside its flags
         // change, before or after it. It is the same press, not another key.
         if HotkeyMonitor.fnKeyCodes.contains(keyCode) { return .nothing }
         if let pending, HotkeyMonitor.isFnKeyCode(keyCode, hotkey: pending) { return .nothing }
+        // Fn is held, read from HID: whatever else the key sends is part of it.
+        if hidFnDownAt != nil { return .nothing }
         pending = nil
         if keyCode == 53 { return .stop }
         let mods = flags.intersection(Hotkey.relevant)
@@ -175,6 +256,7 @@ struct HotkeyCapture {
         heldModifiers = held
         let wasFn = fnFlag
         fnFlag = flags.contains(.function)
+        if hidFnDownAt != nil { return .nothing }
         let key: Hotkey
         if Hotkey.isModifierKey(keyCode) {
             key = Hotkey(keyCode: keyCode, modifiers: [])

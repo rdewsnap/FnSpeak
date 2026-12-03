@@ -11,16 +11,53 @@ import IOKit.hid
 final class FnKeyWatch: ObservableObject {
     static let shared = FnKeyWatch()
 
-    /// Kept across launches: a Mac whose keyboard has sent Fn once isn't
-    /// told it doesn't.
-    @Published private(set) var fnSeen = UserDefaults.standard.bool(forKey: FnKeyWatch.seenKey)
+    /// Kept across launches, one per path: a Mac whose keyboard has sent
+    /// Fn once isn't told it doesn't.
+    @Published private(set) var seenByFlag = UserDefaults.standard.bool(forKey: FnKeyWatch.flagKey)
+    @Published private(set) var seenByHID = UserDefaults.standard.bool(forKey: FnKeyWatch.hidKey)
 
-    private static let seenKey = "fnKeySeen"
+    var fnSeen: Bool { seenByFlag || seenByHID }
 
-    func sawFn() {
-        guard !fnSeen else { return }
-        fnSeen = true
-        UserDefaults.standard.set(true, forKey: Self.seenKey)
+    private static let flagKey = "fnKeySeen"
+    private static let hidKey = "fnKeySeenHID"
+
+    func sawFn(_ path: FnPath = .flag) {
+        switch path {
+        case .flag:
+            guard !seenByFlag else { return }
+            seenByFlag = true
+            UserDefaults.standard.set(true, forKey: Self.flagKey)
+        case .hid:
+            guard !seenByHID else { return }
+            seenByHID = true
+            UserDefaults.standard.set(true, forKey: Self.hidKey)
+        }
+        Log.info("Fn key: first seen on this Mac by the \(path == .flag ? "Fn flag in the event tap" : "keyboard's HID values")")
+    }
+
+    /// For the report: by which paths Fn has been seen.
+    var seenText: String {
+        switch (seenByFlag, seenByHID) {
+        case (true, true): return "yes, by the Fn flag and by HID"
+        case (true, false): return "yes, by the Fn flag only"
+        case (false, true): return "yes, by HID only (macOS doesn't make it a modifier for this keyboard)"
+        case (false, false): return "no, by neither the Fn flag nor HID"
+        }
+    }
+
+    /// What the hotkey picker says about Fn.
+    enum Notice: Equatable {
+        case none
+        /// Both paths have had their chance and seen nothing.
+        case missing
+        /// The flag path saw nothing and HID can't be read without Input Monitoring.
+        case needsInputMonitoring(InputMonitoring.Status)
+    }
+
+    static func notice(warn: Bool, hidRunning: Bool, inputMonitoring: InputMonitoring.Status) -> Notice {
+        guard warn else { return .none }
+        if hidRunning || inputMonitoring == .allowed { return .missing }
+        return .needsInputMonitoring(inputMonitoring)
     }
 
     /// How long after a key that wasn't Fn the hotkey picker says Fn hasn't
@@ -66,6 +103,8 @@ struct AttachedKeyboard: Equatable {
     let transport: String
     let vendor: Int
     let product: Int
+    /// What its HID report descriptor declares, if the registry has it.
+    var descriptor: HIDDescriptorSummary? = nil
 
     /// Apple's own: they send Fn. 1452 is Apple's USB vendor id, 76 its
     /// Bluetooth one.
@@ -97,7 +136,8 @@ struct AttachedKeyboard: Equatable {
                                             maker: property(kIOHIDManufacturerKey) as? String ?? "?",
                                             transport: property(kIOHIDTransportKey) as? String ?? "?",
                                             vendor: property(kIOHIDVendorIDKey) as? Int ?? 0,
-                                            product: property(kIOHIDProductIDKey) as? Int ?? 0)
+                                            product: property(kIOHIDProductIDKey) as? Int ?? 0,
+                                            descriptor: (property(kIOHIDReportDescriptorKey) as? Data).map { HIDDescriptorSummary.read([UInt8]($0)) })
             if !found.contains(keyboard) { found.append(keyboard) }
             IOObjectRelease(service)
             service = IOIteratorNext(iterator)
@@ -115,5 +155,6 @@ enum FnFallback {
     }
 
     static let missingText = "FnSpeak hasn't seen the Fn key. Some keyboards don't send it to the Mac. Pick another key."
+    static let needsInputMonitoringText = "FnSpeak hasn't seen the Fn key yet. On some keyboards it can only be read with Input Monitoring. Allow it, or pick another key."
     static let thirdPartyText = "This keyboard isn't an Apple one, and some keyboards don't send Fn to the Mac. If holding Fn does nothing, pick another key."
 }

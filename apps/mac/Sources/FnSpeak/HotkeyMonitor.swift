@@ -120,9 +120,18 @@ final class HotkeyMonitor {
         }
         // The tap's thread works from a copy of the settings it needs.
         prefsWatch = prefs.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
-            self?.refreshTapView()
-            self?.checkEnvironment(press: false, settingsChanged: true)
+            guard let self else { return }
+            self.refreshTapView()
+            FnHIDListener.shared.use("hotkey", self.prefs.hotkey.isFn)
+            self.checkEnvironment(press: false, settingsChanged: true)
         }
+        FnHIDListener.shared.onFn = { [weak self] report in
+            guard let self else { return }
+            self.syncTrigger()
+            self.trigger.handleHIDFn(down: report.down, at: report.time, page: report.page, usage: report.usage,
+                                     vendor: report.vendor, product: report.product)
+        }
+        FnHIDListener.shared.use("hotkey", prefs.hotkey.isFn)
         checkEnvironment(press: false)
         if installTap() { return }
         installMonitors()
@@ -273,10 +282,14 @@ final class HotkeyMonitor {
         // Fn pressed into the shortcut recorder still shows this keyboard sends it.
         if FnKeyWatch.isFnEvent(key) { FnKeyWatch.shared.sawFn() }
         guard !Self.isSuspended else { return }
+        syncTrigger()
+        trigger.handle(key)
+    }
+
+    private func syncTrigger() {
         trigger.hotkey = prefs.hotkey
         trigger.style = HotkeyTrigger.Style(rawValue: prefs.triggerStyle) ?? .both
         trigger.escapeCancels = prefs.escapeCancels
-        trigger.handle(key)
     }
 
     // MARK: - What else is going on
@@ -298,7 +311,8 @@ final class HotkeyMonitor {
             secureInput: SecureInput.describe(),
             frontmost: press ? (NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown") : nil,
             shortcut: shortcutCache ?? "unknown",
-            hotkeyName: hotkey.displayName)
+            hotkeyName: hotkey.displayName,
+            bound: HotkeyEnvironmentLog.bound(preset: prefs.hotkeyPreset, hotkey: hotkey, style: prefs.triggerStyle))
         lines.forEach { Log.info($0) }
     }
 
@@ -330,11 +344,22 @@ struct HotkeyEnvironmentLog {
     private var secureInput: String?
     private var frontmost: String?
     private var shortcut: String?
+    private var bound: String?
+
+    /// Which hotkey is bound, in full, so a log always says what a press
+    /// was made with.
+    static func bound(preset: String, hotkey: Hotkey, style: String) -> String {
+        "preset \(preset), \(hotkey.displayName), key code \(hotkey.keyCode), modifiers 0x\(String(hotkey.modifiers.rawValue, radix: 16)) (\(HotkeyTrigger.flagNames(hotkey.modifiers))), behaviour \(style)"
+    }
 
     /// The lines to log for what changed since the last call. A nil
     /// `frontmost` means there was no press to look at it for.
-    mutating func update(secureInput: String, frontmost: String?, shortcut: String, hotkeyName: String) -> [String] {
+    mutating func update(secureInput: String, frontmost: String?, shortcut: String, hotkeyName: String, bound: String) -> [String] {
         var lines: [String] = []
+        if bound != self.bound {
+            self.bound = bound
+            lines.append("Hotkey bound: \(bound)")
+        }
         if secureInput != self.secureInput {
             self.secureInput = secureInput
             lines.append("Hotkey: secure input is \(secureInput)\(secureInput == "off" ? "" : " (keys other than modifiers can't reach FnSpeak while it is)")")

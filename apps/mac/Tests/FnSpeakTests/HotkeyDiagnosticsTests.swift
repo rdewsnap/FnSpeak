@@ -110,14 +110,28 @@ final class HotkeyDiagnosticsTests: XCTestCase {
 
     func testSurroundingsAreLoggedOnceAndOnChange() {
         var log = HotkeyEnvironmentLog()
-        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space"),
-                       ["Hotkey: secure input is off", "Hotkey: ⌃Space; macOS shortcuts on the same keys: none"])
-        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space"), [])
-        XCTAssertEqual(log.update(secureInput: "off", frontmost: "com.apple.TextEdit", shortcut: "none", hotkeyName: "⌃Space"),
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space", bound: "b"),
+                       ["Hotkey bound: b", "Hotkey: secure input is off", "Hotkey: ⌃Space; macOS shortcuts on the same keys: none"])
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space", bound: "b"), [])
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: "com.apple.TextEdit", shortcut: "none", hotkeyName: "⌃Space", bound: "b"),
                        ["Hotkey: frontmost app at the press: com.apple.TextEdit"])
-        XCTAssertEqual(log.update(secureInput: "off", frontmost: "com.apple.TextEdit", shortcut: "none", hotkeyName: "⌃Space"), [])
-        XCTAssertEqual(log.update(secureInput: "on, held by com.example.Passwords", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space"),
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: "com.apple.TextEdit", shortcut: "none", hotkeyName: "⌃Space", bound: "b"), [])
+        XCTAssertEqual(log.update(secureInput: "on, held by com.example.Passwords", frontmost: nil, shortcut: "none", hotkeyName: "⌃Space", bound: "b"),
                        ["Hotkey: secure input is on, held by com.example.Passwords (keys other than modifiers can't reach FnSpeak while it is)"])
+    }
+
+    func testTheBoundHotkeyIsLoggedAtStartAndOnEveryChange() {
+        var log = HotkeyEnvironmentLog()
+        let fn = HotkeyEnvironmentLog.bound(preset: "fn", hotkey: .fn, style: "both")
+        let ropt = HotkeyEnvironmentLog.bound(preset: "rightOption", hotkey: .rightOption, style: "both")
+        XCTAssertEqual(fn, "preset fn, Fn, key code 63, modifiers 0x0 (none), behaviour both")
+        XCTAssertEqual(HotkeyEnvironmentLog.bound(preset: "custom", hotkey: .controlSpace, style: "hold"),
+                       "preset custom, ⌃Space, key code 49, modifiers 0x40000 (control), behaviour hold")
+        XCTAssertTrue(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "Fn", bound: fn).contains("Hotkey bound: \(fn)"))
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "Fn", bound: fn), [])
+        // Fn to Right Option: the shortcut line doesn't change, the bound line must.
+        XCTAssertEqual(log.update(secureInput: "off", frontmost: nil, shortcut: "none", hotkeyName: "Right ⌥", bound: ropt),
+                       ["Hotkey bound: \(ropt)"])
     }
 
     func testEventsAndPressesTellTheMonitorToLookAround() {

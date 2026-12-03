@@ -21,6 +21,9 @@ struct FnMissingNotice: View {
     @State private var now = Date()
     @State private var monitor: Any?
     @State private var onlyThirdParty = false
+    @State private var inputMonitoring = InputMonitoring.status
+    @State private var hidRunning = false
+    @State private var rawLogging = false
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var warn: Bool {
@@ -28,13 +31,30 @@ struct FnMissingNotice: View {
                               openedAt: openedAt, fallback: fallback, now: now)
     }
 
+    private var notice: FnKeyWatch.Notice {
+        FnKeyWatch.notice(warn: warn, hidRunning: hidRunning, inputMonitoring: inputMonitoring)
+    }
+
     var body: some View {
         Group {
-            if warn {
+            if notice != .none {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(FnFallback.missingText, systemImage: "keyboard")
-                        .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if case .needsInputMonitoring(let status) = notice {
+                        Label(FnFallback.needsInputMonitoringText, systemImage: "keyboard")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if status == .notAsked {
+                            Button("Allow Input Monitoring") {
+                                InputMonitoring.request { _ in refreshHID() }
+                            }
+                        } else {
+                            Button("Open Input Monitoring Settings") { InputMonitoring.openSettings() }
+                        }
+                    } else {
+                        Label(FnFallback.missingText, systemImage: "keyboard")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     HStack {
                         ForEach(FnFallback.suggestions(onlyThirdParty: onlyThirdParty)) { preset in
                             Button("Use \(preset.label)") { prefs.hotkeyPreset = preset.rawValue }
@@ -49,6 +69,8 @@ struct FnMissingNotice: View {
             }
         }
         .onAppear {
+            FnHIDListener.shared.use("fn notice", true)
+            refreshHID()
             openedAt = Date()
             firstKeyAt = nil
             let keyboards = AttachedKeyboard.read()
@@ -69,12 +91,33 @@ struct FnMissingNotice: View {
         .onDisappear {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            FnHIDListener.shared.use("fn notice", false)
+            setRawLogging(false)
         }
         .onChange(of: prefs.hotkeyPreset) {
             // Back on Fn after trying something else: start afresh.
             openedAt = Date()
             firstKeyAt = nil
         }
-        .onReceive(tick) { now = $0 }
+        .onReceive(tick) {
+            now = $0
+            refreshHID()
+            setRawLogging(notice != .none)
+        }
+    }
+
+    /// Input Monitoring can be turned on in System Settings at any time.
+    private func refreshHID() {
+        FnHIDListener.shared.refresh()
+        inputMonitoring = InputMonitoring.status
+        hidRunning = FnHIDListener.shared.isRunning
+    }
+
+    /// Tester builds log raw keyboard values while the notice shows.
+    private func setRawLogging(_ on: Bool) {
+        guard on != rawLogging else { return }
+        rawLogging = on
+        FnHIDListener.shared.rawLogging(on)
+        SystemDefinedLog.shared.use(on)
     }
 }

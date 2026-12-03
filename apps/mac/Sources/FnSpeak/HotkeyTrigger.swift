@@ -245,11 +245,11 @@ final class HotkeyTrigger {
             case .down:
                 sawFnFlags = true
                 logFn(key, triggerDown ? "already down" : "press")
-                setTrigger(true, at: key.time)
+                fnReport(.flag, down: true, at: key.time)
             case .up:
                 sawFnFlags = true
                 logFn(key, triggerDown ? "release" : "already up")
-                setTrigger(false, at: key.time)
+                fnReport(.flag, down: false, at: key.time)
             }
         } else if hotkey.isModifierOnly {
             if key.keyCode == hotkey.keyCode {
@@ -279,7 +279,7 @@ final class HotkeyTrigger {
         if HotkeyMonitor.isFnKeyCode(key.keyCode, hotkey: hotkey) {
             if !sawFnFlags && !key.isRepeat {
                 logFn(key, "no flags change seen for Fn yet, using the key down as the press")
-                setTrigger(true, at: key.time)
+                fnReport(.flag, down: true, at: key.time)
             } else {
                 logFn(key, "ignored, the flags change is the press")
             }
@@ -292,7 +292,7 @@ final class HotkeyTrigger {
             // and the dictation carries on. The recording stops at once, so
             // the pill never says Listening over a press that will be dropped.
             if triggerDown && !handsFree && active && style != .toggle && HotkeyMonitor.makesShortcut(keyCode: key.keyCode, hotkey: hotkey)
-                && HotkeyMonitor.isShortcut(keyAt: key.time, pressedAt: pressedAt) {
+                && HotkeyMonitor.isShortcut(keyAt: key.time, pressedAt: pressedAt) && !isSamePhysicalKey(key) {
                 usedAsModifier = true
                 decide("another key went down \(ms(key.time - pressedAt)) ms into the press: used as a modifier, cancelled")
                 cancel()
@@ -316,7 +316,7 @@ final class HotkeyTrigger {
         if HotkeyMonitor.isFnKeyCode(key.keyCode, hotkey: hotkey) {
             if !sawFnFlags {
                 logFn(key, "no flags change seen for Fn yet, using the key up as the release")
-                setTrigger(false, at: key.time)
+                fnReport(.flag, down: false, at: key.time)
             } else {
                 logFn(key, "ignored, the flags change is the release")
             }
@@ -324,6 +324,49 @@ final class HotkeyTrigger {
         }
         guard !hotkey.isModifierOnly, key.keyCode == hotkey.keyCode else { return }
         setTrigger(false, at: key.time)
+    }
+
+    // MARK: - Fn from two paths
+
+    /// Fn reports from the flag path and from HID, joined into one press.
+    private var fnPaths = FnPaths()
+    private var hidLogsLeft = 40
+
+    /// The keyboard's HID values say the Fn / Globe usage went down or up.
+    /// Only acted on with Fn as the hotkey.
+    func handleHIDFn(down: Bool, at time: TimeInterval, page: UInt32, usage: UInt32, vendor: Int, product: Int) {
+        guard hotkey.isFn, !HotkeyMonitor.isSuspended else { return }
+        let outcome = fnPaths.report(.hid, down: down, at: time)
+        if hidLogsLeft > 0 {
+            hidLogsLeft -= 1
+            let what: String
+            switch outcome {
+            case .press: what = "press"
+            case .release: what = "release"
+            case .none: what = down ? "already down (the Fn flag got there first)" : "already up"
+            }
+            log("Fn key: HID saw page 0x\(String(page, radix: 16)) usage 0x\(String(usage, radix: 16)) \(down ? "down" : "up") from vendor \(vendor) product \(product): \(what)\(hidLogsLeft == 0 ? " (no more of these this run)" : "")")
+        }
+        apply(outcome, at: time)
+    }
+
+    private func fnReport(_ path: FnPath, down: Bool, at time: TimeInterval) {
+        apply(fnPaths.report(path, down: down, at: time), at: time)
+    }
+
+    private func apply(_ outcome: FnPaths.Outcome, at time: TimeInterval) {
+        switch outcome {
+        case .press: setTrigger(true, at: time)
+        case .release: setTrigger(false, at: time)
+        case .none: break
+        }
+    }
+
+    /// A key down that arrives with an Fn press read from HID, within a few
+    /// milliseconds, is the same physical key (a keyboard that sends ⌃Space
+    /// alongside its Fn usage), not Fn used as a modifier.
+    private func isSamePhysicalKey(_ key: HotkeyEvent) -> Bool {
+        hotkey.isFn && fnPaths.pressedBy == .hid && abs(key.time - pressTime) <= Self.momentaryMax
     }
 
     /// Keeps track of when a chord hotkey's modifiers went down, to tell a
