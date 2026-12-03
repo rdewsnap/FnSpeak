@@ -34,15 +34,18 @@ before; only when that upload also fails does the dictation fail.
 
 ## What each screen says
 
-Onboarding (layout unchanged):
+Onboarding (cards since the onboarding redesign):
 
 1. Welcome.
-2. "How should it clean up?" Local or Cloud, with neither picked, so
-   Continue stays off until one is. The one the hardware check recommends is
-   marked "recommended for this Mac". Under Cloud, an understated checkbox,
-   ticked by default: "Also download the models to this Mac, so you can
-   dictate without an internet connection (recommended)". The meetings toggle
-   is as before.
+2. "Where should FnSpeak run?" On this Mac or FnSpeak Cloud as two cards,
+   with neither picked, so Continue stays off until one is. The one the
+   hardware check recommends wears a "Recommended" badge. Under Cloud: the
+   plan row (sign in to see plans; signed in, the server's plan words and
+   buttons, which open the website in the browser), and a checkbox, ticked
+   by default: "Also download the models to this Mac, so you can dictate
+   without a connection (recommended)". Then "I'll record meetings with
+   FnSpeak", off by default on a new install; off means meetings never
+   come up (see `MeetingsGate`).
 3. "Get the models": the list of what will be installed and one button that
    installs all of it, with one progress bar. Never a choice of only the
    speech or only the cleanup model.
@@ -58,7 +61,8 @@ Onboarding (layout unchanged):
      already FnSpeak's smallest models. There are no smaller variants of
      either model to fall back to (one Whisper file, one cleanup file), so the
      standard ones are installed.
-4. Hotkey. 5. Try it.
+4. Connectors, skippable: calendars (only with meetings on), Contacts, a
+   notes folder, Apple Notes. 5. Hotkey. 6. Try it.
 
 Pill, when a dictation can't happen (with a Download button that opens the
 "Download the offline models" window and starts the install):
@@ -139,4 +143,3 @@ pill with the install, and leaves any prompt where it was.
 - Keeping the audio of a dictation that failed so it can be retried.
 - Smaller model variants; none exist yet.
 - Hosted meeting transcription.
-- The onboarding redesign.

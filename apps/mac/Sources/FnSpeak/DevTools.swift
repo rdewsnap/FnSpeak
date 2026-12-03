@@ -288,7 +288,7 @@ enum DevTools {
     /// Each onboarding step, in its own window.
     private static func onboarding(engine: EngineController, directory: URL, done: @escaping () -> Void) {
         func shoot(_ step: Int) {
-            guard step < 5 else { return done() }
+            guard step < OnboardingStep.allCases.count else { return done() }
             let view = OnboardingView(engine: engine, hardware: detectHardware(), prepare: { _ in }, onDone: {}, startAt: step)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.styleMask = [.titled, .closable]
