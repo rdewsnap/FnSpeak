@@ -59,6 +59,10 @@ final class MeetingAudio: NSObject, MicLender {
     private let lock = NSLock()
     private var loan: ((AVAudioPCMBuffer) -> Void)?
     private var clocks: [AudioSource: StreamClock] = [:]
+    /// Which opening of the mic engine is current, and which one the mic
+    /// clock was last lined up for. Guarded by `lock`.
+    private var micGeneration = 0
+    private var micClockGeneration = 0
     /// Streams that have started; only these are topped up with silence.
     private var active: Set<AudioSource> = []
     private var lastLevel: [AudioSource: Date] = [:]
@@ -210,12 +214,18 @@ final class MeetingAudio: NSObject, MicLender {
 
         let format = input.outputFormat(forBus: 0)
         micResampler = Resampler(from: format)
+        // Each opening of the mic is lined up with the clock on its first
+        // chunk; a buffer still in flight from the last one is dropped.
+        let generation = lock.withLock { () -> Int in
+            micGeneration += 1
+            return micGeneration
+        }
         // Tapping can raise an Objective-C exception while a microphone is
         // connecting or changing mode; that must fail the start, not the app.
         let raised = FNSCatch {
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                self?.handleMic(buffer)
+                self?.handleMic(buffer, generation: generation)
             }
             self.mic.prepare()
         }
@@ -366,8 +376,16 @@ final class MeetingAudio: NSObject, MicLender {
 
     // MARK: - Samples
 
-    private func handleMic(_ buffer: AVAudioPCMBuffer) {
-        guard let out = micResampler?.convert(buffer) else { return }
+    private func handleMic(_ buffer: AVAudioPCMBuffer, generation: Int) {
+        let stale = lock.withLock { () -> Bool in
+            guard generation == micGeneration else { return true }
+            if generation != micClockGeneration {
+                micClockGeneration = generation
+                clocks[.mic]?.started = false
+            }
+            return false
+        }
+        guard !stale, let out = micResampler?.convert(buffer) else { return }
         let borrower = lock.withLock { loan }
         borrower?(out)
         // Words dictated mid-meeting are for the app in front, not the call:
@@ -456,12 +474,16 @@ final class MeetingAudio: NSObject, MicLender {
     private func deliver(_ source: AudioSource, _ chunk: [Float]) {
         guard !chunk.isEmpty else { return }
         // A gap (the stream paused, or nothing was playing) becomes silence first.
-        let gap = lock.withLock { () -> Int in
-            guard var clock = clocks[source] else { return 0 }
-            let gap = clock.gapBefore(chunk.count)
-            clock.fed += gap + chunk.count
+        let (gap, first) = lock.withLock { () -> (Int, Bool) in
+            guard var clock = clocks[source] else { return (0, false) }
+            let first = !clock.started
+            let gap = clock.feed(chunk.count)
             clocks[source] = clock
-            return gap
+            return (gap, first)
+        }
+        if first {
+            // Numbers only. Lining the streams up is what the echo check relies on.
+            Log.info("Meeting: \(source == .mic ? "microphone" : "system audio") audio began; \(gap * 1000 / Int(Self.sampleRate)) ms of silence put before it to keep it in time")
         }
         if gap > 0 { onSamples?(source, [Float](repeating: 0, count: gap)) }
         onSamples?(source, chunk)
@@ -590,25 +612,45 @@ struct LevelTally: Equatable {
 }
 
 /// Samples fed so far against what the wall clock says should have been.
-private struct StreamClock {
+struct StreamClock {
     let start: Date
     var fed = 0
+    /// Whether this opening of the stream has delivered yet. Its first
+    /// chunk is put where the clock says, however small the gap: a
+    /// microphone that took 150 ms to start otherwise ran 150 ms early for
+    /// the whole meeting against the far side, outside what the echo check
+    /// lines up, and the far side heard by the mic stayed in under "Me".
+    var started = false
+    /// The gap the first chunk was given, in samples, for the log.
+    private(set) var firstGap: Int?
 
-    private var expected: Int { Int(Date().timeIntervalSince(start) * MeetingAudio.sampleRate) }
+    private func expected(_ now: Date) -> Int { Int(now.timeIntervalSince(start) * MeetingAudio.sampleRate) }
 
     /// How far behind the clock the stream is.
-    var behind: Int { max(0, expected - fed) }
+    var behind: Int { max(0, expected(Date()) - fed) }
 
-    /// Silence to insert before a chunk of `count` samples, when the stream
-    /// fell more than half a second behind (a pause, not jitter).
-    func gapBefore(_ count: Int) -> Int {
-        let gap = expected - fed - count
+    /// Silence to insert before a chunk of `count` samples: whatever lines
+    /// up the stream's first chunk, then only when it fell more than half
+    /// a second behind (a pause, not jitter).
+    func gapBefore(_ count: Int, now: Date = Date()) -> Int {
+        let gap = expected(now) - fed - count
+        if !started { return max(0, gap) }
         return gap > Int(MeetingAudio.sampleRate / 2) ? gap : 0
+    }
+
+    /// Feed a chunk of `count` samples arriving `now`; returns the silence
+    /// to put before it.
+    mutating func feed(_ count: Int, now: Date = Date()) -> Int {
+        let gap = gapBefore(count, now: now)
+        if !started { firstGap = gap }
+        started = true
+        fed += gap + count
+        return gap
     }
 
     /// Silence to add when nothing has arrived for over a second.
     var stalledGap: Int {
-        let lag = expected - fed
+        let lag = expected(Date()) - fed
         // Keep a little slack so late-arriving real audio isn't pushed far back.
         return lag > Int(MeetingAudio.sampleRate) ? lag - Int(MeetingAudio.sampleRate / 4) : 0
     }
