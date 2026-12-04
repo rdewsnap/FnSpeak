@@ -339,7 +339,7 @@ password). Notarizing uploads the app to Apple, so it is his call each time.
 `scripts/make-dmg.sh` lays out the image so it opens as a fixed 660 by 400
 window with no toolbar, sidebar or status bar: the FnSpeak icon on the left,
 the Applications folder on the right, 128 point icons, and a near-black
-background with a white hairline rim, the word FnSpeak, an arrow and a black
+background with a white hairline rim, the word FnSpeak, a solid block arrow and a black
 pill saying "Drag FnSpeak to Applications". Finder draws icon names in black in
 both light and dark mode, so the names sit on white capsules baked into the
 picture. The volume also gets the app icon.

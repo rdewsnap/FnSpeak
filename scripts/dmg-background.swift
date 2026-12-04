@@ -63,20 +63,22 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
 
     text("FnSpeak", size: 26, weight: .semibold, alpha: 0.95, centreX: 330, top: 34, kern: 0.3)
 
-    // Arrow from the app spot to the Applications spot.
+    // Solid block arrow from the app spot to the Applications spot: a flat
+    // shaft and a taller triangular head, straight edges and sharp points.
     let y = appCentre.y
-    let x0: CGFloat = 258, x1: CGFloat = 402
+    let x0: CGFloat = 256, x1: CGFloat = 404
+    let shaftH: CGFloat = 30, headH: CGFloat = 70, headW: CGFloat = 46
     let arrow = NSBezierPath()
-    arrow.move(to: CGPoint(x: x0, y: y))
+    arrow.move(to: CGPoint(x: x0, y: y - shaftH / 2))
+    arrow.line(to: CGPoint(x: x1 - headW, y: y - shaftH / 2))
+    arrow.line(to: CGPoint(x: x1 - headW, y: y - headH / 2))
     arrow.line(to: CGPoint(x: x1, y: y))
-    arrow.move(to: CGPoint(x: x1 - 14, y: y - 12))
-    arrow.line(to: CGPoint(x: x1, y: y))
-    arrow.line(to: CGPoint(x: x1 - 14, y: y + 12))
-    arrow.lineWidth = 3
-    arrow.lineCapStyle = .round
-    arrow.lineJoinStyle = .round
-    NSColor.white.withAlphaComponent(0.9).setStroke()
-    arrow.stroke()
+    arrow.line(to: CGPoint(x: x1 - headW, y: y + headH / 2))
+    arrow.line(to: CGPoint(x: x1 - headW, y: y + shaftH / 2))
+    arrow.line(to: CGPoint(x: x0, y: y + shaftH / 2))
+    arrow.close()
+    NSColor.white.withAlphaComponent(0.92).setFill()
+    arrow.fill()
 
     // Finder draws icon names in black whatever the appearance, so each name
     // sits on a white capsule (the record button's look) to stay readable.
