@@ -344,17 +344,32 @@ the setup window instead of Home. To see what a new user gets without a second
 Mac, render a throwaway copy under another bundle id (so it reads empty
 defaults, not yours) with an empty data folder:
 
+    # Quit the real app first: two copies means two hotkey listeners and
+    # two pills, and every press drives both.
+    osascript -e 'tell application id "com.fnspeak.FnSpeak" to quit'
     T=$(mktemp -d)
     ditto build/FnSpeak.app "$T/FnSpeak.app"
     /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.fnspeak.FnSpeak.freshcheck" "$T/FnSpeak.app/Contents/Info.plist"
-    codesign --force --deep --sign - "$T/FnSpeak.app"
+    # Re-sign the parts, then the app WITH its entitlements. Signing the app
+    # without them drops com.apple.security.device.audio-input, and the copy
+    # can never get past the Microphone step.
+    for f in "$T"/FnSpeak.app/Contents/Frameworks/*.dylib "$T"/FnSpeak.app/Contents/MacOS/fnspeak-mcp \
+             "$T"/FnSpeak.app/Contents/Resources/llama-server; do
+        [ -f "$f" ] && codesign --force --sign - "$f"
+    done
+    codesign --force --sign - --entitlements apps/mac/Support/FnSpeak.entitlements "$T/FnSpeak.app"
+    codesign -d --entitlements - "$T/FnSpeak.app" | grep -q audio-input || echo "microphone entitlement missing"
     # Its own process name, so a quit meant for the real app can't reach it.
     ln "$T/FnSpeak.app/Contents/MacOS/FnSpeak" "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     # As on a new Mac: nothing to bring over from the app's old FnSpeak name.
     defaults write com.fnspeak.FnSpeak.freshcheck migratedFromFnSpeak -bool true
     CFFIXED_USER_HOME="$T/home" FNSPEAK_DATA_DIR="$T/data" FNSPEAK_SNAPSHOTS="$T/shots" \
         "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
+    # Afterwards: forget the copy completely, then reopen the real app.
     defaults delete com.fnspeak.FnSpeak.freshcheck
+    tccutil reset Microphone com.fnspeak.FnSpeak.freshcheck
+    rm -rf "$T"
+    open -b com.fnspeak.FnSpeak
 
 Use `build-tester/` in the first line to see the tester build's onboarding.
 `launch.txt` in the snapshot folder says which build it is, whether
@@ -364,3 +379,11 @@ log out of your own `~/Library/Logs`. The screen must be unlocked, or the
 renders wait. Without the `migratedFromFnSpeak` line the copy brings over
 this Mac's old FnSpeak settings (and reads its Keychain items), which is
 not what a new user has.
+
+macOS asks for the microphone again for the copy, because it is a separate
+app to macOS (its own bundle id and an ad-hoc signature). The real app keeps
+its own permission, so seeing one copy with microphone access and the other
+asking for it is expected. Accessibility and Input Monitoring are the same:
+the copy has to be allowed separately, and `tccutil reset` only clears the
+microphone; remove the copy from the other two lists in System Settings by
+hand if it was added.
