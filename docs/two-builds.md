@@ -351,9 +351,13 @@ font. After changing the look or the icon spots, regenerate and commit it:
     swift scripts/dmg-background.swift assets/dmg-background.tiff
 
 The icon positions in `make-dmg.sh` (`APP_X`, `APPS_X`, `APP_Y`) and the
-arrow and name plates in the script have to agree. Finder puts an icon about
-45 points lower than the `position` it is given, which is why `APP_Y` is 130
-and the picture is drawn for icon centres at 175.
+arrow and name plates in the script have to agree: the picture is drawn for
+icon centres at (170, 175) and (490, 175). Hidden items are handled for anyone
+who shows hidden files (Cmd+Shift+.): `.fseventsd` is deleted before the image
+is detached, and `.background` is tucked behind the Applications icon, because
+parking it outside the window makes scroll bars appear for people who always
+show them. With hidden files shown you may see a faint "background" label
+under "Applications".
 
 Laying out the window drives Finder with AppleScript, so it needs a logged-in
 desktop session, and the first run asks for Automation permission for the
@@ -366,8 +370,7 @@ the same volume name is detached first, so close the image before you run it.
 The result is a normal compressed read-only image, so signing, notarizing and
 stapling are unchanged. To look at it, open the DMG and check it in both
 appearances; a Finder with "Show Path Bar" on shows a strip over the bottom of
-the picture, and one showing hidden files also shows the `.background` and
-`.fseventsd` folders, neither of which a tester sees.
+the picture.
 
 #### Eject after installing (not built yet)
 

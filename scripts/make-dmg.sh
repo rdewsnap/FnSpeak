@@ -65,9 +65,9 @@ WIN_W=660
 WIN_H=400
 TITLEBAR=28
 APP_X=170
-APP_Y=130
+APP_Y=175
 APPS_X=490
-APPS_Y=130
+APPS_Y=175
 
 WORK="$(mktemp -d)"
 RW="$WORK/rw.dmg"
@@ -102,6 +102,10 @@ if [[ -z "$MOUNT" || ! -d "$MOUNT" ]]; then
     echo "could not mount the working image" >&2
     exit 1
 fi
+
+# Keep the volume's event log off; the folder itself is removed before detach.
+mkdir "$MOUNT/.fseventsd"
+touch "$MOUNT/.fseventsd/no_log"
 
 ditto "$APP" "$MOUNT/FnSpeak.app"
 ln -s /Applications "$MOUNT/Applications"
@@ -143,6 +147,14 @@ tell application "Finder"
         set background picture of viewOptions to file ".background:background.tiff"
         set position of item "FnSpeak.app" of container window to {$APP_X, $APP_Y}
         set position of item "Applications" of container window to {$APPS_X, $APPS_Y}
+        -- For anyone with hidden files showing (Cmd+Shift+.): tuck hidden items
+        -- behind the Applications icon. Parking them outside the window makes
+        -- scroll bars appear for people who always show them.
+        repeat with hiddenName in {".background", ".fseventsd", ".VolumeIcon.icns", ".DS_Store"}
+            try
+                set position of item hiddenName of container window to {$APPS_X, $APPS_Y}
+            end try
+        end repeat
         update without registering applications
         delay 3
         close
@@ -184,6 +196,9 @@ else
     fi
 fi
 
+# Drop the event log folder macOS made while the volume was open; it is
+# visible to anyone showing hidden files and the layout does not need it.
+rm -rf "$MOUNT/.fseventsd"
 sync
 detached=0
 for _ in 1 2 3 4 5; do
