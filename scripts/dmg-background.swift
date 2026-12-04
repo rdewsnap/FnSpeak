@@ -8,15 +8,15 @@
 // Writes a 660x400 point window as one TIFF holding a 1x and a 2x
 // representation (so it is sharp on Retina). Uses only AppKit and the system
 // font; nothing is downloaded. scripts/make-dmg.sh puts the icon centres at
-// the same spots: app at (170, 175), Applications at (490, 175), in points
+// the same spots: app at (150, 175), Applications at (510, 175), in points
 // from the top left of the window.
 import AppKit
 
 let size = NSSize(width: 660, height: 400)
-let appCentre = CGPoint(x: 170, y: 175)
-let applicationsCentre = CGPoint(x: 490, y: 175)
-// Top of the white plates that sit behind the icon names.
-let labelTop: CGFloat = 247
+let appCentre = CGPoint(x: 150, y: 175)
+let applicationsCentre = CGPoint(x: 510, y: 175)
+// Icons are 112 pt; the names are drawn below where Finder puts its labels.
+let nameTop: CGFloat = 268
 
 func render(scale: CGFloat) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
@@ -34,15 +34,10 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     let flipped = NSGraphicsContext(cgContext: cg, flipped: true)
     NSGraphicsContext.current = flipped
 
-    // Near-black field with a faint lift toward the middle.
-    let space = CGColorSpaceCreateDeviceRGB()
-    NSColor(white: 0.055, alpha: 1).setFill()
+    // Pure black, so Finder's own black icon labels (it offers no way to
+    // colour them) disappear into it.
+    NSColor.black.setFill()
     NSRect(origin: .zero, size: size).fill()
-    let glow = CGGradient(colorsSpace: space, colors: [
-        NSColor(white: 0.16, alpha: 1).cgColor, NSColor(white: 0.055, alpha: 0).cgColor] as CFArray,
-        locations: [0, 1])!
-    cg.drawRadialGradient(glow, startCenter: CGPoint(x: 330, y: 190), startRadius: 0,
-                          endCenter: CGPoint(x: 330, y: 190), endRadius: 380, options: [])
 
     // Hairline rim, like the dictation pill's.
     let rim = NSBezierPath(roundedRect: NSRect(x: 10, y: 10, width: 640, height: 380), xRadius: 18, yRadius: 18)
@@ -66,8 +61,8 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     // Solid block arrow from the app spot to the Applications spot: a flat
     // shaft and a taller triangular head, straight edges and sharp points.
     let y = appCentre.y
-    let x0: CGFloat = 256, x1: CGFloat = 404
-    let shaftH: CGFloat = 13, headH: CGFloat = 32, headW: CGFloat = 24
+    let x0: CGFloat = 264, x1: CGFloat = 396
+    let shaftH: CGFloat = 16, headH: CGFloat = 38, headW: CGFloat = 26
     let arrow = NSBezierPath()
     arrow.move(to: CGPoint(x: x0, y: y - shaftH / 2))
     arrow.line(to: CGPoint(x: x1 - headW, y: y - shaftH / 2))
@@ -80,23 +75,14 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     NSColor.white.withAlphaComponent(0.92).setFill()
     arrow.fill()
 
-    // Finder draws icon names in black whatever the appearance, so each name
-    // sits on a white capsule (the record button's look) to stay readable.
-    for cx in [appCentre.x, applicationsCentre.x] {
-        let plate = NSBezierPath(roundedRect: NSRect(x: cx - 62, y: labelTop, width: 124, height: 24), xRadius: 12, yRadius: 12)
-        NSColor.white.withAlphaComponent(0.94).setFill()
-        plate.fill()
-    }
+    // The icon names people read. Finder draws its own labels in black just
+    // under each icon (about 243-257 pt down); on the black field they can't
+    // be seen, and these sit clear below them.
+    text("FnSpeak", size: 15, weight: .medium, alpha: 0.95, centreX: appCentre.x, top: nameTop)
+    text("Applications", size: 15, weight: .medium, alpha: 0.95, centreX: applicationsCentre.x, top: nameTop)
 
-    // Instruction in a pill with the same black fill and hairline rim.
-    let line = "Drag FnSpeak to Applications"
-    let pill = NSBezierPath(roundedRect: NSRect(x: 330 - 150, y: 322, width: 300, height: 38), xRadius: 19, yRadius: 19)
-    NSColor.black.setFill()
-    pill.fill()
-    NSColor.white.withAlphaComponent(0.9).setStroke()
-    pill.lineWidth = 0.5
-    pill.stroke()
-    text(line, size: 15, weight: .medium, alpha: 1, centreX: 330, top: 331)
+    // The instruction, plain and quiet.
+    text("Drag FnSpeak to Applications", size: 14, weight: .regular, alpha: 0.6, centreX: 330, top: 322)
 
     NSGraphicsContext.restoreGraphicsState()
     return rep
