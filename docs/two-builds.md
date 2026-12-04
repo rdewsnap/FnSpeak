@@ -338,15 +338,12 @@ password). Notarizing uploads the app to Apple, so it is his call each time.
 
 `scripts/make-dmg.sh` lays out the image so it opens as a fixed 660 by 400
 window with no toolbar, sidebar or status bar: the FnSpeak icon on the left,
-the Applications folder on the right (112 point icons), and a pure black
-background with a white hairline rim, the word FnSpeak, a solid white block
-arrow, the names "FnSpeak" and "Applications" as plain white text under the
-icons, and a quiet grey "Drag FnSpeak to Applications" line. Finder draws its
-own icon names in black whatever the appearance and offers no way to colour
-them, so the background is pure black (they vanish into it) and the white names
-are baked into the picture below where Finder puts its labels. Clicking an icon
-shows Finder's grey selection box and a small light label pill above the baked
-name. The volume also gets the app icon.
+the Applications folder on the right (128 point icons, Finder's own names under
+them), a light grey radial-gradient background, the word FnSpeak at the top, a
+solid dark block arrow between the icons, and a quiet "Drag FnSpeak to
+Applications" line. No pills or rims. Finder draws icon names in black whatever
+the appearance and can't be told otherwise, so the background is light so they
+read clearly. The volume also gets the app icon.
 
 The background is `assets/dmg-background.tiff` (a 1x and 2x picture in one
 TIFF), drawn by `scripts/dmg-background.swift` with AppKit and the system
@@ -355,8 +352,8 @@ font. After changing the look or the icon spots, regenerate and commit it:
     swift scripts/dmg-background.swift assets/dmg-background.tiff
 
 The icon positions in `make-dmg.sh` (`APP_X`, `APPS_X`, `APP_Y`) and the
-baked names in the script have to agree: the picture is drawn for icon
-centres at (150, 175) and (510, 175). Hidden items are handled for anyone
+arrow in the script have to agree: the picture is drawn for icon centres at
+(170, 175) and (490, 175). Hidden items are handled for anyone
 who shows hidden files (Cmd+Shift+.): `.fseventsd` is deleted before the image
 is detached, and `.background` is tucked behind the Applications icon, because
 parking it outside the window makes scroll bars appear for people who always

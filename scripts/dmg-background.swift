@@ -8,15 +8,13 @@
 // Writes a 660x400 point window as one TIFF holding a 1x and a 2x
 // representation (so it is sharp on Retina). Uses only AppKit and the system
 // font; nothing is downloaded. scripts/make-dmg.sh puts the icon centres at
-// the same spots: app at (150, 175), Applications at (510, 175), in points
+// the same spots: app at (170, 175), Applications at (490, 175), in points
 // from the top left of the window.
 import AppKit
 
 let size = NSSize(width: 660, height: 400)
-let appCentre = CGPoint(x: 150, y: 175)
-let applicationsCentre = CGPoint(x: 510, y: 175)
-// Icons are 112 pt; the names are drawn below where Finder puts its labels.
-let nameTop: CGFloat = 268
+let appCentre = CGPoint(x: 170, y: 175)
+let applicationsCentre = CGPoint(x: 490, y: 175)
 
 func render(scale: CGFloat) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
@@ -34,21 +32,21 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     let flipped = NSGraphicsContext(cgContext: cg, flipped: true)
     NSGraphicsContext.current = flipped
 
-    // Pure black, so Finder's own black icon labels (it offers no way to
-    // colour them) disappear into it.
-    NSColor.black.setFill()
+    // Light field with a soft centre. Finder draws icon names in black in
+    // both appearances and can't be told otherwise, so the background is light.
+    let space = CGColorSpaceCreateDeviceRGB()
+    NSColor(white: 0.86, alpha: 1).setFill()
     NSRect(origin: .zero, size: size).fill()
-
-    // Hairline rim, like the dictation pill's.
-    let rim = NSBezierPath(roundedRect: NSRect(x: 10, y: 10, width: 640, height: 380), xRadius: 18, yRadius: 18)
-    NSColor.white.withAlphaComponent(0.14).setStroke()
-    rim.lineWidth = 0.5
-    rim.stroke()
+    let glow = CGGradient(colorsSpace: space, colors: [
+        NSColor(white: 0.985, alpha: 1).cgColor, NSColor(white: 0.86, alpha: 1).cgColor] as CFArray,
+        locations: [0, 1])!
+    cg.drawRadialGradient(glow, startCenter: CGPoint(x: 330, y: 190), startRadius: 0,
+                          endCenter: CGPoint(x: 330, y: 190), endRadius: 400, options: [.drawsAfterEndLocation])
 
     func text(_ s: String, size fs: CGFloat, weight: NSFont.Weight, alpha: CGFloat, centreX: CGFloat, top: CGFloat, kern: CGFloat = 0) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: fs, weight: weight),
-            .foregroundColor: NSColor.white.withAlphaComponent(alpha),
+            .foregroundColor: NSColor(white: 0.08, alpha: alpha),
             .kern: kern,
         ]
         let a = NSAttributedString(string: s, attributes: attrs)
@@ -56,12 +54,12 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
         a.draw(at: NSPoint(x: centreX - w / 2, y: top))
     }
 
-    text("FnSpeak", size: 26, weight: .semibold, alpha: 0.95, centreX: 330, top: 34, kern: 0.3)
+    text("FnSpeak", size: 26, weight: .semibold, alpha: 0.9, centreX: 330, top: 34, kern: 0.3)
 
     // Solid block arrow from the app spot to the Applications spot: a flat
     // shaft and a taller triangular head, straight edges and sharp points.
     let y = appCentre.y
-    let x0: CGFloat = 264, x1: CGFloat = 396
+    let x0: CGFloat = 258, x1: CGFloat = 402
     let shaftH: CGFloat = 16, headH: CGFloat = 38, headW: CGFloat = 26
     let arrow = NSBezierPath()
     arrow.move(to: CGPoint(x: x0, y: y - shaftH / 2))
@@ -72,14 +70,8 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     arrow.line(to: CGPoint(x: x1 - headW, y: y + shaftH / 2))
     arrow.line(to: CGPoint(x: x0, y: y + shaftH / 2))
     arrow.close()
-    NSColor.white.withAlphaComponent(0.92).setFill()
+    NSColor(white: 0.1, alpha: 0.9).setFill()
     arrow.fill()
-
-    // The icon names people read. Finder draws its own labels in black just
-    // under each icon (about 243-257 pt down); on the black field they can't
-    // be seen, and these sit clear below them.
-    text("FnSpeak", size: 15, weight: .medium, alpha: 0.95, centreX: appCentre.x, top: nameTop)
-    text("Applications", size: 15, weight: .medium, alpha: 0.95, centreX: applicationsCentre.x, top: nameTop)
 
     // The instruction, plain and quiet.
     text("Drag FnSpeak to Applications", size: 14, weight: .regular, alpha: 0.6, centreX: 330, top: 322)

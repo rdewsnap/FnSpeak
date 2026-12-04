@@ -64,9 +64,9 @@ WIN_TOP=120
 WIN_W=660
 WIN_H=400
 TITLEBAR=28
-APP_X=150
+APP_X=170
 APP_Y=175
-APPS_X=510
+APPS_X=490
 APPS_Y=175
 
 WORK="$(mktemp -d)"
@@ -142,8 +142,8 @@ tell application "Finder"
         set the bounds of container window to {$WIN_LEFT, $WIN_TOP, $((WIN_LEFT + WIN_W)), $((WIN_TOP + WIN_H + TITLEBAR))}
         set viewOptions to the icon view options of container window
         set arrangement of viewOptions to not arranged
-        set icon size of viewOptions to 112
-        set text size of viewOptions to 11
+        set icon size of viewOptions to 128
+        set text size of viewOptions to 13
         set background picture of viewOptions to file ".background:background.tiff"
         set position of item "FnSpeak.app" of container window to {$APP_X, $APP_Y}
         set position of item "Applications" of container window to {$APPS_X, $APPS_Y}
