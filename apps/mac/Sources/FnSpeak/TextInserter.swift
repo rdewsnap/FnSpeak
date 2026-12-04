@@ -43,7 +43,7 @@ enum TextInserter {
     private static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
     /// Roles an app reports when it isn't describing its contents at all
     /// (Electron and browsers until asked), or that may hold an editor.
-    private static let vagueRoles: Set<String> = ["AXWindow", "AXApplication", "AXGroup", "AXUnknown", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
+    static let vagueRoles: Set<String> = ["AXWindow", "AXApplication", "AXGroup", "AXUnknown", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXLayoutArea"]
     /// Apps checked to describe everything through Accessibility, whose only
     /// text boxes report a text role. In these a vague role, or nothing
     /// focused at all, means there is nowhere for text to go. Finder covers
@@ -72,9 +72,13 @@ enum TextInserter {
     /// Judge a blind paste from what has focus a moment later. An app that
     /// takes typing from anywhere (a chat app with one box) moves focus to
     /// its box when it does; a web page with nothing selected stays as it was.
-    static func blindPaste(after now: Target, answered: Bool) -> BlindPaste {
+    ///
+    /// An app that takes a paste into its one box wherever focus is (Claude
+    /// Desktop) and still can't be read counts as landed rather than unknown.
+    static func blindPaste(after now: Target, answered: Bool, appId: String? = nil) -> BlindPaste {
         if now == .field { return .landed }
-        return answered ? .nowhere : .cantTell
+        if !answered { return ElectronAccessibility.pasteLandsAnyway(bundleId: appId) ? .landed : .cantTell }
+        return .nowhere
     }
 
     /// Whether there is somewhere for the text to go. Errs towards `.unknown`.
@@ -87,9 +91,8 @@ enum TextInserter {
             return .unreadable
         }
         let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        var raw: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
-        guard result == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+        let (focused, result) = ElectronAccessibility.focusedElement()
+        guard let element = focused else {
             // Nothing reports focus, or the query failed. Electron apps
             // and browsers do both with the cursor in a text box, so this
             // says nothing either way outside the apps that describe
@@ -99,8 +102,6 @@ enum TextInserter {
             lastAnswered = false
             return target
         }
-        // swiftlint:disable:next force_cast
-        let element = raw as! AXUIElement
         var pid: pid_t = 0
         let appId = AXUIElementGetPid(element, &pid) == .success
             ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? frontmost : frontmost

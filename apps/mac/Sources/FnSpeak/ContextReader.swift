@@ -62,8 +62,7 @@ enum ContextReader {
 
     /// The focused element, unless it's a password field.
     static func focusedTextElement() -> AXUIElement? {
-        guard AXIsProcessTrusted(),
-              let focused = element(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute) else { return nil }
+        guard AXIsProcessTrusted(), let focused = ElectronAccessibility.focusedElement().element else { return nil }
         let role = string(focused, kAXRoleAttribute)
         let subrole = string(focused, kAXSubroleAttribute)
         if role == "AXSecureTextField" || subrole == "AXSecureTextField" { return nil }

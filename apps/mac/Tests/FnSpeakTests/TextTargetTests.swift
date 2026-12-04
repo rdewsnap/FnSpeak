@@ -118,4 +118,55 @@ final class TextTargetTests: XCTestCase {
         // A busy app that doesn't answer: no telling.
         XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: false), .cantTell)
     }
+
+    // MARK: - Electron and Chromium apps
+
+    private let electronFrameworks = ["Electron Framework.framework", "Squirrel.framework", "Mantle.framework"]
+
+    func testElectronAndChromiumEmbeddedAreSpottedByTheirFramework() {
+        XCTAssertTrue(ElectronAccessibility.hasMarker(frameworks: electronFrameworks))
+        XCTAssertTrue(ElectronAccessibility.hasMarker(frameworks: ["Chromium Embedded Framework.framework"]))
+        XCTAssertFalse(ElectronAccessibility.hasMarker(frameworks: ["Sparkle.framework"]))
+        XCTAssertFalse(ElectronAccessibility.hasMarker(frameworks: []))
+    }
+
+    func testAccessibilityIsSwitchedOnForASilentElectronApp() {
+        XCTAssertTrue(ElectronAccessibility.shouldSwitchOn(bundleId: "com.example.chat", frameworks: electronFrameworks, answering: false, alreadyTried: false))
+        // Known by id when the bundle can't be read.
+        XCTAssertTrue(ElectronAccessibility.shouldSwitchOn(bundleId: "com.anthropic.claudefordesktop", frameworks: [], answering: false, alreadyTried: false))
+    }
+
+    func testAccessibilityIsLeftAloneWhereItIsNotNeeded() {
+        // Already describing the focus.
+        XCTAssertFalse(ElectronAccessibility.shouldSwitchOn(bundleId: "com.example.chat", frameworks: electronFrameworks, answering: true, alreadyTried: false))
+        // Tried for this process already.
+        XCTAssertFalse(ElectronAccessibility.shouldSwitchOn(bundleId: "com.example.chat", frameworks: electronFrameworks, answering: false, alreadyTried: true))
+        // Not Electron: a native app that says nothing is left as it is.
+        XCTAssertFalse(ElectronAccessibility.shouldSwitchOn(bundleId: "com.apple.finder", frameworks: ["Sparkle.framework"], answering: false, alreadyTried: false))
+        XCTAssertFalse(ElectronAccessibility.shouldSwitchOn(bundleId: nil, frameworks: [], answering: false, alreadyTried: false))
+    }
+
+    func testOnlyASpecificRoleCountsAsAnswering() {
+        XCTAssertTrue(ElectronAccessibility.isAnswering(role: "AXTextArea"))
+        XCTAssertTrue(ElectronAccessibility.isAnswering(role: "AXButton"))
+        XCTAssertFalse(ElectronAccessibility.isAnswering(role: "AXWebArea"))
+        XCTAssertFalse(ElectronAccessibility.isAnswering(role: "AXWindow"))
+        XCTAssertFalse(ElectronAccessibility.isAnswering(role: nil))
+    }
+
+    func testTheOlderAttributeIsOnlyForAppsThatDontKnowTheNewOne() {
+        XCTAssertTrue(ElectronAccessibility.needsEnhancedFallback(code: .attributeUnsupported))
+        XCTAssertFalse(ElectronAccessibility.needsEnhancedFallback(code: .success))
+        XCTAssertFalse(ElectronAccessibility.needsEnhancedFallback(code: .cannotComplete))
+        XCTAssertFalse(ElectronAccessibility.needsEnhancedFallback(code: .noValue))
+    }
+
+    func testAPasteIntoClaudeLandsEvenWhenItsBoxCantBeRead() {
+        let claude = "com.anthropic.claudefordesktop"
+        XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: false, appId: claude), .landed)
+        // Other apps that say nothing are still unknown.
+        XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: false, appId: "com.example.chat"), .cantTell)
+        // An app that answers and shows no box is not rescued by its name.
+        XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: true, appId: claude), .nowhere)
+    }
 }

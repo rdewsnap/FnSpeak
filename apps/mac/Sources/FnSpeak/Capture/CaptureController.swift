@@ -368,10 +368,7 @@ final class CaptureController {
 
     private static func focusedRoles() -> (role: String?, subrole: String?) {
         guard AXIsProcessTrusted() else { return (nil, nil) }
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return (nil, nil) }
-        let element = focused as! AXUIElement
+        guard let element = ElectronAccessibility.focusedElement().element else { return (nil, nil) }
         func string(_ name: String) -> String? {
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }

@@ -531,7 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // the app has had time to take it, and say what happened.
                 let copy = standalone.trimmingCharacters(in: .whitespacesAndNewlines)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    let outcome = TextInserter.blindPaste(after: TextInserter.target(), answered: TextInserter.lastAnswered)
+                    let outcome = TextInserter.blindPaste(after: TextInserter.target(), answered: TextInserter.lastAnswered,
+                                                          appId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
                     Log.info("Text target after the paste: \(TextInserter.lastReading), so \(outcome)")
                     switch outcome {
                     case .landed: self.overlay.showPasted(copying: nil)
