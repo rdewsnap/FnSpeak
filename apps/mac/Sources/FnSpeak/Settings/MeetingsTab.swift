@@ -53,6 +53,7 @@ struct MeetingsTab: View {
                 reminders
                 calendarsSection
                 starting
+                ending
                 audio
                 MeetingsSendToSection()
                 saving
@@ -166,6 +167,14 @@ struct MeetingsTab: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Toggle("Ask for a title when starting", isOn: $prefs.meetingAskTitle)
             Text("Otherwise the title and participants come from the calendar event happening now, or the date.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var ending: some View {
+        KitSection(title: "Ending") {
+            Toggle("End meetings automatically when the call ends", isOn: $prefs.meetingAutoEnd)
+            Text("When the call closes and both sides have gone quiet, FnSpeak stops recording and writes the summary. If it has only gone quiet, it asks “Meeting over?” first, and ends the meeting if there's no answer in a minute. It never ends a meeting while you're talking.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

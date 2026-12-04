@@ -112,6 +112,11 @@ final class MeetingController: NSObject, ObservableObject {
     private var inviteTimer: Timer?
     private var inviteObserver: NSObjectProtocol?
     private var lookingForInvite = false
+    /// When the calendar event the meeting belongs to ends, if it has one:
+    /// supporting evidence for the automatic end, never a reason on its own.
+    private var meetingCalendarEnd: Date?
+    /// Watches the recording meeting for its end (see `MeetingEndWatcher`).
+    private var endWatcher: MeetingEndWatcher?
 
     /// Where a meeting is shown: docked to the side of the screen.
     private lazy var dock = MeetingDock(controller: self)
@@ -128,6 +133,7 @@ final class MeetingController: NSObject, ObservableObject {
         super.init()
         sink.controller = self
         audio.onLevel = { [weak self] source, level in
+            self?.endWatcher?.noteLevel(source, level)
             switch source {
             case .mic: self?.micLevel = level
             case .system: self?.systemLevel = level
@@ -235,6 +241,7 @@ final class MeetingController: NSObject, ObservableObject {
     /// The draft from the calendar event found, then recording or setup.
     private func prepareDraft(_ found: (event: MeetingCalendar.Event?, outcome: MeetingCalendar.Outcome), title: String?) {
         draft = Self.draft(from: found.event)
+        meetingCalendarEnd = found.event?.end
         madeUpTitle = found.event == nil ? draft.title : nil
         startLookup = found.outcome
         if let title {
@@ -325,6 +332,7 @@ final class MeetingController: NSObject, ObservableObject {
         if meeting.calendarEventId == nil { watchForInvite(meeting.id) }
         // The pill shows it's recording; clicking it folds the dock in and out.
         overlay.showMeeting(since: startedAt!) { [weak self] in self?.dock.toggle() }
+        startWatchingForEnd(since: startedAt!)
         onRecordingChange?()
         hideApp?()
         dock.show(tab: .transcript)
@@ -348,6 +356,7 @@ final class MeetingController: NSObject, ObservableObject {
     /// Stop recording, then transcribe the rest and summarize.
     func stop() {
         guard phase == .recording, let core = recordingCore else { return }
+        stopWatchingForEnd()
         stopWatchingForInvite()
         audio.stop()
         micLevel = 0
@@ -387,6 +396,59 @@ final class MeetingController: NSObject, ObservableObject {
                 self.phase = .idle
                 self.revision += 1
             }
+        }
+    }
+
+    // MARK: - The meeting ending by itself
+
+    /// Start looking for the meeting's end. The signals and what they add up
+    /// to are in `MeetingEndMonitor`; this connects them to the audio, the
+    /// call check, the calendar and the pill.
+    private func startWatchingForEnd(since start: Date) {
+        endWatcher?.stop()
+        let hooks = MeetingEndWatcher.Hooks(
+            now: { Date() },
+            probeCall: { done in
+                // App windows are read on the main thread's list but their titles can block: off it.
+                let apps = NSWorkspace.shared.runningApplications.compactMap(MeetingDetector.app)
+                DispatchQueue.global(qos: .utility).async {
+                    let up = MeetingDetector.callStillUp(apps: apps, audioUsers: MeetingAudio.bundleIdsUsingAudio())
+                    DispatchQueue.main.async { done(up) }
+                }
+            },
+            isEnabled: { [weak self] in self?.prefs.meetingAutoEnd ?? false },
+            isDictating: { [weak self] in self?.isDictating?() ?? false },
+            farCaptured: { [weak self] in self?.audio.capturesSystemAudio ?? false },
+            calendarEnd: { [weak self] in self?.meetingCalendarEnd },
+            showAsk: { [weak self] in
+                guard let self else { return }
+                self.overlay.showMeetingEndAsk(.init(heading: "Quiet for a while. Ends in a minute."),
+                                               keepGoing: { [weak self] in self?.endWatcher?.answer(.keepGoing) },
+                                               end: { [weak self] in self?.endWatcher?.answer(.end) })
+            },
+            hideAsk: { [weak self] in self?.overlay.clearMeetingEndAsk() },
+            finish: { [weak self] report in self?.endAutomatically(report) })
+        let watcher = MeetingEndWatcher(start: start, hooks: hooks)
+        endWatcher = watcher
+        watcher.start()
+    }
+
+    private func stopWatchingForEnd() {
+        endWatcher?.stop()
+        endWatcher = nil
+    }
+
+    /// The meeting is over by the watcher's reckoning, or the user answered
+    /// End. Stops it the way the Stop button does, so the summary and
+    /// exports run as they always do.
+    private func endAutomatically(_ report: MeetingEndMonitor.Report) {
+        guard phase == .recording else { return }
+        Log.info("Meeting \(current?.id ?? 0): \(report.logLine)")
+        stop()
+        switch report.why {
+        case .callEnded: overlay.show(.message("The call ended, so the meeting was stopped."))
+        case .askTimedOut: overlay.show(.message("No answer, so the meeting was stopped."))
+        case .answeredEnd: break
         }
     }
 
@@ -765,6 +827,7 @@ final class MeetingController: NSObject, ObservableObject {
                 return
             }
             let placeholder = self.placeholderTitle
+            self.meetingCalendarEnd = event.end
             // On the meeting queue, so it lands before a finish queued after it.
             self.queue.async {
                 let result = Result {

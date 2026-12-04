@@ -26,7 +26,8 @@ final class MeetingDetector: NSObject {
     ]
 
     /// Browsers whose window titles can show a call (Meet, Teams on the web).
-    private static let browsers: Set<String> = [
+    private static let browsers = browserBundleIds
+    static let browserBundleIds: Set<String> = [
         "com.google.Chrome", "com.apple.Safari", "company.thebrowser.Browser",
         "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox",
     ]
@@ -207,7 +208,7 @@ final class MeetingDetector: NSObject {
                                   micInUse: MeetingAudio.micInUseSomewhere)
     }
 
-    private static func app(_ running: NSRunningApplication) -> App? {
+    static func app(_ running: NSRunningApplication) -> App? {
         guard let id = running.bundleIdentifier else { return nil }
         return App(bundleId: id, name: running.localizedName ?? "") { windowTitles(of: running) }
     }

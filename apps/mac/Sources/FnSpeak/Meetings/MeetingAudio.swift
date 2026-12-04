@@ -542,6 +542,40 @@ final class MeetingAudio: NSObject, MicLender {
         return status == noErr ? buffer : nil
     }
 
+    /// The bundle ids of the processes with audio running, in or out, for
+    /// telling whether a call app is still in a call. Reads Core Audio's
+    /// process list; nil where it can't (before macOS 14.2) or fails.
+    static func bundleIdsUsingAudio() -> Set<String>? {
+        guard #available(macOS 14.2, *) else { return nil }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else { return nil }
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return nil }
+
+        func flag(_ process: AudioObjectID, _ selector: AudioObjectPropertySelector) -> Bool {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            var value = UInt32(0)
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(process, &address, 0, nil, &size, &value) == noErr && value != 0
+        }
+        var ids = Set<String>()
+        for process in processes where flag(process, kAudioProcessPropertyIsRunningInput) || flag(process, kAudioProcessPropertyIsRunningOutput) {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            var name: Unmanaged<CFString>?
+            var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            guard AudioObjectGetPropertyData(process, &address, 0, nil, &size, &name) == noErr, let name else { continue }
+            ids.insert(name.takeRetainedValue() as String)
+        }
+        return ids
+    }
+
     /// Whether some app is capturing from the default input device.
     static var micInUseSomewhere: Bool {
         var device = AudioDeviceID(0)

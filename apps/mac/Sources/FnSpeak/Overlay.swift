@@ -242,9 +242,20 @@ final class Overlay {
         var symbol = "record.circle"
     }
 
+    /// "Meeting over?", asked on the pill while a meeting records and has
+    /// gone quiet (see `MeetingEndMonitor`). Answered with End or Keep going.
+    struct MeetingEndAsk: Equatable {
+        /// The small line on top.
+        let heading: String
+    }
+
     final class Model: ObservableObject {
         @Published var state: State = .hidden
         @Published var prompt: MeetingPrompt?
+        /// Asked over the recording pill while the state is `.meeting`.
+        @Published var endAsk: MeetingEndAsk?
+        var endAskEnd: (() -> Void)?
+        var endAskKeepGoing: (() -> Void)?
         var promptAction: (() -> Void)?
         var dismissPrompt: (() -> Void)?
         /// Asked over the prompt while it's up; drawn in its place.
@@ -625,6 +636,46 @@ final class Overlay {
         return host
     }
 
+    /// For DevTools and tests: the recording pill asking "Meeting over?".
+    static func previewView(endAsk: MeetingEndAsk, alignment: Alignment = .bottom, scale: CGFloat = 1) -> NSView {
+        let model = Model()
+        model.alignment = alignment
+        model.state = .meeting(since: Date().addingTimeInterval(-3_725))
+        model.scale = scale
+        model.endAsk = endAsk
+        let host = NSHostingView(rootView: PillView(model: model, open: false, hovering: nil, agenda: false))
+        host.frame = NSRect(origin: .zero, size: NSSize(width: renderSize.width * scale, height: 120 * scale))
+        return host
+    }
+
+    /// Ask "Meeting over?" on the recording pill, which comes out to ask even
+    /// when the pill is kept hidden: a question nobody can see would end the
+    /// meeting in a minute without anyone having been asked.
+    func showMeetingEndAsk(_ ask: MeetingEndAsk, keepGoing: @escaping () -> Void, end: @escaping () -> Void) {
+        model.endAskKeepGoing = keepGoing
+        model.endAskEnd = end
+        model.endAsk = ask
+        guard case .meeting = model.state else { return }
+        if !panel.isVisible {
+            model.scale = Self.scale(prefs.overlaySize)
+            let position = prefs.overlayPosition
+            place(position == "cursor" || position == "hidden" ? "bottom" : position)
+            panel.orderFrontRegardless()
+        }
+        interactive = true
+        updateClickThrough()
+    }
+
+    /// Take the question away, answered or not.
+    func clearMeetingEndAsk() {
+        model.endAskKeepGoing = nil
+        model.endAskEnd = nil
+        guard model.endAsk != nil else { return }
+        model.endAsk = nil
+        // It came out of hiding to ask; it goes back.
+        if case .meeting = model.state, prefs.overlayPosition == "hidden" { panel.orderOut(nil) }
+    }
+
     func showMeeting(since: Date, onTap: @escaping () -> Void) {
         endConfirmation()
         meetingSince = since
@@ -633,6 +684,7 @@ final class Overlay {
     }
 
     func endMeeting() {
+        clearMeetingEndAsk()
         meetingSince = nil
         model.openMeeting = nil
         if case .meeting = model.state { show(.hidden) }
@@ -952,6 +1004,8 @@ private struct PillView: View {
                 promptPill(prompt)
             } else if model.state == .idle {
                 idlePill
+            } else if case .meeting = model.state, let ask = model.endAsk {
+                endAskPill(ask)
             } else if case .meeting(let since) = model.state {
                 meetingPill(since: since)
             } else if model.state == .card, let card = model.card {
@@ -1195,6 +1249,48 @@ private struct PillView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.white.opacity(0.7))
                 recordButton(confirmation.action) { model.confirmAction?() }
+            }
+        }
+    }
+
+    /// The recording pill asking whether the meeting is over: the reason on
+    /// top, then the question with Keep going beside the button that ends it.
+    private func endAskPill(_ ask: Overlay.MeetingEndAsk) -> some View {
+        let scale = model.scale
+        return twoLinePill {
+            promptHeading(ask.heading).frame(minHeight: 16 * scale)
+        } body: {
+            HStack(spacing: 8 * scale) {
+                Circle().fill(Color.red).frame(width: 7 * scale, height: 7 * scale)
+                    .frame(width: 18 * scale, height: 18 * scale)
+                Text("Meeting over?")
+                    .font(.system(size: 12.5 * scale, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 0)
+                Button { model.endAskKeepGoing?() } label: {
+                    Text("Keep going")
+                        .font(.system(size: 12.5 * scale, weight: .medium))
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 6 * scale)
+                        .padding(.vertical, 6 * scale)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.7))
+                .help("Carry on recording")
+                Button { model.endAskEnd?() } label: {
+                    Text("End")
+                        .font(.system(size: 12.5 * scale, weight: .semibold))
+                        .lineLimit(1).fixedSize()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 14 * scale)
+                        .padding(.vertical, 6 * scale)
+                        .background(Capsule().fill(Color.white))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Stop recording and write the summary")
             }
         }
     }

@@ -68,6 +68,7 @@ final class SettingsReachabilityTests: XCTestCase {
         "meetingNotifyMinutes": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingNotifyMinutes"),
         "meetingAutoDetect": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingAutoDetect"),
         "meetingAskTitle": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingAskTitle"),
+        "meetingAutoEnd": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingAutoEnd"),
         "meetingSystemAudio": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingSystemAudio"),
         "meetingRetentionDays": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingRetentionDays"),
         "meetingExportFolder": Place(tab: .meetings, file: "Settings/MeetingsTab.swift", token: "prefs.meetingExportFolder"),

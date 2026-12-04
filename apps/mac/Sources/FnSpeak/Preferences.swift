@@ -604,6 +604,17 @@ extension Preferences {
         get { defaults.object(forKey: "syncTeamSnippets") as? Bool ?? true }
         set { objectWillChange.send(); defaults.set(newValue, forKey: "syncTeamSnippets") }
     }
+
+    // MARK: End of the property list: automatic meeting end (see MeetingEndMonitor)
+
+    /// "End meetings automatically when the call ends": a recording meeting
+    /// stops by itself once its call has gone and both sides are quiet, and
+    /// asks "Meeting over?" when it has only gone quiet. On unless switched
+    /// off; only offered while meetings are on (Settings > Meetings).
+    var meetingAutoEnd: Bool {
+        get { defaults.object(forKey: "meetingAutoEnd") as? Bool ?? true }
+        set { objectWillChange.send(); defaults.set(newValue, forKey: "meetingAutoEnd") }
+    }
 }
 
 extension Preferences {
