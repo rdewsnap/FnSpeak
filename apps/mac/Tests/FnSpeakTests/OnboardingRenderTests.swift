@@ -43,6 +43,12 @@ final class OnboardingRenderTests: XCTestCase {
             ("4-connectors-no-meetings", .connectors, OnboardingPreview(choice: "cloud", meetings: false, connectors: [
                 .contacts: .denied, .notesFolder: .notConnected, .appleNotes: .connected(["FnSpeak"]),
             ], hardware: small)),
+            ("4-connectors-words-none", .connectors, OnboardingPreview(choice: "cloud", meetings: false, hardware: small)),
+            ("4-connectors-words-three", .connectors, OnboardingPreview(choice: "cloud", meetings: false,
+                words: ["Zorbex", "Plinth Quay", "Quillfeather"], hardware: small)),
+            ("4-connectors-words-meetings-three", .connectors, OnboardingPreview(choice: "local", meetings: true, connectors: [
+                .appleCalendar: .connected(["iCloud"]),
+            ], words: ["Zorbex", "Plinth Quay", "Quillfeather"], hardware: big)),
             ("5-hotkey", .hotkey, OnboardingPreview(choice: "local", hardware: big)),
             ("6-try-it", .tryIt, OnboardingPreview(choice: "local", hardware: big)),
         ]

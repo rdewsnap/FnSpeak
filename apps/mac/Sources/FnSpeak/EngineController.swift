@@ -72,6 +72,7 @@ final class EngineController: ObservableObject {
                     self.wordPacks = packs
                     self.wordPackRows = rows
                     self.status = .ready
+                    self.savePendingTerms()
                     self.cleanupWarning = warning ?? self.signedOutWarning
                 }
             }
@@ -379,6 +380,26 @@ final class EngineController: ObservableObject {
         }
     }
 
+    /// Words typed before the engine is running (onboarding's "Your words"),
+    /// saved the moment it is. Main thread only.
+    private(set) var pendingTerms: [(text: String, source: TermSource)] = []
+
+    /// `addTerms` without replacing, for a caller that may run before the
+    /// engine has loaded: a word is saved now if it can be, else on load.
+    func addTermsWhenReady(_ terms: [String], source: TermSource) {
+        if isReady { return addTerms(terms, source: source, replacing: false) }
+        pendingTerms.append(contentsOf: terms.map { ($0, source) })
+    }
+
+    private func savePendingTerms() {
+        let waiting = pendingTerms
+        pendingTerms = []
+        for source in Set(waiting.map { String(describing: $0.source) }) {
+            let group = waiting.filter { String(describing: $0.source) == source }
+            addTerms(group.map(\.text), source: group[0].source, replacing: false)
+        }
+    }
+
     func terms(completion: @escaping ([Term]) -> Void) {
         guard let engine else { return completion([]) }
         queue.async {
@@ -388,6 +409,7 @@ final class EngineController: ObservableObject {
     }
 
     func removeTerm(_ term: String) {
+        pendingTerms.removeAll { $0.text.caseInsensitiveCompare(term) == .orderedSame }
         guard let engine else { return }
         queue.async { _ = try? engine.removeTerm(term: term) }
     }

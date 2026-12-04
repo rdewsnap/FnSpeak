@@ -66,7 +66,7 @@ enum OnboardingModels {
     }
 
     /// The forward button's words: the connectors step says Skip until
-    /// something is connected.
+    /// something is connected or a word is added.
     static func continueTitle(on step: OnboardingStep, connectedAny: Bool) -> String {
         step == .connectors && !connectedAny ? "Skip" : "Continue"
     }
@@ -99,6 +99,7 @@ struct OnboardingPreview {
     var meetings = false
     var plan: CloudPlanState = .signedOut
     var connectors: [OnboardingConnector: ConnectorState] = [:]
+    var words: [String] = []
     var hardware: Hardware?
 }
 
@@ -142,6 +143,8 @@ struct OnboardingView: View {
     /// Downloads started here that weren't on disk, so a change of mind can stop them.
     @State private var startedHere: Set<ModelDownloader.Item> = []
     @State private var connectedAny = false
+    /// Words added on the connectors step, kept when going back and forth.
+    @State private var yourWords: [String] = []
     @ObservedObject private var downloader = ModelDownloader.shared
     @ObservedObject private var account = AccountController.shared
     @FocusState private var practiceFocused: Bool
@@ -164,7 +167,8 @@ struct OnboardingView: View {
                     case .cleanup: mode
                     case .models: models
                     case .connectors:
-                        ConnectorsStep(meetings: recordsMeetings, preview: preview.map(\.connectors), connectedAny: $connectedAny)
+                        ConnectorsStep(meetings: recordsMeetings, preview: preview.map(\.connectors), connectedAny: $connectedAny,
+                                       words: $yourWords, engine: engine)
                     case .hotkey: HotkeyStep(prefs: prefs, recordAtOnce: recordCustomKey).onDisappear { recordCustomKey = false }
                     case .tryIt: tryIt
                     }
@@ -188,6 +192,7 @@ struct OnboardingView: View {
                 choice = preview.choice
                 offlineBackup = preview.offlineBackup
                 recordsMeetings = preview.meetings
+                yourWords = preview.words
             } else {
                 account.refresh()
             }

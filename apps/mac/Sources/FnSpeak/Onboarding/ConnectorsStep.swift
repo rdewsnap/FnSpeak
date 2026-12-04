@@ -8,13 +8,17 @@ import SwiftUI
 /// are on), then contacts and where notes go. Every row is a connector from
 /// Settings → Connectors: its state and its Connect come from
 /// `ConnectorsModel`, so it behaves the same in both places. Nothing here
-/// blocks finishing onboarding.
+/// blocks finishing onboarding. Below the rows, "Your words" adds names
+/// to Vocabulary by hand.
 struct ConnectorsStep: View {
     let meetings: Bool
     /// Made-up states, for drawing the step without touching macOS.
     var preview: [OnboardingConnector: ConnectorState]?
     /// Any row is connected, for the footer's Skip or Continue.
     @Binding var connectedAny: Bool
+    /// Words added in "Your words". Adding one counts as doing something here.
+    @Binding var words: [String]
+    let engine: EngineController
 
     @ObservedObject private var model = ConnectorsModel.shared
     @ObservedObject private var calendars = CalendarAccountList.shared
@@ -30,11 +34,13 @@ struct ConnectorsStep: View {
             KitSection(title: "Names and notes") {
                 ForEach([OnboardingConnector.contacts, .notesFolder, .appleNotes]) { row($0) }
             }
-            Text("Read on this Mac, never uploaded. Add your own words any time under Vocabulary.")
+            Text("Read on this Mac, never uploaded.")
                 .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 2)
+            YourWordsSection(engine: engine, words: $words, isPreview: preview != nil)
         }
+        .onChange(of: words) { _, _ in report() }
         .onAppear {
             guard preview == nil else { return report() }
             // Also re-reads whenever FnSpeak comes back from System Settings.
@@ -53,7 +59,8 @@ struct ConnectorsStep: View {
     }
 
     private func report() {
-        connectedAny = OnboardingConnector.shown(meetings: meetings).contains { state(of: $0).isConnected }
+        let connected = OnboardingConnector.shown(meetings: meetings).contains { state(of: $0).isConnected }
+        connectedAny = OnboardingWords.somethingDone(connected: connected, words: words)
     }
 
     private func state(of connector: OnboardingConnector) -> ConnectorState {
