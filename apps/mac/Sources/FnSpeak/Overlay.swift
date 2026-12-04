@@ -650,13 +650,21 @@ final class Overlay {
 
     /// Ask "Meeting over?" on the recording pill, which comes out to ask even
     /// when the pill is kept hidden: a question nobody can see would end the
-    /// meeting in a minute without anyone having been asked.
-    func showMeetingEndAsk(_ ask: MeetingEndAsk, keepGoing: @escaping () -> Void, end: @escaping () -> Void) {
+    /// meeting in a minute without anyone having been asked. It takes the
+    /// place of a passing state (a message, a pasted flash) and the pill goes
+    /// back to being the recording pill under it. Returns whether the
+    /// question is on screen; when it isn't, nothing may end on its timeout.
+    @discardableResult
+    func showMeetingEndAsk(_ ask: MeetingEndAsk, keepGoing: @escaping () -> Void, end: @escaping () -> Void) -> Bool {
+        var recording = false
+        if case .meeting = model.state { recording = true }
+        guard recording || meetingSince != nil else { return false }
         model.endAskKeepGoing = keepGoing
         model.endAskEnd = end
         model.endAsk = ask
-        guard case .meeting = model.state else { return }
-        if !panel.isVisible {
+        if !recording, let since = meetingSince {
+            show(.meeting(since: since))
+        } else if !panel.isVisible {
             model.scale = Self.scale(prefs.overlaySize)
             let position = prefs.overlayPosition
             place(position == "cursor" || position == "hidden" ? "bottom" : position)
@@ -664,6 +672,14 @@ final class Overlay {
         }
         interactive = true
         updateClickThrough()
+        return meetingEndAskVisible
+    }
+
+    /// The question is on the pill and the pill is on screen.
+    var meetingEndAskVisible: Bool {
+        guard model.endAsk != nil, panel.isVisible else { return false }
+        if case .meeting = model.state { return true }
+        return false
     }
 
     /// Take the question away, answered or not.
@@ -816,6 +832,7 @@ final class Overlay {
         let position = prefs.overlayPosition
         switch state {
         case .message, .error, .offline, .learned, .card: break
+        case .meeting where model.endAsk != nil: break
         default: if position == "hidden" { return panel.orderOut(nil) }
         }
 

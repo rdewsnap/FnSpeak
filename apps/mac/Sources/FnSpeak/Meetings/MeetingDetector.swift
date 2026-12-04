@@ -157,11 +157,20 @@ final class MeetingDetector: NSObject {
         /// Empty when the app doesn't give one.
         let name: String
         let windowTitles: () -> AnySequence<String>
+        /// Whether reading the windows failed or timed out on the last read, so
+        /// an empty list means "couldn't tell" rather than "no call window".
+        let readFailed: () -> Bool
 
-        init(bundleId: String, name: String, windowTitles: @escaping () -> AnySequence<String>) {
+        init(bundleId: String, name: String, readFailed: @escaping () -> Bool = { false },
+             windowTitles: @escaping () -> AnySequence<String>) {
             self.bundleId = bundleId
             self.name = name
+            self.readFailed = readFailed
             self.windowTitles = windowTitles
+        }
+
+        init(bundleId: String, name: String, readFailed: @escaping () -> Bool, titles: @escaping () -> [String]) {
+            self.init(bundleId: bundleId, name: name, readFailed: readFailed) { AnySequence(titles()) }
         }
 
         init(bundleId: String, name: String, titles: @escaping () -> [String]) {
@@ -210,7 +219,10 @@ final class MeetingDetector: NSObject {
 
     static func app(_ running: NSRunningApplication) -> App? {
         guard let id = running.bundleIdentifier else { return nil }
-        return App(bundleId: id, name: running.localizedName ?? "") { windowTitles(of: running) }
+        let failed = ReadFailure()
+        return App(bundleId: id, name: running.localizedName ?? "", readFailed: { failed.value }) {
+            windowTitles(of: running, failure: failed)
+        }
     }
 
     /// A call app that looks mid-call, wherever it is on screen.
@@ -257,24 +269,35 @@ final class MeetingDetector: NSObject {
     /// Reads window titles through Accessibility, which FnSpeak already has
     /// for pasting. Each title is asked for only when the one before didn't
     /// settle it, since every ask can wait on a busy app.
-    private static func windowTitles(of app: NSRunningApplication) -> AnySequence<String> {
+    /// Set when an Accessibility read fails or times out, so "no windows" can
+    /// be told from "couldn't look".
+    final class ReadFailure {
+        private let lock = NSLock()
+        private var failed = false
+        var value: Bool { lock.lock(); defer { lock.unlock() }; return failed }
+        func set(_ on: Bool) { lock.lock(); failed = on; lock.unlock() }
+    }
+
+    private static func windowTitles(of app: NSRunningApplication, failure: ReadFailure = ReadFailure()) -> AnySequence<String> {
         AnySequence { () -> AnyIterator<String> in
-            guard AXIsProcessTrusted() else { return AnyIterator { nil } }
+            failure.set(false)
+            guard AXIsProcessTrusted() else { failure.set(true); return AnyIterator { nil } }
             let element = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(element, 0.25)
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value) == .success,
-                  let windows = value as? [AXUIElement] else { return AnyIterator { nil } }
+                  let windows = value as? [AXUIElement] else { failure.set(true); return AnyIterator { nil } }
             var rest = windows.prefix(20).makeIterator()
             return AnyIterator {
                 while let window = rest.next() {
                     // The app element's timeout isn't inherited by its windows.
                     AXUIElementSetMessagingTimeout(window, 0.25)
                     var title: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success,
-                       let title = title as? String {
+                    let result = AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title)
+                    if result == .success, let title = title as? String {
                         return title
                     }
+                    if result == .cannotComplete { failure.set(true) }
                 }
                 return nil
             }

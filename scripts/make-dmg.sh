@@ -11,9 +11,9 @@
 # is called "FnSpeak Tester", so it can't be mistaken for a release.
 #
 # The image opens as a fixed-size Finder window: FnSpeak on the left, the
-# Applications folder on the right, and a black FnSpeak-style background with
-# an arrow and "Drag FnSpeak to Applications" (assets/dmg-background.tiff,
-# made by scripts/dmg-background.swift). Laying the window out drives Finder
+# Applications folder on the right, and a light radial-gradient FnSpeak-style
+# background with an arrow and "Drag FnSpeak to Applications"
+# (assets/dmg-background.tiff, made by scripts/dmg-background.swift). Laying the window out drives Finder
 # with AppleScript, so it needs a logged-in desktop session and, the first
 # time, Automation permission for the terminal. Without those the script
 # still writes a working plain image (app plus Applications link) and warns.
@@ -129,9 +129,12 @@ if [[ -f "$ICON" ]]; then
     fi
 fi
 
-layout_window() {
+# Writes the AppleScript to a file, so osascript can be started directly and
+# its own pid watched (a function in the background would make a subshell
+# whose child is osascript, and killing the subshell leaves osascript behind).
+write_layout_script() {
     local name="${MOUNT##*/}"
-    "${FNSPEAK_OSASCRIPT:-/usr/bin/osascript}" <<OSA
+    cat >"$WORK/layout.applescript" <<OSA
 tell application "Finder"
     tell disk "$name"
         open
@@ -171,9 +174,11 @@ elif [[ $have_background -eq 0 ]]; then
 else
     # osascript can sit forever behind an Automation permission prompt or with
     # no desktop session, so give it a deadline.
-    layout_window >"$WORK/osa.log" 2>&1 &
+    write_layout_script
+    "${FNSPEAK_OSASCRIPT:-/usr/bin/osascript}" "$WORK/layout.applescript" >"$WORK/osa.log" 2>&1 &
     osa_pid=$!
-    ( sleep 90; kill "$osa_pid" 2>/dev/null ) >/dev/null 2>&1 &
+    # Kills osascript itself: TERM, then KILL if it lingers behind a prompt.
+    ( sleep 90; kill "$osa_pid" 2>/dev/null; sleep 2; kill -9 "$osa_pid" 2>/dev/null ) >/dev/null 2>&1 &
     watchdog=$!
     if wait "$osa_pid" 2>/dev/null; then
         layout_ok=1

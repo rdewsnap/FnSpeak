@@ -23,16 +23,19 @@ final class MeetingEndWatcher {
         /// The Mac's audio is being recorded.
         var farCaptured: () -> Bool
         var calendarEnd: () -> Date?
-        var showAsk: () -> Void
+        /// Shows the question; false when it can't be put on screen.
+        var showAsk: () -> Bool
         var hideAsk: () -> Void
         /// Stop the meeting, by the same path as the Stop button.
         var finish: (MeetingEndMonitor.Report) -> Void
+        /// The question is still on screen. Without it the minute's timeout mustn't run.
+        var askVisible: () -> Bool = { true }
         /// How often the call is looked at.
         var probeEvery: TimeInterval = 5
 
         init(now: @escaping () -> Date, probeCall: @escaping (_ done: @escaping (Bool?) -> Void) -> Void,
              isEnabled: @escaping () -> Bool, isDictating: @escaping () -> Bool, farCaptured: @escaping () -> Bool,
-             calendarEnd: @escaping () -> Date?, showAsk: @escaping () -> Void, hideAsk: @escaping () -> Void,
+             calendarEnd: @escaping () -> Date?, showAsk: @escaping () -> Bool, hideAsk: @escaping () -> Void,
              finish: @escaping (MeetingEndMonitor.Report) -> Void) {
             self.now = now
             self.probeCall = probeCall
@@ -109,10 +112,15 @@ final class MeetingEndWatcher {
                                               calendarEnd: hooks.calendarEnd())
         switch monitor.observe(sample) {
         case .keep:
-            break
+            // A question that went off screen can't run its timeout unseen.
+            if asking, !hooks.askVisible() { withdrawUnseenAsk() }
         case .ask:
-            asking = true
-            hooks.showAsk()
+            if hooks.showAsk() {
+                asking = true
+            } else {
+                // Couldn't be shown: never count its minute. Asked again next second.
+                monitor.cancelAsk()
+            }
         case .withdrawAsk:
             endAsking()
         case .end(let report):
@@ -138,6 +146,11 @@ final class MeetingEndWatcher {
         timer = nil
         endAsking()
         hooks.finish(report)
+    }
+
+    private func withdrawUnseenAsk() {
+        monitor.cancelAsk()
+        endAsking()
     }
 
     private func endAsking() {

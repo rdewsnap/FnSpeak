@@ -161,6 +161,18 @@ final class TextTargetTests: XCTestCase {
         XCTAssertFalse(ElectronAccessibility.needsEnhancedFallback(code: .noValue))
     }
 
+    func testAQuitAppIsForgottenSoItsProcessIdCanBeTriedAgain() {
+        let pid: pid_t = 987_654
+        ElectronAccessibility.forget(pid: pid)
+        XCTAssertTrue(ElectronAccessibility.claim(pid: pid))
+        XCTAssertFalse(ElectronAccessibility.claim(pid: pid), "once per process")
+        XCTAssertTrue(ElectronAccessibility.hasTried(pid: pid))
+        ElectronAccessibility.forget(pid: pid)
+        XCTAssertFalse(ElectronAccessibility.hasTried(pid: pid))
+        XCTAssertTrue(ElectronAccessibility.claim(pid: pid))
+        ElectronAccessibility.forget(pid: pid)
+    }
+
     func testAPasteIntoClaudeLandsEvenWhenItsBoxCantBeRead() {
         let claude = "com.anthropic.claudefordesktop"
         XCTAssertEqual(TextInserter.blindPaste(after: .unknown, answered: false, appId: claude), .landed)

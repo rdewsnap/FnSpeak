@@ -167,7 +167,7 @@ struct OnboardingView: View {
                     case .cleanup: mode
                     case .models: models
                     case .connectors:
-                        ConnectorsStep(meetings: recordsMeetings, preview: preview.map(\.connectors), connectedAny: $connectedAny,
+                        ConnectorsStep(meetings: recordsMeetings, usesCloud: choice == "cloud", preview: preview.map(\.connectors), connectedAny: $connectedAny,
                                        words: $yourWords, engine: engine)
                     case .hotkey: HotkeyStep(prefs: prefs, recordAtOnce: recordCustomKey).onDisappear { recordCustomKey = false }
                     case .tryIt: tryIt

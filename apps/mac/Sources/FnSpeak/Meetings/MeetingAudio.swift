@@ -76,6 +76,18 @@ final class MeetingAudio: NSObject, MicLender {
     private var run = 0
     private(set) var capturesSystemAudio = false
 
+    /// Whether the far side can really be heard: system audio is on and, for
+    /// the tap, it has delivered something that isn't zeros. A denied System
+    /// Audio Recording permission gives zeros without an error, which would
+    /// read as a far side that has gone quiet while it talks.
+    var farSideCanBeHeard: Bool {
+        lock.withLock { Self.farSideCanBeHeard(capturing: capturesSystemAudio, usesTap: tap != nil, tapHeardSound: tapHeardSound) }
+    }
+
+    static func farSideCanBeHeard(capturing: Bool, usesTap: Bool, tapHeardSound: Bool) -> Bool {
+        capturing && (!usesTap || tapHeardSound)
+    }
+
     // MARK: - Start and stop
 
     /// Starts the microphone. Call `startSystemAudio` afterwards; a meeting

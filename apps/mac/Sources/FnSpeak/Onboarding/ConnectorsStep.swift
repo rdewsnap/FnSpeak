@@ -12,6 +12,8 @@ import SwiftUI
 /// to Vocabulary by hand.
 struct ConnectorsStep: View {
     let meetings: Bool
+    /// FnSpeak Cloud was picked: dictations, with the words, go to the server.
+    var usesCloud = false
     /// Made-up states, for drawing the step without touching macOS.
     var preview: [OnboardingConnector: ConnectorState]?
     /// Any row is connected, for the footer's Skip or Continue.
@@ -33,12 +35,11 @@ struct ConnectorsStep: View {
             }
             KitSection(title: "Names and notes") {
                 ForEach([OnboardingConnector.contacts, .notesFolder, .appleNotes]) { row($0) }
+                Text("Your calendars, contacts and notes are read on this Mac. The files are never uploaded.")
+                    .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Read on this Mac, never uploaded.")
-                .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.leading, 2)
-            YourWordsSection(engine: engine, words: $words, isPreview: preview != nil)
+            YourWordsSection(engine: engine, words: $words, isPreview: preview != nil, usesCloud: usesCloud)
         }
         .onChange(of: words) { _, _ in report() }
         .onAppear {

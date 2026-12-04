@@ -73,11 +73,71 @@ enum ElectronAccessibility {
 
     private static let lock = NSLock()
     private static var tried = Set<pid_t>()
+    private static var observers: [NSObjectProtocol] = []
+
+    /// Marks a process as tried; false when it already was.
+    static func claim(pid: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return tried.insert(pid).inserted
+    }
+
+    /// Forgets a process that quit, so the set doesn't grow and a reused
+    /// process id isn't taken for an app already switched on.
+    static func forget(pid: pid_t) {
+        lock.lock()
+        tried.remove(pid)
+        lock.unlock()
+    }
+
+    static func hasTried(pid: pid_t) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return tried.contains(pid)
+    }
+
+    /// Switches Accessibility on for an Electron app as soon as it comes to
+    /// the front, off the main thread, so by the time the user dictates it
+    /// is already built and no dictation waits on it. Also forgets apps that
+    /// quit. Call once at launch.
+    static func startWatching() {
+        guard observers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        observers.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            DispatchQueue.global(qos: .utility).async { prepare(app) }
+        })
+        observers.append(center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            forget(pid: app.processIdentifier)
+        })
+    }
+
+    /// Switches the app's Accessibility on once, if it is Electron.
+    private static func prepare(_ app: NSRunningApplication) {
+        guard AXIsProcessTrusted(), app.processIdentifier > 0 else { return }
+        let bundleId = app.bundleIdentifier
+        let frameworks = frameworkNames(app.bundleURL)
+        let pid = app.processIdentifier
+        guard shouldSwitchOn(bundleId: bundleId, frameworks: frameworks, answering: false, alreadyTried: hasTried(pid: pid)),
+              claim(pid: pid) else { return }
+        let (code, enhanced) = switchOn(AXUIElementCreateApplication(pid))
+        Log.info("Accessibility switched on for \(bundleId ?? "?") (pid \(pid)) on activation: \(enhanced ? "AXEnhancedUserInterface" : "AXManualAccessibility") result \(code.rawValue)")
+    }
+
+    private static func switchOn(_ appElement: AXUIElement) -> (code: AXError, enhanced: Bool) {
+        var code = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        guard needsEnhancedFallback(code: code) else { return (code, false) }
+        code = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        return (code, true)
+    }
 
     /// The focused element and the result code that came with it. Asks the
     /// whole system first; if the app in front is Electron or Chromium
-    /// Embedded and says nothing, switches its Accessibility on once, waits for
-    /// the tree, and looks again, also asking that app directly.
+    /// Embedded and says nothing, switches its Accessibility on (once, if it
+    /// wasn't already when the app came to the front) and asks that app
+    /// directly. It never waits for the tree to build: the mic is about to
+    /// open, and the tree is ready from the next time.
     static func focusedElement() -> (element: AXUIElement?, code: AXError) {
         var best = query(AXUIElementCreateSystemWide())
         if isAnswering(role: best.element.flatMap(role)) { return best }
@@ -88,30 +148,23 @@ enum ElectronAccessibility {
         let electron = hasMarker(frameworks: frameworks) || (bundleId.map(knownBundleIds.contains) ?? false)
         guard electron else { return best }
 
-        lock.lock()
-        let alreadyTried = tried.contains(pid)
-        if !alreadyTried { tried.insert(pid) }
-        lock.unlock()
-
+        let alreadyTried = hasTried(pid: pid)
+        let switching = shouldSwitchOn(bundleId: bundleId, frameworks: frameworks, answering: false, alreadyTried: alreadyTried) && claim(pid: pid)
         let appElement = AXUIElementCreateApplication(pid)
-        let switching = shouldSwitchOn(bundleId: bundleId, frameworks: frameworks, answering: false, alreadyTried: alreadyTried)
         var setCode: AXError?
         var usedEnhanced = false
         if switching {
-            var code = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            if needsEnhancedFallback(code: code) {
-                usedEnhanced = true
-                code = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
-            }
-            setCode = code
+            let result = switchOn(appElement)
+            setCode = result.code
+            usedEnhanced = result.enhanced
         }
         // The system-wide answer can stay empty for these apps where asking
         // the app itself works, so the app is asked directly too.
-        for attempt in 0..<(switching && setCode == .success ? 6 : 1) {
-            if attempt > 0 { usleep(100_000) }
-            let candidates = [query(AXUIElementCreateSystemWide()), query(appElement)]
-            if let found = candidates.first(where: { isAnswering(role: $0.element.flatMap(role)) }) { best = found; break }
-            if best.element == nil, let some = candidates.first(where: { $0.element != nil }) { best = some }
+        let candidates = [best, query(appElement)]
+        if let found = candidates.first(where: { isAnswering(role: $0.element.flatMap(role)) }) {
+            best = found
+        } else if best.element == nil, let some = candidates.first(where: { $0.element != nil }) {
+            best = some
         }
         if let setCode {
             let now = best.element.flatMap(role).map { "role \($0)" } ?? "no element (code \(best.code.rawValue))"

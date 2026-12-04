@@ -61,9 +61,11 @@ final class MeetingEndTests: XCTestCase {
         XCTAssertNil(run.run(30, mic: true, far: true))
         run.callVisible = false
         // Gone for 10 s and 20 s of silence on both sides: the later of the two.
+        // It asks; a call read as gone is never ended without a question.
         let result = run.run(120)
         XCTAssertEqual(result?.at, 30 + 20)
-        XCTAssertEqual(isEnd(result?.verdict)?.why, .callEnded)
+        XCTAssertEqual(result?.verdict, .ask)
+        XCTAssertNil(isEnd(result?.verdict))
     }
 
     func testCallGoneButSomeoneStillTalkingKeepsRecording() {
@@ -139,7 +141,7 @@ final class MeetingEndTests: XCTestCase {
         run.callVisible = true
         _ = run.run(30, mic: true, far: true)
         run.callVisible = false
-        XCTAssertEqual(isEnd(run.run(100)?.verdict)?.why, .callEnded)
+        XCTAssertEqual(run.run(100)?.verdict, .ask)
     }
 
     func testAnUnknownProbeChangesNothing() {
@@ -148,7 +150,45 @@ final class MeetingEndTests: XCTestCase {
         run.callVisible = nil
         XCTAssertNil(run.run(500), "no answer yet from the check: the call stays up")
         run.callVisible = false
-        XCTAssertNotNil(isEnd(run.run(60)?.verdict))
+        XCTAssertEqual(run.run(60)?.verdict, .ask)
+    }
+
+    func testACallGoneForGoodNeverEndsWithoutAskingFirst() {
+        var run = Run(start: start, callVisible: true)
+        _ = run.run(30, mic: true, far: true)
+        run.callVisible = false
+        let first = run.run(3600)
+        XCTAssertEqual(first?.verdict, .ask)
+        // The question gets its full minute before anything ends.
+        XCTAssertNil(run.run(59))
+        XCTAssertEqual(isEnd(run.run(5)?.verdict)?.why, .askTimedOut)
+    }
+
+    func testACallSeenAndStillUpUsesTheLongLimitEvenWithoutSystemAudio() {
+        var run = Run(start: start, farCaptured: false, callVisible: true)
+        _ = run.run(10, mic: true)
+        XCTAssertNil(run.run(599), "the call app says the call is up: not the three-minute rule")
+        XCTAssertEqual(run.run(5)?.at, 10 + 600)
+    }
+
+    func testFarSideCanBeHeardNeedsRealSoundFromTheTap() {
+        XCTAssertFalse(MeetingAudio.farSideCanBeHeard(capturing: true, usesTap: true, tapHeardSound: false), "zeros from a denied permission")
+        XCTAssertTrue(MeetingAudio.farSideCanBeHeard(capturing: true, usesTap: true, tapHeardSound: true))
+        XCTAssertTrue(MeetingAudio.farSideCanBeHeard(capturing: true, usesTap: false, tapHeardSound: false))
+        XCTAssertFalse(MeetingAudio.farSideCanBeHeard(capturing: false, usesTap: true, tapHeardSound: true))
+    }
+
+    func testAnUnreadableWindowListIsUnknownNotGone() {
+        var failed = true
+        let chrome = MeetingDetector.App(bundleId: "com.google.Chrome", name: "Chrome", readFailed: { failed }, titles: { [] })
+        XCTAssertNil(MeetingDetector.callStillUpOrUnknown(apps: [chrome], audioUsers: []))
+        failed = false
+        XCTAssertEqual(MeetingDetector.callStillUpOrUnknown(apps: [chrome], audioUsers: []), false)
+    }
+
+    func testABrowserUsingAudioIsACallUpWhateverTabIsInFront() {
+        XCTAssertTrue(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.google.Chrome.helper"]))
+        XCTAssertFalse(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.google.Chromex"]))
     }
 
     // MARK: A call that's up but quiet
@@ -321,16 +361,18 @@ final class MeetingEndTests: XCTestCase {
         var run = Run(start: start, calendarEnd: start.addingTimeInterval(5), callVisible: true)
         _ = run.run(40, mic: true, far: true)
         run.callVisible = false
-        let result = run.run(60)
+        XCTAssertEqual(run.run(60)?.verdict, .ask)
+        let result = run.run(100)
         let report = isEnd(result?.verdict)
-        XCTAssertEqual(report?.silent, 20)
-        XCTAssertEqual(report?.micSilent, 20)
-        XCTAssertEqual(report?.farSilent, 20)
+        XCTAssertEqual(report?.why, .askTimedOut)
+        XCTAssertEqual(report?.silent, 80)
+        XCTAssertEqual(report?.micSilent, 80)
+        XCTAssertEqual(report?.farSilent, 80)
         XCTAssertEqual(report?.farCaptured, true)
         XCTAssertEqual(report?.callSeen, true)
-        XCTAssertEqual(report?.callGoneFor, 19)
+        XCTAssertEqual(report?.callGoneFor, 79)
         XCTAssertEqual(report?.calendarPassed, true)
-        XCTAssertEqual(report?.logLine, "ended automatically, call ended: silent 20 s (mic 20 s, far side 20 s), system audio on, call gone for 19 s, calendar end passed, kept going no")
+        XCTAssertEqual(report?.logLine, "ended automatically, no answer to the question: silent 80 s (mic 80 s, far side 80 s), system audio on, call gone for 79 s, calendar end passed, kept going no")
     }
 
     // MARK: Speech, not clicks
@@ -380,7 +422,7 @@ final class MeetingEndTests: XCTestCase {
 
     func testABrowserTabIsUpWhileItsTitleShowsACall() {
         XCTAssertTrue(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox", "Meet - abc-defg-hij"])], audioUsers: []))
-        XCTAssertFalse(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.google.Chrome"]))
+        XCTAssertFalse(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.apple.Safari"]))
     }
 
     func testAnAppThatStaysOpenCountsOnlyWhileItUsesAudio() {
@@ -418,6 +460,8 @@ final class MeetingEndTests: XCTestCase {
         var farCaptured = true
         var calendarEnd: Date?
         var call: Bool? = false
+        var canShow = true
+        var visible = true
         let log = Log()
         init(now: Date) { self.now = now }
 
@@ -432,10 +476,11 @@ final class MeetingEndTests: XCTestCase {
                 isDictating: { [unowned self] in self.dictating },
                 farCaptured: { [unowned self] in self.farCaptured },
                 calendarEnd: { [unowned self] in self.calendarEnd },
-                showAsk: { [unowned self] in self.log.shown += 1 },
+                showAsk: { [unowned self] in self.log.shown += 1; return self.canShow },
                 hideAsk: { [unowned self] in self.log.hidden += 1 },
                 finish: { [unowned self] report in self.log.finished.append(report) })
             hooks.probeEvery = 5
+            hooks.askVisible = { [unowned self] in self.visible }
             return MeetingEndWatcher(start: now, hooks: hooks)
         }
 
@@ -463,11 +508,37 @@ final class MeetingEndTests: XCTestCase {
         env.advance(30, watcher: watcher, speaking: { _ in (true, true) })
         env.call = false
         env.advance(60, watcher: watcher)
-        XCTAssertEqual(env.log.finished.count, 1)
-        XCTAssertEqual(env.log.finished.first?.why, .callEnded)
+        XCTAssertEqual(env.log.shown, 1, "the call going away only asks")
+        XCTAssertTrue(env.log.finished.isEmpty)
+        env.advance(60, watcher: watcher)
+        XCTAssertEqual(env.log.finished.first?.why, .askTimedOut)
         // Once it has ended it stays quiet.
         env.advance(60, watcher: watcher)
         XCTAssertEqual(env.log.finished.count, 1)
+    }
+
+    func testAQuestionThatCantBeShownNeverEndsTheMeeting() {
+        let env = Env(now: start)
+        env.canShow = false
+        let watcher = env.watcher()
+        env.advance(400, watcher: watcher)
+        XCTAssertGreaterThan(env.log.shown, 1, "asked again each second")
+        XCTAssertTrue(env.log.finished.isEmpty, "its minute never ran unseen")
+        env.canShow = true
+        env.advance(5, watcher: watcher)
+        XCTAssertTrue(env.log.finished.isEmpty)
+        env.advance(60, watcher: watcher)
+        XCTAssertEqual(env.log.finished.first?.why, .askTimedOut)
+    }
+
+    func testAQuestionThatLeavesTheScreenIsTakenBack() {
+        let env = Env(now: start)
+        let watcher = env.watcher()
+        env.advance(185, watcher: watcher)
+        XCTAssertEqual(env.log.shown, 1)
+        env.visible = false
+        env.advance(100, watcher: watcher)
+        XCTAssertTrue(env.log.finished.isEmpty, "off screen, so the minute can't end the meeting")
     }
 
     func testWatcherAsksThenEndsWithoutAnAnswer() {
@@ -528,6 +599,8 @@ final class MeetingEndTests: XCTestCase {
         XCTAssertTrue(env.log.finished.isEmpty)
         env.dictating = false
         env.advance(60, watcher: watcher)
+        XCTAssertEqual(env.log.shown, 1, "asks, rather than ending")
+        env.advance(61, watcher: watcher)
         XCTAssertEqual(env.log.finished.count, 1)
     }
 
@@ -582,6 +655,8 @@ final class MeetingEndTests: XCTestCase {
         watcher.tick()
         XCTAssertTrue(env.log.finished.isEmpty)
         env.advance(60, watcher: watcher)
+        XCTAssertEqual(env.log.shown, 1, "asks, rather than ending")
+        env.advance(61, watcher: watcher)
         XCTAssertEqual(env.log.finished.count, 1)
     }
     // MARK: The question on the pill

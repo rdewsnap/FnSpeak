@@ -406,28 +406,29 @@ final class MeetingController: NSObject, ObservableObject {
     /// call check, the calendar and the pill.
     private func startWatchingForEnd(since start: Date) {
         endWatcher?.stop()
-        let hooks = MeetingEndWatcher.Hooks(
+        var hooks = MeetingEndWatcher.Hooks(
             now: { Date() },
             probeCall: { done in
                 // App windows are read on the main thread's list but their titles can block: off it.
                 let apps = NSWorkspace.shared.runningApplications.compactMap(MeetingDetector.app)
                 DispatchQueue.global(qos: .utility).async {
-                    let up = MeetingDetector.callStillUp(apps: apps, audioUsers: MeetingAudio.bundleIdsUsingAudio())
+                    let up = MeetingDetector.callStillUpOrUnknown(apps: apps, audioUsers: MeetingAudio.bundleIdsUsingAudio())
                     DispatchQueue.main.async { done(up) }
                 }
             },
             isEnabled: { [weak self] in self?.prefs.meetingAutoEnd ?? false },
             isDictating: { [weak self] in self?.isDictating?() ?? false },
-            farCaptured: { [weak self] in self?.audio.capturesSystemAudio ?? false },
+            farCaptured: { [weak self] in self?.audio.farSideCanBeHeard ?? false },
             calendarEnd: { [weak self] in self?.meetingCalendarEnd },
             showAsk: { [weak self] in
-                guard let self else { return }
-                self.overlay.showMeetingEndAsk(.init(heading: "Quiet for a while. Ends in a minute."),
+                guard let self else { return false }
+                return self.overlay.showMeetingEndAsk(.init(heading: "Quiet for a while. Ends in a minute."),
                                                keepGoing: { [weak self] in self?.endWatcher?.answer(.keepGoing) },
                                                end: { [weak self] in self?.endWatcher?.answer(.end) })
             },
             hideAsk: { [weak self] in self?.overlay.clearMeetingEndAsk() },
             finish: { [weak self] report in self?.endAutomatically(report) })
+        hooks.askVisible = { [weak self] in self?.overlay.meetingEndAskVisible ?? false }
         let watcher = MeetingEndWatcher(start: start, hooks: hooks)
         endWatcher = watcher
         watcher.start()

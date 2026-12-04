@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.info("Permissions: microphone \(Self.microphoneState), accessibility \(ContextReader.requestAccessibility(prompt: false) ? "allowed" : "off")")
         quitOnTerminationSignal()
         ContextReader.limitWaits()
+        ElectronAccessibility.startWatching()
         MainMenu.install(target: self, settings: #selector(openSettings), about: #selector(openAbout))
         if let folder = ProcessInfo.processInfo.environment["FNSPEAK_KIT_GALLERY"] {
             return KitGallery.render(into: URL(fileURLWithPath: folder, isDirectory: true))

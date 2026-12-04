@@ -8,8 +8,8 @@ import Foundation
 ///
 /// The reasoning in one place: ending a recording early loses what was said
 /// afterwards, while recording on costs a longer transcript, so the numbers
-/// lean towards asking and towards waiting. Only a call that was seen and
-/// has plainly gone, with both sides quiet, ends without a question.
+/// lean towards asking and towards waiting. Nothing ends without a question
+/// first; an unanswered question ends it after a minute.
 struct MeetingEndRules: Equatable {
     /// The call's window or link has to be gone this long, so a title
     /// that changes for a moment, or one call handing over to the next,
@@ -168,9 +168,14 @@ struct MeetingEndMonitor {
             return now.timeIntervalSince(keptGoingAt) >= rules.keepGoingSilence && silence >= rules.keepGoingSilence ? ask(now) : .keep
         }
         if callUsable, let goneSince, now.timeIntervalSince(goneSince) >= rules.goneDebounce {
-            return silence >= rules.callGoneSilence ? .end(report(.callEnded)) : .keep
+            // Only ever asks: a call read as gone can be a tab switch or a window
+            // the check couldn't read, and ending on that loses the rest of the meeting.
+            return silence >= rules.callGoneSilence ? ask(now) : .keep
         }
-        var needed = callUsable ? rules.callUpSilence : rules.noCallSilence
+        // A call that was seen and is still up (or only just gone, inside the
+        // debounce) gets the long limit, heard far side or not.
+        let callUp = callSeen && (goneSince.map { now.timeIntervalSince($0) < rules.goneDebounce } ?? true)
+        var needed = callUp ? rules.callUpSilence : rules.noCallSilence
         if calendarPassed { needed = min(needed, rules.calendarPassedSilence) }
         return silence >= needed ? ask(now) : .keep
     }
@@ -250,13 +255,31 @@ extension MeetingDetector {
     /// nil when that can't be read, when an open app has to be enough.
     static func callStillUp(apps: [App], audioUsers: Set<String>?) -> Bool {
         apps.contains { app in
+            // A browser or one of its helper processes using audio is a call up
+            // whichever tab is in front: switching tabs hides the call's title.
+            if browserBundleIds.contains(app.bundleId), let audioUsers, usesAudio(app, audioUsers) { return true }
             guard callName(of: app, strict: true) != nil else { return false }
             if app.bundleId == "us.zoom.xos" || app.bundleId == "com.tinyspeck.slackmacgap" || browserBundleIds.contains(app.bundleId) {
                 return true
             }
             guard let audioUsers else { return true }
             // The call's audio often runs in a helper process: "com.microsoft.teams2.helper".
-            return audioUsers.contains { $0 == app.bundleId || $0.hasPrefix(app.bundleId + ".") }
+            return usesAudio(app, audioUsers)
         }
+    }
+
+    /// `callStillUp`, but nil when it says no only because a window list
+    /// couldn't be read (Accessibility timed out or isn't allowed): unknown,
+    /// which the end rules treat as the call still being up.
+    static func callStillUpOrUnknown(apps: [App], audioUsers: Set<String>?) -> Bool? {
+        if callStillUp(apps: apps, audioUsers: audioUsers) { return true }
+        let windowApps = apps.filter {
+            $0.bundleId == "us.zoom.xos" || $0.bundleId == "com.tinyspeck.slackmacgap" || browserBundleIds.contains($0.bundleId)
+        }
+        return windowApps.contains { $0.readFailed() } ? nil : false
+    }
+
+    private static func usesAudio(_ app: App, _ audioUsers: Set<String>) -> Bool {
+        audioUsers.contains { $0 == app.bundleId || $0.hasPrefix(app.bundleId + ".") }
     }
 }

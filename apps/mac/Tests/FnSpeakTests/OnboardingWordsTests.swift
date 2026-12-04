@@ -31,6 +31,15 @@ final class OnboardingWordsTests: XCTestCase {
         XCTAssertEqual(check("Zorbex", known: ["zorbex"]), .alreadyKnown)
     }
 
+    func testOnlyWordsKnownToBeNewThisRunCanBeRemoved() {
+        OnboardingWords.resetAdded()
+        XCTAssertFalse(OnboardingWords.canRemove("Zorbex"), "a word that was there before, or couldn't be checked")
+        OnboardingWords.noteAdded("Zorbex")
+        XCTAssertTrue(OnboardingWords.canRemove("zorbex"))
+        XCTAssertFalse(OnboardingWords.canRemove("Plinth"))
+        OnboardingWords.resetAdded()
+    }
+
     func testVeryLongInputIsRefusedAtTheImportLimit() {
         XCTAssertEqual(check(String(repeating: "a", count: 80)), .word(String(repeating: "a", count: 80)))
         XCTAssertEqual(check(String(repeating: "a", count: 81)), .tooLong)

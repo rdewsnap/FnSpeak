@@ -28,6 +28,18 @@ enum OnboardingWords {
         return .word(word)
     }
 
+    /// Words this run added and knows were new (the vocabulary was read and
+    /// didn't have them), lowercased. Only these can be taken back: a word
+    /// that was there before, or that couldn't be checked, is never removed.
+    private(set) static var added = Set<String>()
+
+    static func noteAdded(_ word: String) { added.insert(word.lowercased()) }
+
+    static func canRemove(_ word: String) -> Bool { added.contains(word.lowercased()) }
+
+    /// Forget what was added, for tests and a fresh run.
+    static func resetAdded() { added = [] }
+
     /// Whether the step has anything to show for itself, for its button:
     /// Skip until a connector is on or a word is added.
     static func somethingDone(connected: Bool, words: [String]) -> Bool {
@@ -43,11 +55,16 @@ struct YourWordsSection: View {
     @Binding var words: [String]
     /// Made-up state, for drawing the step: nothing is saved.
     var isPreview = false
+    /// FnSpeak Cloud was picked, so the words go out with each dictation.
+    var usesCloud = false
 
     @State private var text = ""
     @State private var notice: String?
     @State private var flashing: String?
     @State private var vocabulary: Set<String> = []
+    /// The vocabulary was read from a running engine. Until then an empty
+    /// list says nothing about what is already saved.
+    @State private var vocabularyRead = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -76,19 +93,36 @@ struct YourWordsSection: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).fill(Theme.raised))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+            if usesCloud {
+                Text("On FnSpeak Cloud, your words are sent with each dictation so they're spelled right.")
+                    .font(Theme.Fonts.support).foregroundStyle(Theme.textSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 2)
+            }
         }
-        .onAppear { if !isPreview { engine.terms { vocabulary = Set($0.map { $0.text.lowercased() }) } } }
+        .onAppear(perform: readVocabulary)
+        .onChange(of: engine.isReady) { _, _ in readVocabulary() }
         .onChange(of: text) { _, _ in notice = nil }
+    }
+
+    private func readVocabulary() {
+        guard !isPreview, engine.isReady else { return }
+        engine.terms {
+            vocabulary = Set($0.map { $0.text.lowercased() })
+            vocabularyRead = true
+        }
     }
 
     private func tag(_ word: String) -> some View {
         HStack(spacing: 4) {
             Text(word).font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-            Button { remove(word) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.textSoft)
-                .help("Remove \(word)")
-                .accessibilityLabel("Remove \(word)")
+            if isPreview || OnboardingWords.canRemove(word) {
+                Button { remove(word) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textSoft)
+                    .help("Remove \(word)")
+                    .accessibilityLabel("Remove \(word)")
+            }
         }
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(Capsule().fill(Theme.accent.opacity(flashing == word ? 0.35 : 0.14)))
@@ -120,6 +154,8 @@ struct YourWordsSection: View {
                 // The same save as Vocabulary's Add. The engine may not be
                 // up yet on this step; it holds the word until it is.
                 engine.addTermsWhenReady([word], source: .user)
+                // Only a word checked against the saved vocabulary is known to be new.
+                if vocabularyRead { OnboardingWords.noteAdded(word) }
             }
             words.append(word)
             text = ""
@@ -128,7 +164,11 @@ struct YourWordsSection: View {
     }
 
     private func remove(_ word: String) {
-        if !isPreview { engine.removeTerm(word) }
+        if !isPreview {
+            // Never delete a word that was there before this step, or one that couldn't be checked.
+            guard OnboardingWords.canRemove(word) else { return }
+            engine.removeTerm(word)
+        }
         words.removeAll { $0 == word }
     }
 }
