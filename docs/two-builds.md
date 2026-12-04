@@ -334,6 +334,60 @@ and the notary login, either as the `fnspeak` keychain profile made once with
 `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific
 password). Notarizing uploads the app to Apple, so it is his call each time.
 
+#### What the disk image window looks like
+
+`scripts/make-dmg.sh` lays out the image so it opens as a fixed 660 by 400
+window with no toolbar, sidebar or status bar: the FnSpeak icon on the left,
+the Applications folder on the right, 128 point icons, and a near-black
+background with a white hairline rim, the word FnSpeak, an arrow and a black
+pill saying "Drag FnSpeak to Applications". Finder draws icon names in black in
+both light and dark mode, so the names sit on white capsules baked into the
+picture. The volume also gets the app icon.
+
+The background is `assets/dmg-background.tiff` (a 1x and 2x picture in one
+TIFF), drawn by `scripts/dmg-background.swift` with AppKit and the system
+font. After changing the look or the icon spots, regenerate and commit it:
+
+    swift scripts/dmg-background.swift assets/dmg-background.tiff
+
+The icon positions in `make-dmg.sh` (`APP_X`, `APPS_X`, `APP_Y`) and the
+arrow and name plates in the script have to agree. Finder puts an icon about
+45 points lower than the `position` it is given, which is why `APP_Y` is 130
+and the picture is drawn for icon centres at 175.
+
+Laying out the window drives Finder with AppleScript, so it needs a logged-in
+desktop session, and the first run asks for Automation permission for the
+terminal (System Settings, Privacy and Security, Automation). If that step
+fails or hangs past 90 seconds, `make-dmg.sh` warns and still writes a working
+plain image (app plus Applications link, opens as a bare folder). Check the
+last line it prints: `(designed window)` or `(plain window)`. A release should
+say designed. `FNSPEAK_DMG_PLAIN=1` skips the step on purpose. Any mount of
+the same volume name is detached first, so close the image before you run it.
+The result is a normal compressed read-only image, so signing, notarizing and
+stapling are unchanged. To look at it, open the DMG and check it in both
+appearances; a Finder with "Show Path Bar" on shows a strip over the bottom of
+the picture, and one showing hidden files also shows the `.background` and
+`.fseventsd` folders, neither of which a tester sees.
+
+#### Eject after installing (not built yet)
+
+A disk image can't run anything when it is opened or when the app is copied,
+so it can't eject itself. The app can offer it, on first launch only (a
+`Defaults` flag, so it never nags):
+
+- If the app is running from a path under `/Volumes/` (opened straight off the
+  image), offer "Move FnSpeak to Applications?". Copy the bundle to
+  `/Applications` (replacing an older copy once it has quit), relaunch from
+  there, and have the new copy do the next bullet.
+- If the app is running from `/Applications` and a mounted volume named
+  "FnSpeak" or "FnSpeak Tester" (see `FileManager.mountedVolumeURLs`) holds a
+  `FnSpeak.app`, offer "Eject the FnSpeak disk image?". Eject with
+  `NSWorkspace.shared.unmountAndEjectDevice(at:)` and say so quietly if it is
+  busy rather than retrying.
+
+This belongs in the onboarding flow, before the first step, in the Mac app
+source. A tester build should word the prompt the same way.
+
 "Check for Updates" in a tester build points at the public releases, which are
 customer builds; installing one replaces the tester build.
 
