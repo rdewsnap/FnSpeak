@@ -67,7 +67,7 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     // shaft and a taller triangular head, straight edges and sharp points.
     let y = appCentre.y
     let x0: CGFloat = 256, x1: CGFloat = 404
-    let shaftH: CGFloat = 30, headH: CGFloat = 70, headW: CGFloat = 46
+    let shaftH: CGFloat = 13, headH: CGFloat = 32, headW: CGFloat = 24
     let arrow = NSBezierPath()
     arrow.move(to: CGPoint(x: x0, y: y - shaftH / 2))
     arrow.line(to: CGPoint(x: x1 - headW, y: y - shaftH / 2))

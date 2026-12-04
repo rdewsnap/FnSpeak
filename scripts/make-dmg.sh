@@ -104,7 +104,7 @@ if [[ -z "$MOUNT" || ! -d "$MOUNT" ]]; then
 fi
 
 # Keep the volume's event log off; the folder itself is removed before detach.
-mkdir "$MOUNT/.fseventsd"
+mkdir -p "$MOUNT/.fseventsd"
 touch "$MOUNT/.fseventsd/no_log"
 
 ditto "$APP" "$MOUNT/FnSpeak.app"
