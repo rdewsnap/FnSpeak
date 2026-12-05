@@ -46,7 +46,7 @@ pub fn fit_dictation(text: &str, breaks: &str, raw: &str, ctx: &DictationContext
         Fitted { insert: fit_start(&text, &ctx.text_before, style, may_lowercase), delete_before: 0 }
     };
     if breaks.is_empty() {
-        fitted.insert = fit_end(fitted.insert, &ctx.text_after, style);
+        fitted.insert = fit_end(fitted.insert, &ctx.text_before, &ctx.text_after, style);
     } else {
         fitted.insert.push_str(breaks);
     }
@@ -221,11 +221,16 @@ const CLOSING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '…', '
 /// The end of the fit, from the text after the cursor: no full stop
 /// before a sentence that carries on in lower case or before punctuation,
 /// and a space before a word. Code keeps its stops and only gets the space.
-fn fit_end(mut insert: String, after: &str, style: Style) -> String {
+fn fit_end(mut insert: String, before: &str, after: &str, style: Style) -> String {
     let next = after.chars().next();
     let next_visible = after.trim_start_matches([' ', '\t', '\u{a0}']).chars().next();
     if style != Style::Code {
-        let carries_on = next_visible.is_some_and(char::is_lowercase);
+        // A word in lower case carries the sentence on. So does any word
+        // right after text that stops mid-sentence: it wasn't starting a
+        // sentence before the dictation went in, so its capital is its
+        // own ("I", a name, "API").
+        let carries_on =
+            next_visible.is_some_and(char::is_lowercase) || (inside_sentence(before) && next_visible.is_some_and(char::is_alphanumeric));
         let closed = next.is_some_and(|c| CLOSING.contains(&c));
         if carries_on || closed {
             insert = without_stop(&insert);
@@ -236,6 +241,13 @@ fn fit_end(mut insert: String, after: &str, style: Style) -> String {
         insert.push(' ');
     }
     insert
+}
+
+/// Text that stops partway through a sentence: not empty, and not ended
+/// by a full stop, question or exclamation mark, or a line break.
+fn inside_sentence(before: &str) -> bool {
+    let last = before.trim_end_matches([' ', '\t', '\u{a0}']).chars().next_back();
+    last.is_some_and(|c| !matches!(c, '.' | '!' | '?' | '\n' | '\r'))
 }
 
 /// `text` without the one full stop it ends with. An ellipsis or an
@@ -570,5 +582,28 @@ mod tests {
         assert_eq!(describe("12", "😀"), "before: ends digit, after: starts symbol");
         let line = describe("secret words here", "more secret words");
         assert!(!line.contains("secret") && !line.contains("here"));
+    }
+
+    #[test]
+    fn a_clause_put_inside_a_sentence_loses_its_stop() {
+        let c = ctx("Watch this if I start a sentence one way ", "and want to finish it another way.");
+        let f = fit("But don't know what I'm gonna say.", "But don't know what I'm gonna say.", &c);
+        assert_eq!(f.insert, "but don't know what I'm gonna say ");
+    }
+
+    #[test]
+    fn a_word_after_a_sentence_cut_open_carries_it_on() {
+        let say = "But don't know what I'm gonna say.";
+        for after in ["I want to finish it another way.", "Ryan wants it finished.", "API calls finish it.", "2 more ways."] {
+            let c = ctx("Watch this. If I start a sentence one way, ", after);
+            assert_eq!(fit(say, say, &c).insert, "but don't know what I'm gonna say ", "before {after:?}");
+        }
+        // After a finished sentence the next word starts a new one: the stop stays.
+        for before in ["That went well. ", "Did it work? ", "Done!\n"] {
+            let c = ctx(before, "I think so too.");
+            assert_eq!(fit("We should ship it.", "We should ship it.", &c).insert.trim_end(), "We should ship it.", "after {before:?}");
+        }
+        // At the very start of the field there is no sentence to carry on.
+        assert_eq!(fit("Hello there.", "Hello there.", &ctx("", "Ryan here.")).insert, "Hello there. ");
     }
 }
