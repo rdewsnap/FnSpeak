@@ -220,11 +220,12 @@ const CLOSING: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '…', '
 
 /// The end of the fit, from the text after the cursor: no full stop
 /// before a sentence that carries on in lower case or before punctuation,
-/// and a space before a word. Code keeps its stops and only gets the space.
+/// and a space before a word. In code only a sentence put inside another
+/// loses its stop: a single token keeps it ("self." typed before "name").
 fn fit_end(mut insert: String, before: &str, after: &str, style: Style) -> String {
     let next = after.chars().next();
     let next_visible = after.trim_start_matches([' ', '\t', '\u{a0}']).chars().next();
-    if style != Style::Code {
+    if style != Style::Code || (inside_sentence(before) && insert.trim().contains(char::is_whitespace)) {
         // A word in lower case carries the sentence on. So does any word
         // right after text that stops mid-sentence: it wasn't starting a
         // sentence before the dictation went in, so its capital is its
@@ -605,5 +606,15 @@ mod tests {
         }
         // At the very start of the field there is no sentence to carry on.
         assert_eq!(fit("Hello there.", "Hello there.", &ctx("", "Ryan here.")).insert, "Hello there. ");
+    }
+
+    #[test]
+    fn a_sentence_put_inside_one_loses_its_stop_in_code_apps_too() {
+        let say = "But don't know what I'm gonna say.";
+        let c = styled(Style::Code, "If I start a sentence one way ", "and want to finish it another way.");
+        assert_eq!(fit(say, say, &c).insert, "but don't know what I'm gonna say ");
+        // A single token is code: its dot stays.
+        let c = styled(Style::Code, "x = ", "name");
+        assert_eq!(fit("self.", "self.", &c).insert, "self. ");
     }
 }
