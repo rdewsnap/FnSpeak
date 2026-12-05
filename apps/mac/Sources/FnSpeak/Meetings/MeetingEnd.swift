@@ -80,7 +80,7 @@ struct MeetingEndMonitor {
     /// Numbers only: why a meeting ended and what the signals were, for the log.
     struct Report: Equatable {
         enum Why: Equatable {
-            case callEnded, askTimedOut, answeredEnd
+            case askTimedOut, answeredEnd
         }
         var why: Why
         var silent: Int
@@ -95,7 +95,6 @@ struct MeetingEndMonitor {
         var logLine: String {
             let lead: String
             switch why {
-            case .callEnded: lead = "ended automatically, call ended"
             case .askTimedOut: lead = "ended automatically, no answer to the question"
             case .answeredEnd: lead = "ended by answering the question"
             }
@@ -280,6 +279,10 @@ extension MeetingDetector {
     }
 
     private static func usesAudio(_ app: App, _ audioUsers: Set<String>) -> Bool {
-        audioUsers.contains { $0 == app.bundleId || $0.hasPrefix(app.bundleId + ".") }
+        if audioUsers.contains(where: { $0 == app.bundleId || $0.hasPrefix(app.bundleId + ".") }) { return true }
+        // Safari's page audio runs in WebKit's own processes (com.apple.WebKit.GPU,
+        // .WebContent), which don't carry Safari's id. Safari being in the app
+        // list means it is running.
+        return app.bundleId == "com.apple.Safari" && audioUsers.contains { $0.hasPrefix("com.apple.WebKit.") }
     }
 }

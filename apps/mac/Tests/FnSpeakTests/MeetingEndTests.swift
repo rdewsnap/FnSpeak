@@ -191,6 +191,15 @@ final class MeetingEndTests: XCTestCase {
         XCTAssertFalse(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.google.Chromex"]))
     }
 
+    func testSafariCountsAsUpWhileAWebKitProcessUsesAudio() {
+        let safari = app("com.apple.Safari", titles: ["Inbox"])
+        XCTAssertTrue(MeetingDetector.callStillUp(apps: [safari], audioUsers: ["com.apple.WebKit.GPU"]))
+        XCTAssertTrue(MeetingDetector.callStillUp(apps: [safari], audioUsers: ["com.apple.WebKit.WebContent"]))
+        XCTAssertFalse(MeetingDetector.callStillUp(apps: [safari], audioUsers: []))
+        XCTAssertFalse(MeetingDetector.callStillUp(apps: [], audioUsers: ["com.apple.WebKit.GPU"]), "Safari not running")
+        XCTAssertFalse(MeetingDetector.callStillUp(apps: [app("com.google.Chrome", titles: ["Inbox"])], audioUsers: ["com.apple.WebKit.GPU"]))
+    }
+
     // MARK: A call that's up but quiet
 
     func testAQuietCallIsAskedAboutAfterTenMinutesNotBefore() {

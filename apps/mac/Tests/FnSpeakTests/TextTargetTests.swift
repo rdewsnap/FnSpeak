@@ -130,6 +130,19 @@ final class TextTargetTests: XCTestCase {
         XCTAssertFalse(ElectronAccessibility.hasMarker(frameworks: []))
     }
 
+    func testAFailedSwitchOnIsTriedAgainAndASuccessIsNot() {
+        let pid: pid_t = 987_654
+        ElectronAccessibility.forget(pid: pid)
+        XCTAssertTrue(ElectronAccessibility.claim(pid: pid))
+        XCTAssertFalse(ElectronAccessibility.settle(pid: pid, code: .cannotComplete))
+        XCTAssertFalse(ElectronAccessibility.hasTried(pid: pid), "released for the next activation")
+        XCTAssertTrue(ElectronAccessibility.claim(pid: pid))
+        XCTAssertTrue(ElectronAccessibility.settle(pid: pid, code: .success))
+        XCTAssertTrue(ElectronAccessibility.hasTried(pid: pid))
+        XCTAssertFalse(ElectronAccessibility.claim(pid: pid))
+        ElectronAccessibility.forget(pid: pid)
+    }
+
     func testAccessibilityIsSwitchedOnForASilentElectronApp() {
         XCTAssertTrue(ElectronAccessibility.shouldSwitchOn(bundleId: "com.example.chat", frameworks: electronFrameworks, answering: false, alreadyTried: false))
         // Known by id when the bundle can't be read.

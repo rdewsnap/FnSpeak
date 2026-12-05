@@ -447,7 +447,6 @@ final class MeetingController: NSObject, ObservableObject {
         Log.info("Meeting \(current?.id ?? 0): \(report.logLine)")
         stop()
         switch report.why {
-        case .callEnded: overlay.show(.message("The call ended, so the meeting was stopped."))
         case .askTimedOut: overlay.show(.message("No answer, so the meeting was stopped."))
         case .answeredEnd: break
         }

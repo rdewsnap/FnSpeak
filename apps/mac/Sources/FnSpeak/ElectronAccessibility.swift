@@ -90,6 +90,15 @@ enum ElectronAccessibility {
         lock.unlock()
     }
 
+    /// Records how a switch-on went. A failure (likely an app still
+    /// launching) releases the process id so the next activation or
+    /// dictation tries once more; a success keeps it claimed.
+    @discardableResult
+    static func settle(pid: pid_t, code: AXError) -> Bool {
+        if code != .success { forget(pid: pid) }
+        return code == .success
+    }
+
     static func hasTried(pid: pid_t) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -122,6 +131,7 @@ enum ElectronAccessibility {
         guard shouldSwitchOn(bundleId: bundleId, frameworks: frameworks, answering: false, alreadyTried: hasTried(pid: pid)),
               claim(pid: pid) else { return }
         let (code, enhanced) = switchOn(AXUIElementCreateApplication(pid))
+        settle(pid: pid, code: code)
         Log.info("Accessibility switched on for \(bundleId ?? "?") (pid \(pid)) on activation: \(enhanced ? "AXEnhancedUserInterface" : "AXManualAccessibility") result \(code.rawValue)")
     }
 
@@ -156,6 +166,7 @@ enum ElectronAccessibility {
         if switching {
             let result = switchOn(appElement)
             setCode = result.code
+            settle(pid: pid, code: result.code)
             usedEnhanced = result.enhanced
         }
         // The system-wide answer can stay empty for these apps where asking

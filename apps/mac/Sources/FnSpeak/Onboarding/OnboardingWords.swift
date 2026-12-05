@@ -35,7 +35,12 @@ enum OnboardingWords {
 
     static func noteAdded(_ word: String) { added.insert(word.lowercased()) }
 
-    static func canRemove(_ word: String) -> Bool { added.contains(word.lowercased()) }
+    /// Words typed before the engine loaded and still waiting to be saved
+    /// (`EngineController.pendingTerms`). They can't be in the saved
+    /// vocabulary yet, so they can be taken back too.
+    static func canRemove(_ word: String, pending: [String] = []) -> Bool {
+        added.contains(word.lowercased()) || pending.contains { $0.caseInsensitiveCompare(word) == .orderedSame }
+    }
 
     /// Forget what was added, for tests and a fresh run.
     static func resetAdded() { added = [] }
@@ -105,6 +110,8 @@ struct YourWordsSection: View {
         .onChange(of: text) { _, _ in notice = nil }
     }
 
+    private var pendingWords: [String] { engine.pendingTerms.map(\.text) }
+
     private func readVocabulary() {
         guard !isPreview, engine.isReady else { return }
         engine.terms {
@@ -116,7 +123,7 @@ struct YourWordsSection: View {
     private func tag(_ word: String) -> some View {
         HStack(spacing: 4) {
             Text(word).font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
-            if isPreview || OnboardingWords.canRemove(word) {
+            if isPreview || OnboardingWords.canRemove(word, pending: pendingWords) {
                 Button { remove(word) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.textSoft)
@@ -166,7 +173,7 @@ struct YourWordsSection: View {
     private func remove(_ word: String) {
         if !isPreview {
             // Never delete a word that was there before this step, or one that couldn't be checked.
-            guard OnboardingWords.canRemove(word) else { return }
+            guard OnboardingWords.canRemove(word, pending: pendingWords) else { return }
             engine.removeTerm(word)
         }
         words.removeAll { $0 == word }

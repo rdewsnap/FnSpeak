@@ -40,6 +40,13 @@ final class OnboardingWordsTests: XCTestCase {
         OnboardingWords.resetAdded()
     }
 
+    func testAWordStillWaitingForTheEngineCanBeRemoved() {
+        OnboardingWords.resetAdded()
+        XCTAssertFalse(OnboardingWords.canRemove("Zorbex"))
+        XCTAssertTrue(OnboardingWords.canRemove("zorbex", pending: ["Zorbex"]))
+        XCTAssertFalse(OnboardingWords.canRemove("Plinth", pending: ["Zorbex"]), "one that existed before stays")
+    }
+
     func testVeryLongInputIsRefusedAtTheImportLimit() {
         XCTAssertEqual(check(String(repeating: "a", count: 80)), .word(String(repeating: "a", count: 80)))
         XCTAssertEqual(check(String(repeating: "a", count: 81)), .tooLong)
