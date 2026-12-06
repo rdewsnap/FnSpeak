@@ -310,7 +310,53 @@ final class Overlay {
         let hint: String
         /// Its shortcut, shown in bold on the hover label.
         var key: String?
+        /// Buttons that take the menu's place when this one is clicked,
+        /// instead of `run`.
+        var choices: [PillAction] = []
         let run: () -> Void
+    }
+
+    /// Which buttons the open pill shows, and what a click on one does.
+    struct PillMenu: Equatable {
+        enum Click { case run, stay }
+
+        /// How long the pill stays open once the pointer leaves it, and
+        /// longer with choices up, which were asked for with a click.
+        static let grace: TimeInterval = 0.3
+        static let choosingGrace: TimeInterval = 2.5
+
+        /// The action whose choices are up, and since when.
+        private var choosing: String?
+        private var since = Date.distantPast
+
+        init(choosing: String? = nil) { self.choosing = choosing }
+
+        var isChoosing: Bool { choosing != nil }
+
+        func shown(_ actions: [PillAction]) -> [PillAction] {
+            actions.first { $0.id == choosing }?.choices ?? actions
+        }
+
+        mutating func click(_ action: PillAction, at now: Date = Date()) -> Click {
+            if !action.choices.isEmpty {
+                choosing = action.id
+                since = now
+                return .stay
+            }
+            // The second half of a double click, on a choice that has only
+            // just come up under the pointer.
+            if isChoosing, now.timeIntervalSince(since) < NSEvent.doubleClickInterval { return .stay }
+            close()
+            return .run
+        }
+
+        mutating func close() { choosing = nil }
+    }
+
+    /// Whether a press has travelled far enough to be moving the pill. A
+    /// quick click often slips a few points and is still a click.
+    static func isDrag(from start: NSPoint, to now: NSPoint) -> Bool {
+        hypot(now.x - start.x, now.y - start.y) >= 8
     }
 
     /// The idle pill's menu, in order.
@@ -558,7 +604,8 @@ final class Overlay {
 
     /// For DevTools: the idle pill open on one edge, with one button hovered.
     static func previewView(alignment: Alignment, hovering: String?, agenda: [AgendaItem]? = nil, later: AgendaItem? = nil,
-                            scale: CGFloat = 1, agendaHover: (row: String, button: String?)? = nil) -> NSView {
+                            scale: CGFloat = 1, agendaHover: (row: String, button: String?)? = nil,
+                            extra: [PillAction] = [], choosing: String? = nil) -> NSView {
         let model = Model()
         model.previewHover = agendaHover
         model.alignment = alignment
@@ -568,11 +615,11 @@ final class Overlay {
             PillAction(id: "dictate", symbol: "mic.fill", label: "Dictate", hint: "Start dictating.", key: "fn") {},
             PillAction(id: "note", symbol: "square.and.pencil", label: "Note", hint: "Jot a note and start talking.") {},
             PillAction(id: "meeting", symbol: "record.circle", label: "Meeting", hint: "Record and transcribe a meeting.") {},
-        ]
+        ] + extra
         model.agenda = agenda ?? []
         model.later = later
         let side = alignment == .leading || alignment == .trailing
-        let host = NSHostingView(rootView: PillView(model: model, open: true, hovering: hovering, agenda: agenda != nil).background(Color.gray))
+        let host = NSHostingView(rootView: PillView(model: model, open: true, hovering: hovering, agenda: agenda != nil, choosing: choosing).background(Color.gray))
         host.frame = NSRect(origin: .zero, size: side ? sidePanelSize : panelSize)
         return host
     }
@@ -956,9 +1003,6 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
     var dragMoved: (() -> Void)?
     var dragEnded: (() -> Void)?
 
-    /// How far a press has to travel before it's a drag and not a click.
-    private let slop: CGFloat = 4
-
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     /// Press anywhere on the pill and pull to move it. The press is followed
@@ -982,7 +1026,7 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
                 return super.mouseDown(with: event)
             }
             let mouse = NSEvent.mouseLocation
-            if !dragging, hypot(mouse.x - start.x, mouse.y - start.y) >= slop {
+            if !dragging, Overlay.isDrag(from: start, to: mouse) {
                 dragging = true
                 NSCursor.closedHand.push()
             }
@@ -999,6 +1043,7 @@ private struct PillView: View {
     /// The idle pill is open as a menu.
     @State private var expanded: Bool
     @State private var hoverToken = 0
+    @State private var menu: Overlay.PillMenu
     /// The menu button under the pointer.
     @State private var hoveredAction: String?
     /// Today's meetings are out beside the meeting button.
@@ -1006,8 +1051,9 @@ private struct PillView: View {
     @State private var agendaToken = 0
 
     /// `open`, `hovering` and `agenda` stand in for the pointer, for DevTools.
-    init(model: Overlay.Model, open: Bool = false, hovering: String? = nil, agenda: Bool = false) {
+    init(model: Overlay.Model, open: Bool = false, hovering: String? = nil, agenda: Bool = false, choosing: String? = nil) {
         self.model = model
+        _menu = State(initialValue: Overlay.PillMenu(choosing: choosing))
         _expanded = State(initialValue: open)
         _hoveredAction = State(initialValue: hovering)
         _agendaOpen = State(initialValue: agenda)
@@ -1041,6 +1087,8 @@ private struct PillView: View {
             hoveredAction = nil
             expanded = false
         }
+        // A dictation or message took the pill over: choices don't wait for it.
+        .onChange(of: model.state) { _, _ in menu.close() }
     }
 
     private var onSide: Bool { model.alignment == .leading || model.alignment == .trailing }
@@ -1086,7 +1134,11 @@ private struct PillView: View {
                 agendaOpen = false
             }
         }
-        .onChange(of: expanded) { _, open in if !open { agendaOpen = false } }
+        .onChange(of: expanded) { _, open in
+            guard !open else { return }
+            agendaOpen = false
+            menu.close()
+        }
         .animation(.easeOut(duration: 0.12), value: agendaOpen)
         // The pointer counts as on the pill a little way around it, and all
         // the way to the edge of the screen, so brushing its rim or the gap
@@ -1171,7 +1223,7 @@ private struct PillView: View {
         // or not the button heard about it.
         hoveredAction = nil
         let token = hoverToken
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (menu.isChoosing ? Overlay.PillMenu.choosingGrace : Overlay.PillMenu.grace)) {
             if token == hoverToken { expanded = false }
         }
     }
@@ -1187,8 +1239,9 @@ private struct PillView: View {
     }
 
     @ViewBuilder private func menuButtons(labels: Bool) -> some View {
-        ForEach(model.actions) { action in
+        ForEach(menu.shown(model.actions)) { action in
             PillMenuButton(action: action, showsLabel: labels, scale: model.scale, tip: tipSide, hovered: $hoveredAction) {
+                guard menu.click(action) == .run else { return agendaOpen = false }
                 expanded = false
                 action.run()
             }

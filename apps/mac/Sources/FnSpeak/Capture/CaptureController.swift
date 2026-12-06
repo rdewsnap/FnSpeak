@@ -317,14 +317,17 @@ final class CaptureController {
 
     // MARK: - Menus
 
-    /// The pill's Flag item.
+    /// The pill's Flag button. Its choices come up in the pill itself: a
+    /// menu there was shut by the second click of a double click.
     var pillAction: Overlay.PillAction {
-        .init(id: "flag", symbol: "flag", label: "Flag", hint: "Flag the last dictation good or bad, or add a note (developer build).") { [weak self] in
-            guard let self else { return }
-            let menu = NSMenu()
-            self.addFlagItems(to: menu)
-            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-        }
+        .init(id: "flag", symbol: "flag", label: "Flag", hint: "Flag the last dictation good or bad, or add a note (developer build).", choices: [
+            .init(id: "flag-good", symbol: "hand.thumbsup", label: "Good", hint: "Mark the last dictation good.", key: "⌃⌥⌘G") { [weak self] in self?.flag("good") },
+            .init(id: "flag-bad", symbol: "hand.thumbsdown", label: "Bad", hint: "Mark the last dictation bad.", key: "⌃⌥⌘B") { [weak self] in self?.flag("bad") },
+            .init(id: "flag-note", symbol: "text.bubble", label: "Add Note", hint: "Write a note on the last dictation.", key: "⌃⌥⌘N") { [weak self] in
+                // Its window runs its own loop, so let the click finish first.
+                DispatchQueue.main.async { self?.askForNote() }
+            },
+        ]) {}
     }
 
     /// The top of the menu bar menu: which build this is, and the Capture submenu.
