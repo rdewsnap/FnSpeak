@@ -8,6 +8,9 @@ enum AppInfo {
     static let helpURL = URL(string: "https://github.com/rdewsnap/FnSpeak#readme")!
     static let releasesURL = URL(string: "https://github.com/rdewsnap/FnSpeak/releases")!
 
+    /// Where anyone gets the app, for a copy that has to be replaced.
+    static let downloadURL = URL(string: "https://fnspeak.com/#get")!
+
     /// From Info.plist; a bare `swift run` binary has none.
     static var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"

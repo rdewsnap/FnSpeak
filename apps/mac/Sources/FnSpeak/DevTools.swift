@@ -28,6 +28,7 @@ import SwiftUI
 ///   FNSPEAK_KIT_GALLERY=/some/dir draw the design kit's gallery sheets there
 ///                                 (light and dark) and quit, without loading anything
 ///   FNSPEAK_FOCUS_MEETING=12      with FNSPEAK_SNAPSHOTS: open that meeting on the Meetings page
+///   FNSPEAK_FIX_CLEANUP=1         with FNSPEAK_SNAPSHOTS: press the button that fixes AI cleanup
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
 ///                                 (see ModelLocator), to leave real data alone
 enum DevTools {
@@ -53,7 +54,8 @@ enum DevTools {
           waitForEngine(engine) {
             let loadMs = Int(Date().timeIntervalSince(loadStarted) * 1000)
             try? "engine \(engine.status) after \(loadMs) ms\n".write(to: directory.appendingPathComponent("load.txt"), atomically: true, encoding: .utf8)
-            selfTest(engine: engine, directory: directory) {
+            fixCleanup(engine: engine, directory: directory) {
+             selfTest(engine: engine, directory: directory) {
                 // With a meeting controller, so the Meetings page draws what's stored.
                 var actions = MainWindowActions()
                 actions.meetings = MeetingController(engine: engine, overlay: Overlay())
@@ -80,8 +82,38 @@ enum DevTools {
                     }
                 }
             }
+            }
           }
         }
+    }
+
+    /// With FNSPEAK_FIX_CLEANUP=1: press the button for whatever keeps AI
+    /// cleanup off, up to four times, and write down what came of each.
+    private static func fixCleanup(engine: EngineController, directory: URL, then work: @escaping () -> Void) {
+        guard ProcessInfo.processInfo.environment["FNSPEAK_FIX_CLEANUP"] == "1", engine.isReady else { return work() }
+        ModelDownloader.shared.onReady = { item in
+            guard item == .cleanup else { return }
+            ModelLocator.useDownloadedCleanupModel()
+            engine.reconfigureCleanup()
+        }
+        var lines: [String] = []
+        func step(_ pressed: Int) {
+            let downloading: Bool
+            if case .downloading = ModelDownloader.shared.state(.cleanup) { downloading = true } else { downloading = false }
+            if engine.restartingCleanup || downloading {
+                return DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { step(pressed) }
+            }
+            lines.append(engine.cleanupProblem.map { "\($0) [\($0.button() ?? "no button")] \(engine.cleanupError ?? "")" } ?? "cleanup is on")
+            if case .failed(let message) = ModelDownloader.shared.state(.cleanup) { lines.append("download failed: \(message)") }
+            // The other buttons open a web page or a window.
+            guard pressed < 4, let problem = engine.cleanupProblem, problem != .appIncomplete, problem != .notSetUp else {
+                try? (lines.joined(separator: "\n") + "\n").write(to: directory.appendingPathComponent("cleanup.txt"), atomically: true, encoding: .utf8)
+                return work()
+            }
+            problem.fix(engine)
+            step(pressed + 1)
+        }
+        step(0)
     }
 
     private static func waitForEngine(_ engine: EngineController, then work: @escaping () -> Void) {
@@ -328,7 +360,7 @@ enum DevTools {
                 engine.history(limit: 1) { entries in
                     if let last = entries.first, last.text == d.text, last.appId == context.appId { engine.deleteHistoryEntry(last.id) }
                 }
-                finish("ok in \(ms) ms (stt \(d.sttMs) ms, cleanup \(d.cleanupMs) ms, \(d.cleanerLabel))\nraw: \(d.raw)\ntext: \(d.text)\nwarning: \(engine.cleanupWarning ?? "none")\n")
+                finish("ok in \(ms) ms (stt \(d.sttMs) ms, cleanup \(d.cleanupMs) ms, \(d.cleanerLabel))\nraw: \(d.raw)\ntext: \(d.text)\nwarning: \(engine.cleanupProblem.map { "\($0): \(engine.cleanupError ?? "")" } ?? engine.cloudWarning ?? "none")\n")
             case .failure(let error):
                 finish("failed in \(ms) ms: \(error.localizedDescription)\n")
             }

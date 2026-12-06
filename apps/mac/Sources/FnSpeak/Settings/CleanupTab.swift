@@ -21,6 +21,10 @@ struct CleanupTab: View {
                 }
             }
 
+            if let problem = engine.cleanupProblem {
+                KitSection { CleanupFixRow(engine: engine, problem: problem, inSettings: true) }
+            }
+
             KitSection {
                 Text(placeExplanation).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -55,7 +59,7 @@ struct CleanupTab: View {
                     KitSection(title: "Local model") {
                         if prefs.mode == "filterOnly" {
                             HStack {
-                                Text("Off for now. Only the instant filter runs.").foregroundStyle(.secondary)
+                                Text("AI cleanup is off. Only the built-in rules run.").foregroundStyle(.secondary)
                                 Spacer()
                                 Button("Turn On") { prefs.mode = "local" }
                             }
@@ -72,7 +76,9 @@ struct CleanupTab: View {
                         } else {
                             LabeledContent("Model", value: models.first?.lastPathComponent ?? "None found")
                         }
-                        LabeledContent("llama-server", value: ModelLocator.llamaServer?.path ?? "Not found")
+                        if BuildFlavor.isDeveloper {
+                            LabeledContent("llama-server", value: ModelLocator.llamaServer?.path ?? "Not found")
+                        }
                         Toggle("Clean up while I talk", isOn: $prefs.cleanWhileTalking)
                         Text("Each finished sentence is cleaned while you keep talking, so long dictations are ready sooner when you let go. A correction like \u{201C}no, I meant Tuesday\u{201D} still gets the whole dictation cleaned together.")
                             .font(.callout).foregroundStyle(.secondary)
@@ -98,7 +104,7 @@ struct CleanupTab: View {
                 Button("Edit in Vocabulary") { SettingsRouter.shared.tab = .vocabulary }
             }
 
-            if let warning = engine.cleanupWarning {
+            if let warning = engine.cloudWarning {
                 KitSection { Text(warning).foregroundStyle(.orange) }
             }
         }
@@ -165,7 +171,7 @@ struct CleanupTab: View {
         switch hardware.recommendedMode {
         case .local: name = "Local model"
         case .cloud: name = "FnSpeak Cloud"
-        case .filterOnly: name = "Filter only"
+        case .filterOnly: name = "No AI cleanup"
         case .raw: name = "Raw"
         }
         let chip = hardware.appleSilicon ? "Apple silicon" : "Intel"

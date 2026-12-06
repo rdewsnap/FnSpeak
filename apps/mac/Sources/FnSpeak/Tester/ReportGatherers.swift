@@ -164,7 +164,8 @@ enum ReportGatherers {
             case .ready: s.line("Engine", "ready")
             case .failed(let message): s.line("Engine", "failed: \(message)")
             }
-            s.line("Cleanup warning", engine.cleanupWarning ?? "none")
+            s.line("Cleanup problem", engine.cleanupProblem.map { "\($0): \(engine.cleanupError ?? "")" } ?? "none")
+            s.line("Cloud warning", engine.cloudWarning ?? "none")
             s.line("Blocked", engine.blockedReason ?? "no")
             s.line("Local speech model", engine.hasLocalSpeech ? "yes" : "no")
             if let last = engine.lastDictation {

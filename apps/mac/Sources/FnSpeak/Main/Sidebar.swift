@@ -136,8 +136,13 @@ enum EngineSummary {
         switch engine.status {
         case .loading: return "Loading…"
         case .failed: return "Needs attention"
-        case .ready: return engine.cleanupWarning == nil ? "Ready" : "Ready, filter only"
+        case .ready: return ready(problem: engine.cleanupProblem, cloudWarning: engine.cloudWarning)
         }
+    }
+
+    static func ready(problem: CleanupProblem?, cloudWarning: String?) -> String {
+        if problem != nil { return "Ready, AI cleanup off" }
+        return cloudWarning == nil ? "Ready" : "Ready, not using Cloud"
     }
 
     static func color(engine: EngineController, prefs: Preferences) -> Color {
@@ -145,7 +150,7 @@ enum EngineSummary {
         switch engine.status {
         case .loading: return .yellow
         case .failed: return .red
-        case .ready: return engine.cleanupWarning == nil ? .green : .yellow
+        case .ready: return engine.cleanupProblem == nil && engine.cloudWarning == nil ? .green : .yellow
         }
     }
 
@@ -155,7 +160,7 @@ enum EngineSummary {
         case "cloud": return "FnSpeak Cloud"
         case "ownModel": return "Your own model"
         case "raw": return "Raw"
-        default: return "Filter only"
+        default: return "AI cleanup off"
         }
     }
 }

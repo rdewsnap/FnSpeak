@@ -424,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .whisper:
             if !engine.isReady { engine.load() } else { engine.adoptLocalSpeech() }
         case .cleanup, .general:
+            if item == .cleanup { ModelLocator.useDownloadedCleanupModel() }
             // On Cloud the cleanup model is the offline backup, loaded beside it.
             if prefs.usesCloud || prefs.mode == "local" {
                 if engine.isReady { engine.reconfigureCleanup() } else if engine.status != .loading { engine.load() }
@@ -981,8 +982,16 @@ extension AppDelegate: NSMenuDelegate {
             menu.addItem(fix)
         }
         menu.addItem(withTitle: prefs.paused ? "Paused" : status, action: nil, keyEquivalent: "")
-        if let warning = engine.cleanupWarning {
-            menu.addItem(withTitle: warning, action: nil, keyEquivalent: "")
+        if engine.cleanupProblem != nil {
+            let fix = NSMenuItem(title: "\(CleanupProblem.title). Fix…", action: #selector(openHome), keyEquivalent: "")
+            fix.target = self
+            fix.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)
+            menu.addItem(fix)
+        }
+        if let warning = engine.cloudWarning {
+            let fix = NSMenuItem(title: warning, action: #selector(openAccount), keyEquivalent: "")
+            fix.target = self
+            menu.addItem(fix)
         }
         if engine.isReady, !engine.hasLocalSpeech {
             let offline = NSMenuItem(title: "Download offline models…", action: #selector(downloadOfflineModels), keyEquivalent: "")

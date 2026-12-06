@@ -70,6 +70,17 @@ enum ModelLocator {
         return files.first { isFineTune($0) } ?? files.first
     }
 
+    /// The cleanup model the app downloads, if it's on disk.
+    static var downloadedCleanupModel: URL? {
+        cleanupModelCandidates.first { $0.lastPathComponent == ModelDownloader.Item.cleanup.fileName }
+    }
+
+    /// Clean up with the downloaded model, whatever else is in the folder.
+    static func useDownloadedCleanupModel() {
+        guard downloadedCleanupModel != nil, cleanupModel != downloadedCleanupModel else { return }
+        UserDefaults.standard.set(ModelDownloader.Item.cleanup.fileName, forKey: cleanupModelKey)
+    }
+
     /// What "Automatic" resolves to, for the picker.
     static var automaticCleanupModelName: String {
         let files = cleanupModelCandidates
@@ -134,18 +145,27 @@ enum ModelLocator {
         return candidates.compactMap { $0 }.first { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDir) && isDir.boolValue }
     }
 
+    /// The app's own, which every complete copy has.
+    static var bundledLlamaServer: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("llama-server").executableOrNil
+    }
+
     /// Bundled in the app's Resources, else Homebrew's.
     static var llamaServer: URL? {
         let candidates = [
-            Bundle.main.resourceURL?.appendingPathComponent("llama-server"),
+            bundledLlamaServer,
             URL(fileURLWithPath: "/opt/homebrew/bin/llama-server"),
             URL(fileURLWithPath: "/usr/local/bin/llama-server"),
         ]
-        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        return candidates.lazy.compactMap { $0?.executableOrNil }.first
     }
 
     private static func contents(of dir: URL) -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
             .sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
     }
+}
+
+private extension URL {
+    var executableOrNil: URL? { FileManager.default.isExecutableFile(atPath: path) ? self : nil }
 }

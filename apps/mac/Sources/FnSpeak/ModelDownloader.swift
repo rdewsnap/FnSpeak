@@ -132,8 +132,10 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         FileManager.default.fileExists(atPath: ModelLocator.modelsDirectory.appendingPathComponent(Item.general.fileName).path)
     }
 
-    func download(_ item: Item) {
-        guard tasks[item] == nil, state(item) != .unpacking, !item.isPresent else { return }
+    /// `replacing`: fetch it though there's one on disk, which stays until
+    /// the new one is here.
+    func download(_ item: Item, replacing: Bool = false) {
+        guard tasks[item] == nil, state(item) != .unpacking, replacing || !item.isPresent else { return }
         let task = session.downloadTask(with: item.url)
         task.taskDescription = item.rawValue
         tasks[item] = task
@@ -152,7 +154,7 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
 
     /// Fetch everything in `items` that isn't on disk yet, as one install.
     func install(_ items: [Item]) {
-        items.forEach(download)
+        items.forEach { download($0) }
     }
 
     func cancel(_ items: [Item]) {
@@ -241,6 +243,10 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
         guard let item = item(for: downloadTask), tasks[item] === downloadTask else { return }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             return fail(item, "The server answered \(http.statusCode).")
+        }
+        // A sign-in page or an error page, say from a hotel's Wi-Fi.
+        if item.fileName.hasSuffix(".gguf"), !CleanupProblem.isModelFile(location) {
+            return fail(item, "What arrived isn't the model. Check your connection.")
         }
         // The temporary file is gone once this returns, so move it now.
         let folder = ModelLocator.modelsDirectory

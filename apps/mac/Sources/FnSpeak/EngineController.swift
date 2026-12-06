@@ -14,7 +14,15 @@ final class EngineController: ObservableObject {
 
     @Published private(set) var status: Status = .loading
     @Published private(set) var lastDictation: Dictation?
-    @Published private(set) var cleanupWarning: String?
+    /// Why AI cleanup isn't running though it's wanted, and so what fixes
+    /// it. Dictation goes on with the built-in rules.
+    @Published private(set) var cleanupProblem: CleanupProblem?
+    /// What the core said about it, for the log and problem reports only.
+    @Published private(set) var cleanupError: String?
+    /// Cleanup is being started again after a problem.
+    @Published private(set) var restartingCleanup = false
+    /// FnSpeak Cloud is chosen but isn't taking dictations, and why.
+    @Published private(set) var cloudWarning: String?
     /// Goes up whenever the dictation history changes, so lists can reload.
     @Published private(set) var historyRevision = 0
     /// The bundled word packs for this Mac and whether each is on.
@@ -41,6 +49,7 @@ final class EngineController: ObservableObject {
     func load() {
         _ = Self.logSinkInstalled
         status = .loading
+        noteCleanup(nil)
         let config: EngineConfig
         do {
             config = try makeConfig()
@@ -55,7 +64,7 @@ final class EngineController: ObservableObject {
         queue.async {
             // Whatever starts, starts here: the speech engine that's running
             // decides `hasLocalSpeech`, and a broken Whisper file is noted.
-            let ready = { (engine: FnSpeakEngine, speech: SpeechEngine, broken: Bool, warning: String?) in
+            let ready = { (engine: FnSpeakEngine, speech: SpeechEngine, broken: Bool, failure: CleanupFailure?) in
                 _ = try? engine.purgeHistory(olderThanDays: UInt32(max(self.prefs.historyDays, 1)))
                 Self.setCloud(cloud, on: engine)
                 Self.setOfflineCleanup(offline, on: engine)
@@ -73,7 +82,8 @@ final class EngineController: ObservableObject {
                     self.wordPackRows = rows
                     self.status = .ready
                     self.savePendingTerms()
-                    self.cleanupWarning = warning ?? self.signedOutWarning
+                    self.noteCleanup(failure)
+                    self.cloudWarning = self.signedOutWarning
                 }
             }
             do {
@@ -84,7 +94,8 @@ final class EngineController: ObservableObject {
                 // start, keep dictating with the rule-based filter.
                 if config.mode != .filterOnly && config.mode != .raw,
                    let engine = try? FnSpeakEngine(config: Self.withMode(config, .filterOnly)) {
-                    return ready(engine, config.speech, false, Self.cleanupWarning(for: error))
+                    let failure = Self.startAgain(engine, after: error, mode: config.mode, local: config.local, cloud: config.cloud)
+                    return ready(engine, config.speech, false, failure)
                 }
                 var whisper = false
                 if case .whisper = config.speech { whisper = true }
@@ -156,7 +167,7 @@ final class EngineController: ObservableObject {
                     self.hasLocalSpeech = true
                     self.speechModelBroken = false
                     self.prefs.speechEngine = "whisper"
-                    self.cleanupWarning = self.signedOutWarning
+                    self.cloudWarning = self.signedOutWarning
                 }
             } catch {
                 Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
@@ -186,12 +197,43 @@ final class EngineController: ObservableObject {
         }
     }
 
-    /// One line for Home and the menu when cleanup had to fall back.
-    private static func cleanupWarning(for error: Error) -> String {
-        if ModelLocator.cleanupModel == nil, Preferences.shared.mode == "local" {
-            return "Local cleanup needs its model. Using the instant filter until it's downloaded."
+    private struct CleanupFailure {
+        let problem: CleanupProblem
+        let error: String
+    }
+
+    /// Cleanup didn't start. Try once more if that could help, without the
+    /// optional fast model, so a bad one of those never costs the user
+    /// cleanup. Nil when that worked; otherwise `engine` is left on the
+    /// built-in rules. Blocks, so only on `queue`.
+    private static func startAgain(_ engine: FnSpeakEngine, after error: Error, mode: Mode, local: LocalModel?, cloud: CloudConfig?,
+                                   triedAgain: Bool = false) -> CleanupFailure? {
+        var message = MeetingController.message(for: error)
+        Log.error("Cleanup didn't start: \(message)")
+        if mode == .local, var main = local, CleanupProblem.worthRetrying(message) {
+            main.lightModelPath = nil
+            do {
+                try engine.configureCleanup(mode: mode, local: main, cloud: cloud)
+                Log.info("Cleanup started on the second try")
+                return nil
+            } catch {
+                message = MeetingController.message(for: error)
+                Log.error("Cleanup didn't start on the second try: \(message)")
+            }
         }
-        return "The cleanup model didn't start (\(MeetingController.message(for: error))). Using the instant filter."
+        try? engine.configureCleanup(mode: .filterOnly, local: nil, cloud: nil)
+        // Only the app's own server counts: Homebrew's may have been tried
+        // in its place, and that one failing says nothing about the model.
+        let problem = CleanupProblem.find(error: message, mode: mode, hasServer: ModelLocator.bundledLlamaServer.map(CleanupProblem.runs) ?? false,
+                                          model: ModelLocator.cleanupModel, downloaded: ModelLocator.downloadedCleanupModel, triedAgain: triedAgain)
+        Log.info("AI cleanup is off: \(problem)")
+        return CleanupFailure(problem: problem, error: message)
+    }
+
+    private func noteCleanup(_ failure: CleanupFailure?) {
+        cleanupProblem = failure?.problem
+        cleanupError = failure?.error
+        restartingCleanup = false
     }
 
     /// Free the models and stop the cleanup servers. Called once, as the app
@@ -203,7 +245,9 @@ final class EngineController: ObservableObject {
     }
 
     /// Re-apply cleanup settings without reloading the speech model.
-    func reconfigureCleanup() {
+    /// `triedAgain`: the user pressed Try Again, so if it still doesn't
+    /// start they're offered something else.
+    func reconfigureCleanup(triedAgain: Bool = false) {
         guard let engine else { return load() }
         // Moved off FnSpeak Cloud with no speech model here: start again, so
         // the app says the model is missing instead of failing each dictation.
@@ -214,18 +258,20 @@ final class EngineController: ObservableObject {
         let dictation = cloudDictation()
         let warning = signedOutWarning
         let offline = offlineCleanup()
+        if cleanupProblem != nil { restartingCleanup = true }
         Log.info("Dictation runs \(placeLabel)")
         queue.async {
             Self.setCloud(dictation, on: engine)
             Self.setOfflineCleanup(offline, on: engine)
+            var failure: CleanupFailure?
             do {
                 try engine.configureCleanup(mode: mode, local: local, cloud: cloud)
-                DispatchQueue.main.async { self.cleanupWarning = warning }
             } catch {
-                try? engine.configureCleanup(mode: .filterOnly, local: nil, cloud: nil)
-                DispatchQueue.main.async {
-                    self.cleanupWarning = Self.cleanupWarning(for: error)
-                }
+                failure = Self.startAgain(engine, after: error, mode: mode, local: local, cloud: cloud, triedAgain: triedAgain)
+            }
+            DispatchQueue.main.async {
+                self.noteCleanup(failure)
+                self.cloudWarning = warning
             }
         }
     }
@@ -338,7 +384,7 @@ final class EngineController: ObservableObject {
             case .failure(FnSpeakError.NeedsSpeechModel(let code)):
                 Log.info("No speech model on this Mac and FnSpeak Cloud couldn't take the dictation: \(code)")
                 // Reasons about the account stay on Home until one goes through.
-                if OfflineModels.lasts(code) { self.cleanupWarning = OfflineModels.message(for: code) }
+                if OfflineModels.lasts(code) { self.cloudWarning = OfflineModels.message(for: code) }
             case .failure:
                 break
             }
@@ -353,12 +399,12 @@ final class EngineController: ObservableObject {
     private func noteCloudOutcome(_ d: Dictation) {
         guard prefs.usesCloud, cloudDictation() != nil else { return }
         guard let reason = d.cloudFallback else {
-            let shown = cleanupWarning ?? ""
-            if Self.cloudWarnings.values.contains(shown) || OfflineModels.lastingMessages.contains(shown) { cleanupWarning = nil }
+            let shown = cloudWarning ?? ""
+            if Self.cloudWarnings.values.contains(shown) || OfflineModels.lastingMessages.contains(shown) { cloudWarning = nil }
             return
         }
         Log.info("Dictated on this Mac instead of FnSpeak Cloud: \(reason)")
-        if let warning = Self.cloudWarnings[reason] { cleanupWarning = warning }
+        if let warning = Self.cloudWarnings[reason] { cloudWarning = warning }
     }
 
     /// What lasting cloud fallbacks look like on Home and in the menu.

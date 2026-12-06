@@ -81,7 +81,7 @@ struct HomeView: View {
         case .loading: return "Loading the speech model…"
         case .failed: return blocksDictation ? "Waiting for the speech model" : "Dictation isn't working yet"
         case .ready:
-            if prefs.usesCloud && engine.cleanupWarning == nil {
+            if prefs.usesCloud && engine.cloudWarning == nil {
                 // The one setting where audio leaves, so say it. With no
                 // speech model here it's also the only way to dictate.
                 return engine.hasLocalSpeech ? "Ready · FnSpeak Cloud · audio is sent" : "Ready · FnSpeak Cloud only · audio is sent"
@@ -89,7 +89,7 @@ struct HomeView: View {
             if !engine.hasLocalSpeech { return "Needs a connection · FnSpeak Cloud" }
             // Until Whisper replaces the old speech model, don't name either.
             let speech = prefs.speechEngine == "whisper" ? "Whisper" : "speech on this Mac"
-            let mode = engine.cleanupWarning == nil ? prefs.mode : "filterOnly"
+            let mode = engine.cleanupProblem == nil && engine.cloudWarning == nil ? prefs.mode : "filterOnly"
             // Only worth saying when something does leave: the text, never the audio.
             let place = mode == "ownModel" ? " · speech stays on this Mac" : ""
             return "Ready · \(speech) · \(EngineSummary.modeLabel(mode))\(place)"
@@ -138,6 +138,10 @@ struct HomeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+        }
+        // With no model the downloads above are the fix.
+        if let problem = engine.cleanupProblem, !blocksDictation, !(problem == .modelMissing && offer.contains(.cleanup)) {
+            Card(padding: 12) { CleanupFixRow(engine: engine, problem: problem) }
         }
         if !items.isEmpty {
             VStack(spacing: 8) {
@@ -192,9 +196,9 @@ struct HomeView: View {
             items.append(Problem(id: "engine", symbol: "exclamationmark.triangle.fill", tint: .red, title: "The speech model didn't load",
                                  detail: message, button: "Models…") { SettingsRouter.shared.tab = .advanced })
         }
-        if let warning = engine.cleanupWarning, !blocksDictation {
-            items.append(Problem(id: "cleanup", symbol: "wand.and.stars", tint: .orange, title: "Cleanup fell back to the filter",
-                                 detail: warning, button: "Cleanup…") { SettingsRouter.shared.tab = .cleanup })
+        if let warning = engine.cloudWarning, !blocksDictation {
+            items.append(Problem(id: "cloud", symbol: "cloud", tint: .orange, title: "Not using FnSpeak Cloud",
+                                 detail: warning, button: "Account…") { SettingsRouter.shared.tab = .account })
         }
         if prefs.paused {
             items.append(Problem(id: "paused", symbol: "pause.circle.fill", tint: .secondary, title: "Dictation is paused",

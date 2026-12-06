@@ -58,7 +58,7 @@ struct MeetingsTab: View {
                 MeetingsSendToSection()
                 saving
                 KitSection(title: "Summaries") {
-                    Text("Summaries are written by the cleanup model you chose in Speech and cleanup, and follow the language of the transcript. With Filter only or Raw there's no model, so the transcript is saved with a placeholder summary; switch modes, then use Re-summarize.")
+                    Text("Summaries are written by the cleanup model you chose in Speech and cleanup, and follow the language of the transcript. With AI cleanup off, the transcript is saved with a placeholder summary. Turn it on, then use Re-summarize.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }

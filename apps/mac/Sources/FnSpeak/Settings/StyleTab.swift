@@ -16,7 +16,7 @@ struct StyleTab: View {
             if !prefs.cleansWithModel {
                 KitSection {
                     HStack {
-                        Label("Style needs a cleanup model. Yours is set to \(EngineSummary.modeLabel(prefs.mode)).", systemImage: "info.circle")
+                        Label("Style needs AI cleanup, which is off.", systemImage: "info.circle")
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Speech and cleanup…") { SettingsRouter.shared.tab = .cleanup }

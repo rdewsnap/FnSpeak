@@ -123,7 +123,7 @@ struct AdvancedTab: View {
         switch mode {
         case .local: return "Local model"
         case .cloud: return "FnSpeak Cloud"
-        case .filterOnly: return "Filter only"
+        case .filterOnly: return "No AI cleanup"
         case .raw: return "Raw"
         }
     }
