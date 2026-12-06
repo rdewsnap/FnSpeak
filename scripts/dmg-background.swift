@@ -56,22 +56,28 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
 
     text("FnSpeak", size: 26, weight: .semibold, alpha: 0.9, centreX: 330, top: 34, kern: 0.3)
 
-    // Solid block arrow from the app spot to the Applications spot: a flat
-    // shaft and a taller triangular head, straight edges and sharp points.
-    let y = appCentre.y
-    let x0: CGFloat = 258, x1: CGFloat = 402
-    let shaftH: CGFloat = 16, headH: CGFloat = 38, headW: CGFloat = 26
+    // A thin arrow with a shallow arch, like a pen stroke, from the app spot
+    // to the Applications spot. The head opens along the line it ends on.
+    let start = CGPoint(x: 276, y: appCentre.y + 4), end = CGPoint(x: 384, y: appCentre.y + 4)
+    let bend = CGPoint(x: 332, y: appCentre.y - 32)
     let arrow = NSBezierPath()
-    arrow.move(to: CGPoint(x: x0, y: y - shaftH / 2))
-    arrow.line(to: CGPoint(x: x1 - headW, y: y - shaftH / 2))
-    arrow.line(to: CGPoint(x: x1 - headW, y: y - headH / 2))
-    arrow.line(to: CGPoint(x: x1, y: y))
-    arrow.line(to: CGPoint(x: x1 - headW, y: y + headH / 2))
-    arrow.line(to: CGPoint(x: x1 - headW, y: y + shaftH / 2))
-    arrow.line(to: CGPoint(x: x0, y: y + shaftH / 2))
-    arrow.close()
-    NSColor(white: 0.1, alpha: 0.9).setFill()
-    arrow.fill()
+    arrow.move(to: start)
+    arrow.curve(to: end,
+                controlPoint1: CGPoint(x: start.x + (bend.x - start.x) * 2 / 3, y: start.y + (bend.y - start.y) * 2 / 3),
+                controlPoint2: CGPoint(x: end.x + (bend.x - end.x) * 2 / 3, y: end.y + (bend.y - end.y) * 2 / 3))
+    let heading = atan2(end.y - bend.y, end.x - bend.x)
+    let barb: CGFloat = 20, spread: CGFloat = 0.5
+    func barbEnd(_ side: CGFloat) -> CGPoint {
+        CGPoint(x: end.x - barb * cos(heading + side * spread), y: end.y - barb * sin(heading + side * spread))
+    }
+    arrow.move(to: barbEnd(1))
+    arrow.line(to: end)
+    arrow.line(to: barbEnd(-1))
+    arrow.lineWidth = 2.5
+    arrow.lineCapStyle = .round
+    arrow.lineJoinStyle = .round
+    NSColor(white: 0.1, alpha: 0.75).setStroke()
+    arrow.stroke()
 
     // The instruction, plain and quiet.
     text("Drag FnSpeak to Applications", size: 14, weight: .regular, alpha: 0.6, centreX: 330, top: 322)

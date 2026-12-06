@@ -68,6 +68,8 @@ APP_X=170
 APP_Y=175
 APPS_X=490
 APPS_Y=175
+# Far enough down that a 128-point icon starts below the window.
+HIDDEN_Y=$((WIN_H + 100))
 
 WORK="$(mktemp -d)"
 RW="$WORK/rw.dmg"
@@ -120,14 +122,16 @@ else
     echo "warning: $BACKGROUND is missing, so the window has no background (regenerate it with scripts/dmg-background.swift)" >&2
 fi
 
-if [[ -f "$ICON" ]]; then
+set_volume_icon() {
+    [[ -f "$ICON" ]] || return 0
     cp "$ICON" "$MOUNT/.VolumeIcon.icns"
     if command -v SetFile >/dev/null 2>&1; then
         SetFile -a C "$MOUNT" || echo "warning: could not flag the volume icon" >&2
     else
         echo "note: SetFile not found (install the Xcode command line tools); the volume has no custom icon" >&2
     fi
-fi
+}
+set_volume_icon
 
 # Writes the AppleScript to a file, so osascript can be started directly and
 # its own pid watched (a function in the background would make a subshell
@@ -150,12 +154,13 @@ tell application "Finder"
         set background picture of viewOptions to file ".background:background.tiff"
         set position of item "FnSpeak.app" of container window to {$APP_X, $APP_Y}
         set position of item "Applications" of container window to {$APPS_X, $APPS_Y}
-        -- For anyone with hidden files showing (Cmd+Shift+.): tuck hidden items
-        -- behind the Applications icon. Parking them outside the window makes
-        -- scroll bars appear for people who always show them.
-        repeat with hiddenName in {".background", ".fseventsd", ".VolumeIcon.icns", ".DS_Store"}
+        -- For anyone with hidden files showing (Cmd+Shift+.): in a row below
+        -- the picture, where they cover nothing and take a scroll to reach.
+        set hiddenX to $APP_X
+        repeat with hiddenName in {".background", ".VolumeIcon.icns", ".fseventsd"}
             try
-                set position of item hiddenName of container window to {$APPS_X, $APPS_Y}
+                set position of item hiddenName of container window to {hiddenX, $HIDDEN_Y}
+                set hiddenX to hiddenX + 160
             end try
         end repeat
         update without registering applications
@@ -200,6 +205,10 @@ else
         sed 's/^/    osascript: /' "$WORK/osa.log" >&2 || true
     fi
 fi
+
+# Finder takes the icon file away while it lays the window out, so put it
+# back. Where it sits in the window is already saved.
+[[ -f "$MOUNT/.VolumeIcon.icns" ]] || set_volume_icon
 
 # Drop the event log folder macOS made while the volume was open; it is
 # visible to anyone showing hidden files and the layout does not need it.
