@@ -25,6 +25,9 @@
 #              The flavour is written to Info.plist as FnSpeakBuildFlavor and
 #              checked against the binary after every build.
 #   FEATURES   same as --features (default "mac": Whisper + Parakeet + Metal)
+#   LLAMA_SERVER  llama-server to bundle, which runs local cleanup (default
+#              build/llama-server if it's there). Developer and tester builds
+#              stop without one; "none" builds them without it on purpose.
 #   SIGN_ID    codesign identity (default "-", ad-hoc)
 #   OUT_DIR    where FnSpeak.app is written (default build/, or
 #              build-developer/ or build-tester/ for those builds)
@@ -50,7 +53,7 @@ SKIP_BUNDLE=0
 RUN_TESTS=0
 export PATH="$HOME/.cargo/bin:$PATH"
 
-usage() { sed -n '5,40p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '5,43p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -93,6 +96,24 @@ else
     OUT_DIR="$ROOT/build"
 fi
 OUT="$OUT_DIR/FnSpeak.app"
+
+# Without llama-server the app has no local cleanup and falls back to the
+# filter. Checked before anything compiles.
+LLAMA_SERVER="${LLAMA_SERVER:-}"
+if [[ "$LLAMA_SERVER" == none ]]; then
+    LLAMA_SERVER=""
+elif [[ "$SKIP_BUNDLE" == 0 ]]; then
+    if [[ -z "$LLAMA_SERVER" && -x "$ROOT/build/llama-server" ]]; then LLAMA_SERVER="$ROOT/build/llama-server"; fi
+    if [[ -n "$LLAMA_SERVER" && ! -x "$LLAMA_SERVER" ]]; then
+        echo "no llama-server at $LLAMA_SERVER; run scripts/build-llama-server.sh" >&2
+        exit 1
+    elif [[ -z "$LLAMA_SERVER" && "$FNSPEAK_BUILD" != customer ]]; then
+        echo "no llama-server, so this $FNSPEAK_BUILD build would have no local cleanup; run scripts/build-llama-server.sh, or set LLAMA_SERVER=none" >&2
+        exit 1
+    elif [[ -z "$LLAMA_SERVER" ]]; then
+        echo "warning: no llama-server, so this build has no local cleanup; run scripts/build-llama-server.sh" >&2
+    fi
+fi
 
 FEATURE_ARGS=()
 [[ -n "$FEATURES" ]] && FEATURE_ARGS=(--features "$FEATURES")
@@ -192,7 +213,7 @@ assemble_bundle() {
     # Shared with the iPhone app; see wordpacks/README.md.
     mkdir -p "$OUT/Contents/Resources/wordpacks"
     cp "$ROOT"/wordpacks/packs/*.json "$OUT/Contents/Resources/wordpacks/"
-    if [[ -n "${LLAMA_SERVER:-}" ]]; then
+    if [[ -n "$LLAMA_SERVER" ]]; then
         cp "$LLAMA_SERVER" "$OUT/Contents/Resources/llama-server"
     fi
     # The licences of everything compiled in; the About tab opens this file.
