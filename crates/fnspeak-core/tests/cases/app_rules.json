@@ -4,6 +4,7 @@
   "cases": [
     {"group": "converts", "note": "Coding agents: a message that opens with \"slash\".", "app": "com.mitchellh.ghostty", "title": "✳ Claude Code", "url": "", "before": "", "heard": "Slash goal clear.", "typed": "/goal clear"},
     {"group": "converts", "note": "The app's own name, as Whisper writes it when it is said on its own.", "app": "com.anthropic.claudefordesktop", "title": "", "url": "", "before": "", "heard": "CLAWD.", "typed": "Claude."},
+    {"group": "converts", "note": "T3 Code runs coding agents.", "app": "com.t3tools.t3code", "title": "", "url": "", "before": "", "heard": "My main driver is cloud code.", "typed": "My main driver is Claude Code."},
     {"group": "converts", "note": "The app's own name, as Whisper writes it when it is said on its own.", "app": "com.anthropic.claudefordesktop", "title": "", "url": "", "before": "", "heard": "CLOD Code.", "typed": "Claude Code."},
     {"group": "converts", "note": "The app's own name, as Whisper writes it when it is said on its own.", "app": "com.anthropic.claudefordesktop", "title": "", "url": "", "before": "", "heard": "Clawed.", "typed": "Claude."},
     {"group": "converts", "note": "The app's own name, as Whisper writes it when it is said on its own.", "app": "com.anthropic.claudefordesktop", "title": "", "url": "", "before": "", "heard": "Ask clawed code to run the tests.", "typed": "Ask Claude Code to run the tests."},

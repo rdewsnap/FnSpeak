@@ -6,6 +6,7 @@ style = "code"
 apps = [
   "com.anthropic.claudefordesktop",   # Claude (read from the app)
   "com.openai.codex",                 # Codex (read from the app)
+  "com.t3tools.t3code",               # T3 Code (read from the app)
 ]
 sites = ["claude.ai/code", "chatgpt.com/codex"]
 

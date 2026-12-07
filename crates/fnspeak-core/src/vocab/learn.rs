@@ -394,8 +394,35 @@ pub fn is_everyday_speech(text: &str, start: usize, end: usize) -> bool {
     if words.is_empty() || !words.iter().all(|&(s, e)| is_everyday_word(&heard[s..e].to_lowercase())) {
         return false;
     }
-    // Capitalized in the middle of a sentence: the recogniser heard a name.
-    !(looks_like_name(heard) && !at_sentence_start(text, start))
+    // Capitalized in the middle of a sentence: the recogniser heard a name,
+    // unless it's one word of a title ("Library Main Entrance").
+    !(looks_like_name(heard) && !at_sentence_start(text, start) && !in_title(text, start, end))
+}
+
+/// True when `start..end` is part of a run of three or more everyday words
+/// with capitals. Two could be a person ("Brook Hill"). The word that opens
+/// the sentence has its capital anyway and doesn't count.
+fn in_title(text: &str, start: usize, end: usize) -> bool {
+    let (mut run, mut holds, mut last) = (0, false, 0);
+    for (s, e) in word_spans(text) {
+        let word = &text[s..e];
+        let titled = word.chars().count() > 1
+            && word.chars().next().is_some_and(char::is_uppercase)
+            && !at_sentence_start(text, s)
+            && is_everyday_word(&word.to_lowercase());
+        if !titled || !text[last..s].chars().all(char::is_whitespace) {
+            (run, holds) = (0, false);
+        }
+        if titled {
+            run += 1;
+            holds |= s < end && start < e;
+        }
+        if run >= 3 && holds {
+            return true;
+        }
+        last = e;
+    }
+    false
 }
 
 pub(crate) fn is_everyday_word(word: &str) -> bool {

@@ -23,9 +23,11 @@ pub(crate) use route::has_repeated_sentence;
 pub use skip::needs_model;
 
 use crate::context::DictationContext;
-use crate::vocab::{alike, Suggestion};
+use crate::vocab::{alike, learn, Suggestion};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CleanupError {
@@ -107,6 +109,11 @@ const GLUE_WORDS: &[&str] = &[
     "at", "by", "so", "if", "then", "also",
 ];
 
+/// "Anyway, the build is green": an opener, which may go. Anywhere else it
+/// carries meaning ("I'd ship it anyway") or is a misheard "any way".
+static ANYWAY_OPENER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[.!?]\s+)(?:(?:so|and|but|well|okay|ok|yeah),?\s+)?anyways?,").unwrap());
+
 /// Words a cleanup model may drop without being asked: fillers, the words
 /// that open a spoken sentence, and words that become a symbol or an
 /// abbreviation once written down.
@@ -131,8 +138,6 @@ const DROPPABLE_WORDS: &[&str] = &[
     "literally",
     "something",
     "whatever",
-    "anyway",
-    "anyways",
     "so",
     "well",
     "okay",
@@ -314,6 +319,120 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
     Ok(())
 }
 
+/// The words of a text for counting small ones: names written in code taken
+/// apart ("notifyIfChanged"), "!=" read as "not equal", contractions whole,
+/// and a phrase said twice in a row ("I do not, I do not want to") once.
+fn counted_words(text: &str) -> Vec<String> {
+    static CODE_NOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!=|(^|[\s(])!([A-Za-z(])").unwrap());
+    static HUMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
+    let text = CODE_NOT.replace_all(text, "$1 not $2").replace('’', "'");
+    let text = HUMP.replace_all(&text, "$1 $2").to_lowercase();
+    let mut said: Vec<String> =
+        text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(str::to_string).collect();
+    for n in 1..=4 {
+        let mut i = 0;
+        while i + 2 * n <= said.len() {
+            if said[i..i + n] == said[i + n..i + 2 * n] {
+                said.drain(i..i + n);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    said
+}
+
+/// "not", "don't", "dont" or "cannot".
+fn is_negation(word: &str) -> bool {
+    const BARE: &[&str] = &[
+        "dont", "cant", "wont", "isnt", "arent", "wasnt", "werent", "doesnt", "didnt", "wouldnt", "couldnt", "shouldnt", "havent", "hasnt",
+        "hadnt",
+    ];
+    matches!(word, "not" | "cannot") || word.ends_with("n't") || BARE.contains(&word)
+}
+
+/// Small words that turn a sentence around when they go ("recheck, then
+/// notarize", "should not ship"), too small a change for the other checks to
+/// see. Each has to come out as often as it went in, or as a word that
+/// sounds the same ("then" for "than"). No "not" may appear either.
+///
+/// `taken_back`: the speaker corrected themselves, so these may go with the
+/// rest. `symbols`: the dictation may spell out punctuation or a list, where
+/// "then" and "also" can turn into layout.
+fn check_small_words(
+    input: &str,
+    output: &str,
+    taken_back: bool,
+    symbols: bool,
+    broken_off: &[String],
+    alike: &dyn Fn(&str, &str) -> bool,
+) -> Result<(), CleanupError> {
+    let (said, written) = (counted_words(input), counted_words(output));
+    let kept = counted_words(&crate::filter::without_abandoned_openers(input));
+    let given_up: Vec<String> = broken_off.iter().flat_map(|b| counted_words(b)).collect();
+    for small in ["not", "then", "if", "also"] {
+        let is = |w: &String| if small == "not" { is_negation(w) } else { w == small };
+        let count = |list: &[String]| list.iter().filter(|w| is(w)).count();
+        // Sound-alikes one text has more of than the other.
+        let extra = |more: &[String], less: &[String]| {
+            let others = |list: &[String]| list.iter().filter(|w| !is(w) && alike(w, small)).count();
+            others(more).saturating_sub(others(less))
+        };
+        if small == "not" && count(&written) > count(&said) + extra(&said, &written) {
+            return Err(CleanupError::Rejected("added a \"not\"".into()));
+        }
+        if taken_back || (symbols && matches!(small, "then" | "also")) {
+            continue;
+        }
+        let needed = count(&said).saturating_sub(count(&given_up)).min(count(&kept));
+        if count(&written) + extra(&written, &said) < needed {
+            return Err(CleanupError::Rejected(format!("dropped words nothing asked it to: {small}")));
+        }
+    }
+    Ok(())
+}
+
+/// Pairs of words standing in the same place in both texts, where the model
+/// wrote a different one: the byte range of the word in `input`, and the new
+/// word. Only where as many words went in as came out.
+fn replaced_words(input: &str, output_words: &[String]) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut spans: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, c) in input.char_indices().filter(|(_, c)| c.is_alphanumeric()) {
+        match spans.last_mut().filter(|s| s.end == at) {
+            Some(span) => span.end = at + c.len_utf8(),
+            None => spans.push(at..at + c.len_utf8()),
+        }
+    }
+    let said: Vec<String> = spans.iter().map(|s| input[s.clone()].to_lowercase()).collect();
+    // Longest common run of words, from the end.
+    let (n, m) = (said.len(), output_words.len());
+    let mut common = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[i][j] = if said[i] == output_words[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j, mut from) = (0, 0, (0, 0));
+    loop {
+        let same = i < n && j < m && said[i] == output_words[j];
+        if same || (i == n && j == m) {
+            if i - from.0 == j - from.1 {
+                out.extend((from.0..i).zip(from.1..j).map(|(a, b)| (spans[a].clone(), output_words[b].clone())));
+            }
+            if !same {
+                return out;
+            }
+            (i, j) = (i + 1, j + 1);
+            from = (i, j);
+        } else if j == m || (i < n && common[i + 1][j] >= common[i][j + 1]) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+}
+
 /// "B2" from "b two", "v2" from "v two": letters that were said, joined to
 /// digits. Digits are never counted as new words.
 fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
@@ -339,8 +458,9 @@ fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
 /// filler has to survive: small models "tidy" a sentence that was already
 /// fine by dropping a word or a clause from it.
 ///
-/// It also may not add, drop or spell out a command or symbol; see
-/// [`check_marks`].
+/// It also may not add, drop or spell out a command or symbol (see
+/// [`check_marks`]), lose a "not" or an "if" (see [`check_small_words`]), or write a name from the
+/// vocabulary where the speaker said an ordinary word.
 pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(), CleanupError> {
     guardrail_with(input, output, vocabulary, &[], false)
 }
@@ -428,16 +548,34 @@ pub fn guardrail_after_breaks(
         return Err(CleanupError::Rejected(format!("introduced new words: {}", sample.join(", "))));
     }
 
+    // Being in the vocabulary isn't enough to take an ordinary word's place:
+    // a "main entrance" isn't Meena's.
+    let terms: HashSet<String> = vocabulary.iter().flat_map(|t| words(t)).collect();
+    for (at, new) in replaced_words(input, &output_words) {
+        let old = input[at.clone()].to_lowercase();
+        let named = terms.contains(&new) && !input_words.contains(&new) && !GLUE_WORDS.contains(&new.as_str());
+        if named && !alike(&new, &old) && learn::is_everyday_speech(input, at.start, at.end) {
+            return Err(CleanupError::Rejected(format!("wrote a name for an ordinary word: {old} → {new}")));
+        }
+    }
+
     // Spoken punctuation and symbols ("new line", "underscore") turn into
     // characters, so their words are expected to go.
-    let may_cut = restarted || needs_repair(input) || skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
-    if !may_cut {
+    // That says nothing about "not", "if" or "anyway".
+    let taken_back = restarted || needs_repair(input);
+    let symbols = skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
+    check_small_words(input, output, taken_back, symbols, broken_off, &alike)?;
+    if !taken_back {
         // A word that became its symbol ("number 42" → "#42") was written,
         // not dropped.
         let written: Vec<&str> = marked(output).iter().map(|(mark, _)| *mark).collect();
+        let anyways = input_words.iter().filter(|w| matches!(w.as_str(), "anyway" | "anyways")).count();
+        let anyway_opens = ANYWAY_OPENER.find_iter(input).count() == anyways;
         let dropped_from = |said: &[String]| {
             let mut dropped = dropped_words(said, &output_words, &alike);
             dropped.retain(|w| !MARKS.iter().any(|(mark, cues)| written.contains(mark) && cues.contains(&w.as_str())));
+            dropped.retain(|w| !(anyway_opens && w.starts_with("anyway")));
+            dropped.retain(|w| !symbols || matches!(w.as_str(), "anyway" | "anyways"));
             dropped
         };
         let mut dropped = dropped_from(&input_words);
@@ -459,7 +597,6 @@ pub fn guardrail_after_breaks(
         // A misheard word swapped for the vocabulary term it was ("Tori" →
         // "Tauri") leaves the output one word the speaker "said" short.
         let said: HashSet<&String> = input_words.iter().collect();
-        let terms: HashSet<String> = vocabulary.iter().flat_map(|t| words(t)).collect();
         let swapped = output_words.iter().filter(|w| terms.contains(*w) && !said.contains(w)).count();
         if dropped.len() > swapped {
             let sample: Vec<&str> = dropped.iter().take(5).map(|s| s.as_str()).collect();
@@ -561,6 +698,72 @@ mod tests {
         assert!(guardrail("Husband, the next thing to a wife.", "The next thing to a wife.", &[]).is_err());
         let input = "She was doing everything, almost everything, within her power.";
         assert!(guardrail(input, "She was doing everything within her power.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_keeps_small_words_that_carry_meaning() {
+        assert!(guardrail("Fix it, recheck, then notarize, if nothing comes up.", "Fix it, recheck, notarize, if nothing comes up.", &[])
+            .is_err());
+        assert!(guardrail("Merge it if the tests pass.", "Merge it, the tests pass.", &[]).is_err());
+        // A word inside a longer one isn't that word.
+        assert!(guardrail("Sign in, then check the authentication.", "Sign in, check the authentication.", &[]).is_err());
+        assert!(guardrail("It's bigger then the last one.", "It's bigger than the last one.", &[]).is_ok());
+        assert!(guardrail("So it's bigger then mine rather than smaller.", "It's bigger than mine rather than smaller.", &[]).is_ok());
+        // One of two.
+        assert!(guardrail("So if it fails, stop, and if it passes, ship.", "If it fails, stop, and it passes, ship.", &[]).is_err());
+        // Written into a name in code.
+        assert!(guardrail("Rename it to notify if changed in camel case.", "Rename it to notifyIfChanged.", &[]).is_ok());
+        assert!(guardrail("Call it is not empty in camel case.", "Call it isNotEmpty.", &[]).is_ok());
+        assert!(guardrail("Check that x not equals null.", "Check that x != null.", &[]).is_ok());
+    }
+
+    #[test]
+    fn guardrail_never_loses_or_adds_a_not() {
+        assert!(guardrail("So we should not ship this today.", "We should ship this today.", &[]).is_err());
+        assert!(guardrail("So we shouldn't ship this today.", "We should ship this today.", &[]).is_err());
+        assert!(guardrail("So we should ship this today.", "We should not ship this today.", &[]).is_err());
+        // One of two.
+        assert!(guardrail("It's not slow and it's not broken.", "It's slow and it's not broken.", &[]).is_err());
+        // The same thing written another way.
+        assert!(guardrail("So we do not need it.", "We don't need it.", &[]).is_ok());
+        assert!(guardrail("so we dont need it", "We don’t need it.", &[]).is_ok());
+        assert!(guardrail("I can not open it", "I cannot open it.", &[]).is_ok());
+        assert!(guardrail("tie a not in the rope", "Tie a knot in the rope.", &[]).is_ok());
+        // Taken back along with what it was part of, or said twice.
+        assert!(guardrail("Do not send it, scratch that, send it today.", "Send it today.", &[]).is_ok());
+        assert!(guardrail("I do not, I do not want to go there.", "I do not want to go there.", &[]).is_ok());
+    }
+
+    #[test]
+    fn guardrail_lets_anyway_go_only_as_an_opener() {
+        assert!(guardrail("Anyway, the build is green.", "The build is green.", &[]).is_ok());
+        assert!(guardrail("So anyway, the build is green.", "The build is green.", &[]).is_ok());
+        // "Any way we can tell", as the recogniser writes it.
+        assert!(guardrail("Anyway we can tell if it broke.", "We can tell if it broke.", &[]).is_err());
+        assert!(guardrail("Anyway we can tell if it broke.", "Any way we can tell if it broke?", &[]).is_ok());
+        // A word that could be spoken punctuation doesn't excuse it.
+        assert!(guardrail("Anyway we can tell and not put a period.", "We can tell and not put a period.", &[]).is_err());
+        assert!(guardrail("Do not add a period.", "Do add a period.", &[]).is_err());
+        assert!(guardrail("I'd ship it anyway.", "I'd ship it.", &[]).is_err());
+    }
+
+    #[test]
+    fn guardrail_rejects_a_name_in_place_of_an_ordinary_word() {
+        if !std::path::Path::new("/usr/share/dict/words").exists() {
+            return;
+        }
+        let names = ["Meena".to_string(), "Marc".to_string(), "Tauri".to_string()];
+        let input = "Side door on Garden Street at Library Main Entrance.";
+        assert!(guardrail(input, "Side door on Garden Street at Library Meena Entrance.", &names).is_err());
+        assert!(guardrail("Use the main door.", "Use the Meena door.", &names).is_err());
+        // Written as a name, or no word at all: it may be that name.
+        assert!(guardrail("I asked Mark about it.", "I asked Marc about it.", &names).is_ok());
+        assert!(guardrail("I moved it off of Tori.", "I moved it off of Tauri.", &names).is_ok());
+        let full = ["Brooke Hill".to_string()];
+        assert!(guardrail("I asked Brook Hill about it.", "I asked Brooke Hill about it.", &full).is_ok());
+        // Taught by the user.
+        let taught = [("main".to_string(), "meena".to_string())];
+        assert!(guardrail_with("Use the main door.", "Use the Meena door.", &names, &taught, false).is_ok());
     }
 
     #[test]

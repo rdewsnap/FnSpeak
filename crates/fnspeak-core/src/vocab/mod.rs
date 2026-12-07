@@ -343,6 +343,15 @@ impl VocabIndex {
         }
     }
 
+    /// Whether `word` is spelled exactly like a term or a name on screen.
+    pub(crate) fn is_spelling(&self, word: &str) -> Result<bool> {
+        if self.screen_names().iter().any(|n| n.term == word) {
+            return Ok(true);
+        }
+        let mut stmt = self.conn.prepare_cached("SELECT 1 FROM terms WHERE normalized = ?1 AND term = ?2")?;
+        Ok(stmt.exists(params![normalize(word), word])?)
+    }
+
     /// Find spans of `text` that sound like vocabulary terms but aren't spelled like them.
     pub fn suggest(&self, text: &str) -> Result<Vec<Suggestion>> {
         let words = word_spans(text);
@@ -352,10 +361,28 @@ impl VocabIndex {
              WHERE phonetic = ?1 OR phonetic_alt = ?1 OR phonetic = ?2 OR phonetic_alt = ?2",
         )?;
 
+        // Words already spelled as a term.
+        let mut right = Vec::with_capacity(words.len());
+        for &(s, e) in &words {
+            right.push(self.is_spelling(&text[s..e])?);
+        }
+
         for n in 1..=MAX_WINDOW {
-            for window in words.windows(n) {
+            for (first, window) in words.windows(n).enumerate() {
                 let (start, end) = (window[0].0, window[n - 1].1);
                 let heard = &text[start..end];
+                // A name doesn't run from one sentence into the next.
+                if window.windows(2).any(|w| ends_sentence_between(text, w[0], w[1])) {
+                    continue;
+                }
+                // A term that's right, next to everyday words ("FnSpeak is"),
+                // is no mishearing of a longer one. With a capital the other
+                // word may be a surname: "Dana Read" for "Dana Reed".
+                let plain = |&(s, e): &(usize, usize)| {
+                    let word = &text[s..e];
+                    !word.starts_with(char::is_uppercase) && learn::is_everyday_word(word)
+                };
+                let settled = (0..n).any(|i| right[first + i]) && (0..n).all(|i| right[first + i] || plain(&window[i]));
                 let norm = normalize(heard);
                 if norm.chars().count() < 3 {
                     continue;
@@ -380,6 +407,12 @@ impl VocabIndex {
                     // one is a contraction ("I'm an" is not "Iman").
                     let joins = norm == term_norm && n > 1 && !heard.contains(['\'', '’']);
                     if !joins && learn::is_everyday_speech(text, start, end) {
+                        continue;
+                    }
+                    // One of the words is the whole term: the others aren't
+                    // part of it ("scaniverse a" is not "Scaniverse").
+                    let within = n > 1 && window.iter().any(|&(s, e)| normalize(&text[s..e]) == term_norm);
+                    if !joins && n > 1 && (settled || within) {
                         continue;
                     }
                     if let Some(score) = score_match(heard, &norm, n, &term, &term_norm) {
@@ -636,13 +669,20 @@ impl VocabIndex {
     /// Phrases made only of dictionary words are left to the phonetic matcher,
     /// which knows when not to touch them; a blanket "can" → "Kahn" would not.
     pub fn corrections(&self) -> Result<Vec<LearnedCorrection>> {
+        Ok(self.taught()?.into_iter().filter(|c| !learn::is_ordinary_phrase(&c.heard)).collect())
+    }
+
+    /// Every trusted correction, dictionary words included ("whisper" →
+    /// "Wispr"). The cleanup model may make these where the sentence calls
+    /// for it; they're never applied by rule.
+    pub(crate) fn taught(&self) -> Result<Vec<LearnedCorrection>> {
         let mut stmt =
             self.conn.prepare_cached("SELECT heard, corrected, count, once FROM corrections ORDER BY count DESC, last_seen DESC")?;
         let rows: Vec<(String, String, i64, bool)> =
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
         let mut out: Vec<LearnedCorrection> = Vec::new();
         for (heard, corrected, count, once) in rows {
-            if is_trusted(count, once) && !learn::is_ordinary_phrase(&heard) && !out.iter().any(|c| c.heard == heard) {
+            if is_trusted(count, once) && !out.iter().any(|c| c.heard == heard) {
                 out.push(LearnedCorrection { heard, corrected });
             }
         }
@@ -772,6 +812,15 @@ fn score_match(heard: &str, heard_norm: &str, words: usize, term: &str, term_nor
     Some(0.55 + 0.4 * similarity)
 }
 
+/// A sentence ends between these two words: not the dot in "node.js" or
+/// after "Dr."
+fn ends_sentence_between(text: &str, a: (usize, usize), b: (usize, usize)) -> bool {
+    let between = &text[a.1..b.0];
+    between.contains(['.', '!', '?'])
+        && between.contains(char::is_whitespace)
+        && !(between.trim_end() == "." && crate::filter::is_abbreviation(&text[..a.1]))
+}
+
 pub(crate) fn word_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut start = None;
@@ -888,6 +937,28 @@ mod tests {
         let team: Vec<String> = v.terms(Some(Source::Team)).unwrap().into_iter().map(|t| t.text).collect();
         assert_eq!(team, vec!["FnSpeak Cloud".to_string()]);
         assert!(v.terms(None).unwrap().iter().any(|t| t.text == "Corvane" && t.source == Source::Project));
+    }
+
+    #[test]
+    fn a_name_that_is_right_does_not_swallow_its_neighbours() {
+        let mut v = index();
+        v.add_terms(Source::Learned, ["Scaniverse", "FnSpeak"]).unwrap();
+        v.add_terms(Source::Project, ["fnspeak-ios"]).unwrap();
+        v.add_terms(Source::Contact, ["Priya"]).unwrap();
+        for said in ["Or is Scaniverse a catch-all?", "Can I do it with FnSpeak. Is it ready?", "I wonder if FnSpeak is ready."] {
+            let s = v.suggest(said).unwrap();
+            assert_eq!(apply_suggestions(said, &s, AUTO_APPLY_SCORE), said, "{s:?}");
+        }
+        // The name's own spelling is still put right, and nothing else.
+        let said = "or is scaniverse a catch-all";
+        assert_eq!(apply_suggestions(said, &v.suggest(said).unwrap(), AUTO_APPLY_SCORE), "or is Scaniverse a catch-all");
+        // A dot that ends nothing.
+        v.add_terms(Source::User, ["Node.js", "Dr. Rahman", "Dana", "Dana Reed"]).unwrap();
+        assert!(v.suggest("we use node.js here").unwrap().iter().any(|s| s.term == "Node.js"));
+        assert!(v.suggest("ask dr. Raman now").unwrap().iter().any(|s| s.term == "Dr. Rahman"));
+        assert!(v.suggest("ask Dana Read about it").unwrap().iter().any(|s| s.term == "Dana Reed"));
+        // A known first name next to a misspelled last name is still a match.
+        assert!(v.suggest("ask Priya Rahman").unwrap().iter().any(|s| s.term == "Priya Raman"));
     }
 
     #[test]

@@ -570,7 +570,8 @@ impl Pipeline {
         // not text; the rest goes on as if they were never said.
         let (spoken, trailing) = split_trailing(raw, self.send_command);
         result.press_enter = trailing.press_enter;
-        if spoken.trim().is_empty() {
+        // A lone full stop is what Whisper writes for a press with no words in it.
+        if spoken.chars().all(|c| c.is_whitespace() || matches!(c, '.' | '…' | ',' | '-')) {
             result.insert = trailing.breaks;
             return Ok(result);
         }
@@ -656,7 +657,7 @@ impl Pipeline {
                     hints: &profile.hints,
                     sound_alikes: &sound_alikes,
                 };
-                let swaps: Vec<(String, String)> = sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
+                let swaps = allowed_swaps(&sound_alikes, &self.vocab.taught()?);
                 // The model's dashes go before its answer is checked against
                 // the transcript, which has none.
                 let cleaned = cleaner
@@ -668,6 +669,7 @@ impl Pipeline {
                         // Again on the model's output: it works from the
                         // unfixed transcript and may keep what was misheard.
                         let text = trim_expanded_terms(&packed, &tidy(&text), &vocabulary);
+                        let text = restore_capitals(&text, &suggestions);
                         let text = apply_corrections(&pack_fix(&self.word_packs, &text, style, &user), &corrections);
                         if snippets::find(&text, &active).len() < said.len() {
                             // The filtered text still has every trigger.
@@ -719,6 +721,13 @@ impl Pipeline {
                 result.text = mended;
             }
         }
+        if !applied.verbatim {
+            let is_name = |w: &str| profile.vocabulary.iter().any(|t| t == w) || self.vocab.is_spelling(w).unwrap_or(true);
+            let lowered = crate::filter::lower_instructions(&result.text, is_name);
+            if snippets::find(&lowered, &active).len() == snippets::find(&result.text, &active).len() {
+                result.text = lowered;
+            }
+        }
         let (expanded, ranges) = snippets::expand(&result.text, &active);
         result.expanded_snippets = ranges.len() as u32;
         // Snippet text is inserted as saved, capital letter included.
@@ -754,6 +763,7 @@ impl Pipeline {
         let asked = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok(match asked {
             Some(request) => Captured::Model(Box::new(OwnedRequest {
+                swaps: allowed_swaps(&request.sound_alikes, &self.vocab.taught()?),
                 restarted: paused_mid_text(raw, ctx),
                 broken_off: broken_off_at_dashes(raw, ctx),
                 ..request
@@ -1367,6 +1377,8 @@ struct OwnedRequest {
     suggestions: Vec<Suggestion>,
     hints: Vec<String>,
     sound_alikes: Vec<(String, String)>,
+    /// Words the guardrail lets the model swap (see `allowed_swaps`).
+    swaps: Vec<(String, String)>,
     /// A pause mid-text: the guardrail lets a false start go.
     restarted: bool,
     /// Words broken off at a dash, which the guardrail lets go.
@@ -1382,6 +1394,7 @@ impl OwnedRequest {
             suggestions: req.suggestions.to_vec(),
             hints: req.hints.to_vec(),
             sound_alikes: req.sound_alikes.to_vec(),
+            swaps: Vec::new(),
             restarted: false,
             broken_off: Vec::new(),
         }
@@ -1438,11 +1451,42 @@ impl Cleaner for Stitched {
     }
 }
 
+/// Words the model may swap for another: the user's sound-alikes, and the
+/// spellings they taught (see `VocabIndex::taught`).
+fn allowed_swaps(sound_alikes: &[(String, String)], taught: &[LearnedCorrection]) -> Vec<(String, String)> {
+    let mut swaps: Vec<(String, String)> = sound_alikes.iter().map(|(h, m)| (h.to_lowercase(), m.to_lowercase())).collect();
+    for c in taught {
+        // The guardrail compares word by word: "whisper flow" → "Wispr Flow"
+        // is "whisper" for "wispr".
+        let (heard, meant) = (c.heard.to_lowercase(), c.corrected.to_lowercase());
+        let (heard, meant): (Vec<&str>, Vec<&str>) = (heard.split_whitespace().collect(), meant.split_whitespace().collect());
+        if heard.len() == meant.len() {
+            swaps.extend(heard.iter().zip(&meant).filter(|(h, m)| h != m).map(|(h, m)| (h.to_string(), m.to_string())));
+        }
+    }
+    swaps
+}
+
+/// The model works from the transcript as it was before sure matches were
+/// put in, and may hand "Github" back. Puts those right again where only the
+/// capitals differ; anything more was the model's to decide.
+fn restore_capitals(text: &str, suggestions: &[Suggestion]) -> String {
+    let mut out = text.to_string();
+    for s in suggestions.iter().filter(|s| s.score >= AUTO_APPLY_SCORE && s.heard.to_lowercase() == s.term.to_lowercase()) {
+        for (start, end) in crate::vocab::learn::match_spans(&out.clone()).into_iter().rev() {
+            if out[start..end] == s.heard {
+                out.replace_range(start..end, &s.term);
+            }
+        }
+    }
+    out
+}
+
 /// The model step of `clean`: ask, then check the answer against what was asked.
 fn run_model(cleaner: &mut dyn Cleaner, request: &OwnedRequest) -> Result<String, CleanupError> {
-    let swaps: Vec<(String, String)> = request.sound_alikes.iter().map(|(h, m)| (h.clone(), m.to_lowercase())).collect();
     cleaner.clean(&request.request()).and_then(|out| {
-        guardrail_after_breaks(&request.transcript, &out, &request.vocabulary, &swaps, request.restarted, &request.broken_off).map(|_| out)
+        guardrail_after_breaks(&request.transcript, &out, &request.vocabulary, &request.swaps, request.restarted, &request.broken_off)
+            .map(|_| out)
     })
 }
 
@@ -1774,6 +1818,62 @@ mod tests {
         store.add(trigger, text).unwrap();
         p.snippets = Some(store);
         p
+    }
+
+    #[test]
+    fn a_lone_full_stop_is_not_typed() {
+        for heard in [".", "...", " . "] {
+            let mut p = pipeline(heard, CleanupMode::Local).with_cleaner(Box::new(Echo(".")));
+            let r = p.dictate(&speech(), &in_app("com.anthropic.claudefordesktop")).unwrap();
+            assert_eq!((r.text.as_str(), r.insert.as_str()), ("", ""), "{heard:?}");
+        }
+    }
+
+    #[test]
+    fn a_spelling_put_right_stays_right_after_the_model() {
+        let said = "So what should I tell it? Github releases are slow.";
+        let mut p = pipeline(said, CleanupMode::Local).with_cleaner(Box::new(Echo("What should I tell it? Github releases are slow.")));
+        let r = p.dictate(&speech(), &in_app("com.anthropic.claudefordesktop")).unwrap();
+        assert_eq!(r.text, "What should I tell it? GitHub releases are slow.");
+    }
+
+    #[test]
+    fn a_taught_spelling_of_an_ordinary_word_passes_the_guardrail() {
+        for (said, answer, heard, meant) in [
+            ("So open whisper now.", "Open Wispr now.", "whisper", "Wispr"),
+            ("So open whisper flow now.", "Open Wispr Flow now.", "whisper flow", "Wispr Flow"),
+        ] {
+            let mut p = pipeline(said, CleanupMode::Local).with_cleaner(Box::new(Echo(answer)));
+            for _ in 0..2 {
+                p.vocab.record_correction(heard, meant).unwrap();
+            }
+            let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+            assert_eq!((r.text.as_str(), r.fallback_reason), (answer, None));
+        }
+    }
+
+    #[test]
+    fn an_instruction_after_a_lead_in_loses_its_capital() {
+        let typed = |said: &'static str| {
+            let mut p = pipeline(said, CleanupMode::FilterOnly);
+            p.vocab.add_terms(Source::Contact, ["Rose"]).unwrap();
+            p.dictate(&speech(), &DictationContext::default()).unwrap().text
+        };
+        assert_eq!(typed("Okay, Echo back the full plan."), "Okay, echo back the full plan.");
+        assert_eq!(typed("Can you Echo the full script?"), "Can you echo the full script?");
+        assert_eq!(typed("It broke. So, Mark it as done."), "It broke. So, mark it as done.");
+        for same in [
+            "Echo back the full plan.",
+            "Okay, Rose the florist called.",
+            "Okay, Corvane the app is ready.",
+            "I gave it to Mark the other day.",
+            "Turn off Apple Echo Cancellation.",
+            "Okay, Mark is here.",
+            "Okay, Paris it is.",
+            "Can you Slack me the file?",
+        ] {
+            assert_eq!(typed(same), same);
+        }
     }
 
     #[test]

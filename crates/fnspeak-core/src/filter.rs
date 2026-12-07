@@ -38,6 +38,40 @@ pub fn filter(text: &str) -> String {
     join(&tokens)
 }
 
+/// Things people tell a computer to do that the recogniser may write as a
+/// name. A list, because most words that could be a verb can be a name too
+/// ("Slack me the file").
+const INSTRUCTIONS: &[&str] = &[
+    "add", "build", "check", "close", "commit", "copy", "delete", "deploy", "draft", "echo", "fetch", "find", "fix", "install", "list",
+    "mark", "merge", "move", "notarize", "open", "paste", "ping", "print", "pull", "push", "read", "recheck", "remove", "rename", "review",
+    "run", "send", "show", "test", "update", "write",
+];
+
+/// "Okay, Echo back the plan" → "Okay, echo back the plan". Only straight
+/// after a lead-in and with an object or "back" to follow. `is_name` says
+/// which words the user knows as names; those keep their capital.
+pub fn lower_instructions(text: &str, is_name: impl Fn(&str) -> bool) -> String {
+    static AFTER_LEAD_IN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)
+            (?: \b(?i:okay|ok|so|and|but|well|now|then|yeah|yes|alright|right|please) ,[\ \t]+
+              | \b(?i:please|(?:can|could|would|will)\ you) [\ \t]+ )
+            ([A-Z][a-z]+) [\ \t]+ (?:back|the|it|them|my|your|all|me|out|up|these|those|an?)\b",
+        )
+        .unwrap()
+    });
+    let mut out = text.to_string();
+    for found in AFTER_LEAD_IN.captures_iter(text) {
+        let word = found.get(1).unwrap();
+        let lower = word.as_str().to_lowercase();
+        if INSTRUCTIONS.contains(&lower.as_str()) && !is_name(word.as_str()) {
+            // ASCII, so the length stays the same.
+            out.replace_range(word.range(), &lower);
+        }
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 struct Token {
     /// The word without trailing punctuation, as written.
@@ -1378,6 +1412,7 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::lower_instructions;
     use super::{
         drop_dashes, drop_dashes_casual, drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases,
         filter, join_conjunction_sentences, mend_stray_stops, settle_pause_before, without_echo, without_stuck_tail,
@@ -1495,6 +1530,13 @@ mod tests {
             "I talked to the team about the launch."
         );
         assert_eq!(drop_restarted_phrases("Send it to the team at the, send it to the team."), "Send it to the team.");
+    }
+
+    #[test]
+    fn an_instruction_on_a_new_line_keeps_its_capital() {
+        assert_eq!(lower_instructions("Yes please Send the file.", |_| false), "Yes please send the file.");
+        assert_eq!(lower_instructions("Yes please\n\nSend the file.", |_| false), "Yes please\n\nSend the file.");
+        assert_eq!(lower_instructions("Yes please Send the file.", |w| w == "Send"), "Yes please Send the file.");
     }
 
     #[test]
