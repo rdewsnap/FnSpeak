@@ -101,8 +101,8 @@ const HELP: &str = "FnSpeak for Windows
               [--foreground --delay S] or into whatever window is in front after S seconds
   FnSpeak.exe --quit                   quit the running tray app
   FnSpeak.exe --test-connection        try the saved cloud cleanup provider and key, as Settings does
-  FnSpeak.exe --fetch-models [parakeet whisper cleanup llama-server speakers | all]
-                                       download models (Parakeet when none are named;
+  FnSpeak.exe --fetch-models [speech whisper cleanup llama-server speakers | all]
+                                       download models (speech when none are named;
                                        cleanup brings llama-server with it)";
 
 fn fetch_models(names: &[String]) -> Result<(), String> {

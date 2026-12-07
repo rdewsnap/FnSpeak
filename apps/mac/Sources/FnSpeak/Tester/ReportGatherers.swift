@@ -270,7 +270,7 @@ enum ReportGatherers {
 
         s.section("Models")
         s.line("Whisper model", ModelLocator.whisperModel?.lastPathComponent ?? "none")
-        s.line("Parakeet model", ModelLocator.parakeetModel?.lastPathComponent ?? "none")
+        s.line("Older speech model", ModelLocator.parakeetModel?.lastPathComponent ?? "none")
         s.line("llama-server", ModelLocator.llamaServer?.path ?? "not found")
         let models = ModelLocator.modelsDirectory
         for name in ((try? FileManager.default.contentsOfDirectory(atPath: models.path)) ?? []).sorted() where !name.hasPrefix(".") {

@@ -422,7 +422,7 @@ fn status_line(app: &App) -> String {
             }
         }
         _ => {
-            let speech = if app.settings.speech_engine == "whisper" { "Whisper" } else { "Parakeet" };
+            let speech = if app.settings.speech_engine == "whisper" { "Whisper" } else { "speech on this PC" };
             let warning = app.status.as_ref().and_then(|s| s.cleanup_warning.clone());
             let mode = if warning.is_none() { app.settings.mode.as_str() } else { "filterOnly" };
             // Only worth saying when something does leave: the text, never the audio.

@@ -47,7 +47,7 @@ body:
     id: engine
     attributes:
       label: Speech engine
-      options: [Whisper, Parakeet]
+      options: [Whisper, FnSpeak Cloud, Standard (Windows)]
     validations:
       required: true
   - type: input

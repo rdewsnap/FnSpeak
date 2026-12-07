@@ -29,4 +29,4 @@ body:
     id: engine
     attributes:
       label: Speech engine you use
-      options: [Whisper, Parakeet]
+      options: [Whisper, FnSpeak Cloud, Standard (Windows)]

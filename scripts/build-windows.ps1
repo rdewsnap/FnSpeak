@@ -1,7 +1,7 @@
 # Build FnSpeak for Windows into build\FnSpeak\: FnSpeak.exe, the speech
 # engine's DLLs, fnspeak-mcp.exe and the word packs.
 #
-#   scripts\build-windows.ps1                 # release build with Parakeet
+#   scripts\build-windows.ps1                 # release build
 #   scripts\build-windows.ps1 -Whisper        # also Whisper (needs CMake)
 #   scripts\build-windows.ps1 -NoSpeech       # no speech engine: fast, what CI's quick job builds
 #   $env:LLAMA_SERVER = "C:\path\llama-server.exe"; scripts\build-windows.ps1

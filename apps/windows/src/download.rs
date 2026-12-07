@@ -85,7 +85,7 @@ impl Item {
         match name {
             "whisper" => Some(Item::Whisper),
             "cleanup" => Some(Item::Cleanup),
-            "parakeet" => Some(Item::Parakeet),
+            "speech" | "parakeet" => Some(Item::Parakeet),
             "speakers" => Some(Item::Speakers),
             "general" => Some(Item::General),
             "llama-server" | "llama" => Some(Item::LlamaServer),
@@ -108,7 +108,7 @@ impl Item {
         match self {
             Item::Whisper => "Speech model (Whisper large-v3-turbo)",
             Item::Cleanup => "Cleanup model (Qwen3 4B)",
-            Item::Parakeet => "Speech model (Parakeet)",
+            Item::Parakeet => "Speech model",
             Item::Speakers => "Speaker model (CAM++)",
             Item::General => "Summary model (Qwen3 4B)",
             Item::LlamaServer => "Cleanup engine (llama.cpp)",
@@ -422,7 +422,7 @@ pub fn unpack_parakeet(archive: &Path, folder: &Path) -> Result<(), String> {
             .find(|p| p.is_dir())
             .ok_or("Couldn't unpack the download.")?;
         if !inner.join("tokens.txt").exists() {
-            return Err("The download doesn't look like a Parakeet model.".into());
+            return Err("The download doesn't look like a speech model.".into());
         }
         let destination = folder.join("parakeet-tdt-0.6b-v2");
         let _ = std::fs::remove_dir_all(&destination);

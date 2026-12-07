@@ -120,11 +120,11 @@ On a Mac without the speech model, starting a meeting shows "Meetings need
 the models on this Mac." with the same install. Summaries still go to Cloud
 when it is chosen.
 
-## Parakeet
+## The older speech engine
 
-Parakeet is no longer offered: not in onboarding, Settings, the gallery or
+The engine offered beside Whisper before is gone: not in onboarding, Settings, the gallery or
 any download list, and Home never names it. Someone whose stored
-`speechEngine` is `parakeet` keeps dictating on Parakeet (and keeps Cloud's
+`speechEngine` is `parakeet` keeps dictating on it (and keeps Cloud's
 offline fallback) until Whisper is on disk and loads; only then is the
 setting changed to `whisper`. Nothing is downloaded at launch: Home and
 Settings offer Whisper through the single install, without the cleanup

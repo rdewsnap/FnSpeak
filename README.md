@@ -35,7 +35,7 @@ First launch asks for microphone and Accessibility access, picks a cleanup mode 
 To build it yourself you need Rust (rustup), Xcode 16 and CMake:
 
 ```bash
-scripts/fetch-models.sh         # Whisper, Parakeet and a 4B cleanup model, about 3.7 GB
+scripts/fetch-models.sh         # Whisper and a 4B cleanup model, about 3.1 GB
 scripts/build-llama-server.sh   # llama-server for local cleanup
 LLAMA_SERVER=build/llama-server scripts/build-mac.sh
 open build/FnSpeak.app
@@ -54,7 +54,7 @@ If Fn opens the emoji picker, set System Settings → Keyboard → "Press 🌐 k
 
 ## Windows
 
-There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets, per-app writing styles, notes and meetings are all there, laid out like the Mac's. Speech runs on Parakeet on the CPU, which is fast enough that I haven't missed a GPU.
+There's a Windows version too, newer and with less in it. Dictation works the same way: hold a key, talk, let go, and the cleaned-up text is pasted where your cursor is. Windows never tells apps about the Fn key, so it's Right Ctrl by default. Settings, history, vocabulary, snippets, per-app writing styles, notes and meetings are all there, laid out like the Mac's. Speech runs on the CPU, which is fast enough that I haven't missed a GPU.
 
 First launch walks you through the microphone, the cleanup mode (picked from your hardware, as on the Mac) and the downloads: the speech model (about 650 MB), and for local cleanup the same 2.5 GB model the Mac uses plus llama.cpp's server (under 40 MB). Settings live in `%APPDATA%\FnSpeak`, models in `%LOCALAPPDATA%\FnSpeak\Models`, and the log is `%LOCALAPPDATA%\FnSpeak\Logs\fnspeak.log`.
 
@@ -68,7 +68,7 @@ scripts\build-windows.ps1            # build\FnSpeak\FnSpeak.exe with its DLLs, 
 build\FnSpeak\FnSpeak.exe
 ```
 
-The build bundles the `llama-server` that `fetch-models.ps1` downloaded (or `$env:LLAMA_SERVER`) into `build\FnSpeak\llama`. `-Whisper` adds Whisper as a second engine; it uses Visual Studio's CMake if there's none on PATH. Whisper runs on the CPU on Windows and takes about 6 seconds a dictation on a recent desktop, against about 0.2 s for Parakeet, which is why Parakeet is the default here.
+The build bundles the `llama-server` that `fetch-models.ps1` downloaded (or `$env:LLAMA_SERVER`) into `build\FnSpeak\llama`. `-Whisper` adds Whisper as a second engine; it uses Visual Studio's CMake if there's none on PATH. Whisper runs on the CPU on Windows and takes about 6 seconds a dictation on a recent desktop, against about 0.2 s for the standard engine, which is why Whisper is not the default here.
 
 | | |
 |---|---|
@@ -102,7 +102,7 @@ For testing, `FNSPEAK_DATA_DIR` runs FnSpeak on another data folder: its setting
 
 ## How it works
 
-Audio goes to Whisper (whisper.cpp) or Parakeet (sherpa-onnx, faster), with your vocabulary passed in as a prompt. A rule-based filter strips um/uh, `I-I`, `the the`. Misheard names get matched by sound against your vocabulary (`PG vector` → `pgvector`). Commands and symbols for the app you're in are written by fixed rules, so they work with cleanup off. Then a small language model handles the judgment calls: `like`, `you know`, restarts, and corrections that reach back a few sentences. Last, a guardrail rejects any rewrite that adds words you didn't say, or that drops, spells out or invents a command or symbol. A dictation that's already clean, with no fillers, corrections or lists in it, skips the model altogether, which is most of them and saves about half the wait.
+Audio goes to Whisper (whisper.cpp), with your vocabulary passed in as a prompt. A rule-based filter strips um/uh, `I-I`, `the the`. Misheard names get matched by sound against your vocabulary (`PG vector` → `pgvector`). Commands and symbols for the app you're in are written by fixed rules, so they work with cleanup off. Then a small language model handles the judgment calls: `like`, `you know`, restarts, and corrections that reach back a few sentences. Last, a guardrail rejects any rewrite that adds words you didn't say, or that drops, spells out or invents a command or symbol. A dictation that's already clean, with no fillers, corrections or lists in it, skips the model altogether, which is most of them and saves about half the wait.
 
 The cleanup model runs through llama.cpp as a sidecar on localhost. If your Mac can't run it comfortably you can point it at your own API key (Anthropic, Groq, anything OpenAI-compatible), or turn it off and just get the rule-based cleanup, which is instant. In cloud mode only text is sent, never audio, and dictations with no self-corrections go to a cheaper model. Locally you can do the same: drop a second, smaller GGUF into the models folder and pick it under Settings → Advanced → Fast model. FnSpeak also keeps the local model warm while idle so the first dictation after a break isn't slower.
 
@@ -114,7 +114,7 @@ The cleanup model runs through llama.cpp as a sidecar on localhost. If your Mac 
 cargo run -p fnspeak-bench -- --manifest bench/manifest.example.jsonl --vocab bench/vocab.example.txt
 ```
 
-Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 bench/clips/vocab-01.wav`, and run with `--features whisper,parakeet` for the full pipeline. `--beam N` sets Whisper's beam size (1 is greedy), and the table reports STT and cleanup latency separately. Add `--live` to also run the clips the way the app does, transcribing at pauses while the audio comes in, so the latency shown is what's left after you let go of the key.
+Record clips as 16 kHz mono WAV, e.g. `ffmpeg -f avfoundation -i ":0" -ar 16000 -ac 1 bench/clips/vocab-01.wav`, and run with `--features whisper` for the full pipeline. `--beam N` sets Whisper's beam size (1 is greedy), and the table reports STT and cleanup latency separately. Add `--live` to also run the clips the way the app does, transcribing at pauses while the audio comes in, so the latency shown is what's left after you let go of the key.
 
 There is also a small fine-tuned cleanup model, so slower Macs can do cleanup locally. It never learns from your recordings, and it comes under its own [model license](MODEL-LICENSE.md).
 

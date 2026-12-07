@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
-      # Whisper, Parakeet and the `mac` feature need large native builds and
+      # The speech engines and the `mac` feature need large native builds and
       # get a job of their own below.
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -66,7 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: speech
-      # The same Rust build a release does (Whisper, Parakeet, Metal), stopping
+      # The same Rust build a release does (speech engines, Metal), stopping
       # before the bundle. A new Rust or a moved dependency that breaks the
       # native builds shows up here, not on the day of a release.
       # The speech library's build step downloads its dylibs to a folder
@@ -102,7 +102,7 @@ jobs:
         run: scripts/build-windows.ps1 -NoSpeech
 
   windows-speech:
-    name: Windows app (with Parakeet)
+    name: Windows app (with speech)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -118,13 +118,13 @@ jobs:
       - name: Rerun the speech library's build step
         run: cargo clean --release -p sherpa-rs-sys
       # LLVM on the runner provides libclang for the bindings.
-      - name: Clippy with Parakeet
+      - name: Clippy with speech
         shell: pwsh
         run: |
           $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
           New-Item -ItemType Directory -Force target\debug\deps | Out-Null
           cargo clippy -p fnspeak-windows --features windows --all-targets -- -D warnings
-      - name: Build the app with Parakeet
+      - name: Build the app with speech
         shell: pwsh
         run: scripts/build-windows.ps1
 

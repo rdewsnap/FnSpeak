@@ -4,10 +4,10 @@
 
 # Download the default models into ~/Library/Application Support/FnSpeak/Models.
 #
-#   scripts/fetch-models.sh            # Whisper + Parakeet + speaker + cleanup model
-#   scripts/fetch-models.sh whisper    # just one of: whisper, parakeet, speakers, cleanup
+#   scripts/fetch-models.sh            # Whisper + speaker + cleanup model
+#   scripts/fetch-models.sh whisper    # just one of: whisper, speakers, cleanup
 #
-# Sizes: Whisper large-v3-turbo q5 ~550 MB, Parakeet TDT 0.6B int8 ~650 MB,
+# Sizes: Whisper large-v3-turbo q5 ~550 MB,
 # CAM++ speaker embeddings (tells meeting voices apart) ~28 MB,
 # Qwen3 4B Instruct Q4_K_M ~2.5 GB. Local cleanup also needs llama-server:
 #   scripts/build-llama-server.sh
@@ -39,7 +39,8 @@ if [[ "$WHAT" == all || "$WHAT" == whisper ]]; then
     fetch "$WHISPER_URL" "$DEST/ggml-large-v3-turbo-q5_0.bin"
 fi
 
-if [[ "$WHAT" == all || "$WHAT" == parakeet ]]; then
+# Only for the benchmark: the Mac app doesn't use it.
+if [[ "$WHAT" == parakeet ]]; then
     if [[ ! -d "$DEST/parakeet-tdt-0.6b-v2" ]]; then
         archive="$DEST/parakeet.tar.bz2"
         fetch "$PARAKEET_URL" "$archive"

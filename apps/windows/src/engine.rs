@@ -54,7 +54,7 @@ fn speech(s: &Settings) -> Result<SpeechEngine, String> {
         let file = paths::whisper_model().ok_or("The Whisper speech model isn't downloaded yet.")?;
         return Ok(SpeechEngine::Whisper { model_path: file.display().to_string() });
     }
-    let dir = paths::parakeet_model().ok_or("The Parakeet speech model isn't downloaded yet.")?;
+    let dir = paths::parakeet_model().ok_or("The speech model isn't downloaded yet.")?;
     Ok(SpeechEngine::Parakeet { model_dir: dir.display().to_string() })
 }
 

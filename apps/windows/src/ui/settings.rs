@@ -1644,10 +1644,10 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
             // a CPU takes several seconds a dictation.
             let whisper =
                 if cfg!(feature = "whisper") { "Whisper (uses your vocabulary while listening)" } else { "Whisper (not in this build)" };
-            let engines = vec![("whisper".to_string(), whisper.to_string()), ("parakeet".to_string(), "Parakeet (faster)".to_string())];
+            let engines = vec![("whisper".to_string(), whisper.to_string()), ("parakeet".to_string(), "Standard (faster)".to_string())];
             rows.picker("Engine", &mut app.settings.speech_engine, &engines, 320.0);
             if app.settings.speech_engine == "whisper" {
-                rows.note("Whisper runs on the CPU here, and takes several seconds a dictation where Parakeet takes a fraction of one.");
+                rows.note("Whisper runs on the CPU here, and takes several seconds a dictation where Standard takes a fraction of one.");
             }
             match paths::whisper_model() {
                 Some(model) => {
@@ -1656,9 +1656,7 @@ fn advanced(app: &mut App, ui: &mut egui::Ui) {
                 None => rows.row(|ui| model_download_row(app, ui, Item::Whisper, "Uses your vocabulary while listening.")),
             }
             match paths::parakeet_model() {
-                Some(model) => {
-                    rows.value("Parakeet model", &model.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
-                }
+                Some(_) => rows.value("Standard model", "Downloaded"),
                 None => rows.row(|ui| model_download_row(app, ui, Item::Parakeet, "Fast, and runs well on the CPU.")),
             }
             rows.row(|ui| {
