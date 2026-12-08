@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
 mod lists;
+mod unlist;
+
+pub use unlist::unlist;
 
 /// Spoken lists laid out as lists. On unless the user turns it off.
 static AUTOMATIC_LISTS: AtomicBool = AtomicBool::new(true);
@@ -165,7 +168,7 @@ const SHORT_LINE_WORDS: usize = 12;
 /// after a line that's a single short sentence. With `lists`, spoken lists
 /// are laid out too.
 fn notes(text: &str, lists: Option<&DictationContext>) -> String {
-    let text = spoken_ordinals(text);
+    let text = if lists.is_some() { spoken_ordinals(text) } else { text.to_string() };
     let text = spoken_bullets(&text);
     let text = OTHER_BULLET.replace_all(&text, "${1}- ");
     let text = match lists {

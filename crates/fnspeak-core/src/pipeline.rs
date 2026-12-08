@@ -679,6 +679,14 @@ impl Pipeline {
                         } else {
                             result.text = text;
                             result.cleaner = Some(cleaner.name());
+                            // The model, or the host, lays out lists whatever
+                            // the setting says.
+                            if !style_rules::automatic_lists() {
+                                let flat = style_rules::unlist(&result.text, &result.filtered);
+                                if snippets::find(&flat, &active).len() == snippets::find(&result.text, &active).len() {
+                                    result.text = flat;
+                                }
+                            }
                         }
                     }
                     Err(e) => result.fallback_reason = Some(e.to_string()),
