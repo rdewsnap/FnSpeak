@@ -19,7 +19,7 @@ use crate::filter::{
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
-use crate::stt::{sanitize, sound_check, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use crate::stt::{sanitize, sound_check, unstar_swears, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
 use crate::style_rules;
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
@@ -348,7 +348,7 @@ impl Pipeline {
             Ok(answer) => {
                 log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
                 let raw = sanitize(&answer.raw, &sound);
-                let text = if answer.cleaned { Some(answer.text) } else { None };
+                let text = if answer.cleaned { Some(unstar_swears(&answer.text)) } else { None };
                 let previous = self.cleaner.replace(Box::new(HostCleaner { text, send: self.send_command }));
                 // A stitched stream's raw text can read as clean; what the
                 // host cleaned is still the text to type.
@@ -454,7 +454,9 @@ impl Pipeline {
         let context_lower = context.to_lowercase();
         let contacts = self.vocab.contact_terms()?;
         hints.vocabulary.retain(|t| context_lower.contains(&t.to_lowercase()) || !contacts.iter().any(|c| c == t));
-        let (heard, words) = self.stt.transcribe_timed(audio, &hints)?;
+        let (heard, mut words) = self.stt.transcribe_timed(audio, &hints)?;
+        // As `sanitize` does to the text, or the two no longer match.
+        words.iter_mut().for_each(|w| w.word = unstar_swears(&w.word));
         // The names the model may still echo are the ones it has ever been
         // shown, not only this turn's.
         let known: Vec<String> = hints.vocabulary.iter().cloned().chain(contacts).collect();
@@ -2009,6 +2011,28 @@ mod tests {
     }
 
     #[test]
+    fn a_starred_out_swear_word_keeps_the_word_times() {
+        struct Timed;
+        impl SttEngine for Timed {
+            fn name(&self) -> &'static str {
+                "timed"
+            }
+            fn transcribe(&mut self, _: &[f32], _: &SttHints) -> Result<String, SttError> {
+                Ok("That's bullsh*t, mate.".into())
+            }
+            fn transcribe_timed(&mut self, audio: &[f32], hints: &SttHints) -> Result<(String, Vec<TimedWord>), SttError> {
+                let text = self.transcribe(audio, hints)?;
+                let words = text.split_whitespace().zip([0.0, 0.5, 1.0]).map(|(w, start)| TimedWord { word: w.into(), start }).collect();
+                Ok((text, words))
+            }
+        }
+        let mut p = Pipeline::new(Box::new(Timed), VocabIndex::in_memory().unwrap(), CleanupMode::FilterOnly);
+        let (raw, _, words) = p.transcribe_verbatim_timed(&speech(), "").unwrap();
+        assert_eq!(raw, "That's bullshit, mate.");
+        assert_eq!(words.len(), 3);
+    }
+
+    #[test]
     fn verbatim_transcription_skips_the_model() {
         let mut p = pipeline("um so the kin ju build is is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Rewritten.")));
         let (raw, text) = p.transcribe_verbatim(&speech(), "").unwrap();
@@ -3559,6 +3583,14 @@ mod tests {
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.insert, "hello there");
         assert_eq!(r.cloud_fallback.as_deref(), Some("offline"));
+    }
+
+    #[test]
+    fn a_swear_word_the_host_starred_out_is_written_as_said() {
+        let host = host_answering(r#"{"text":"What the f*ck was that?","raw":"um what the f*ck was that","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!((r.text.as_str(), r.fallback_reason), ("What the fuck was that?", None));
     }
 
     #[test]

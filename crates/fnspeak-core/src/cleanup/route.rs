@@ -39,11 +39,17 @@ static CLAUSE_REPAIR_CUES: LazyLock<Regex> = LazyLock::new(|| {
 /// opens plenty of sentences that correct nothing.
 static I_MEANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.;:!?]\s*i\s+meant\b(?:\s+(\w+))?").unwrap());
 
+/// "Oh wait", with or without its comma, and the word after it. "Oh wait
+/// for me" asks someone to.
+static OH_WAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\boh[,.]*\s+wait\b(?:\s+(\w+))?").unwrap());
+
 /// Does this dictation need whole-utterance repair?
 pub fn needs_repair(text: &str) -> bool {
+    const STAY: &[&str] = &["for", "until", "till", "to", "here", "there", "on"];
     REPAIR_CUES.is_match(text)
         || CLAUSE_REPAIR_CUES.is_match(text)
         || I_MEANT.captures_iter(text).any(|c| !c.get(1).is_some_and(|w| w.as_str().eq_ignore_ascii_case("to")))
+        || OH_WAIT.captures_iter(text).any(|c| !c.get(1).is_some_and(|w| STAY.contains(&w.as_str().to_lowercase().as_str())))
         || has_repeated_sentence(text)
 }
 
@@ -116,6 +122,8 @@ mod tests {
         assert!(needs_repair("Tell Sam, oops, I meant Priya, about the launch."));
         assert!(needs_repair("Installed on Friday. Whoops, Saturday."));
         assert!(needs_repair("Tell Sam, I meant Priya, about the launch."));
+        assert!(needs_repair("Use the overall schematic. And...oh wait, not the schematic."));
+        assert!(needs_repair("send it to Sam oh wait send it to Priya"));
     }
 
     #[test]
@@ -126,6 +134,10 @@ mod tests {
         assert!(!needs_repair("I meant to call you yesterday."));
         assert!(!needs_repair("Hi Sam. I meant to ask about the launch."));
         assert!(!needs_repair("Please wait, the build is still running."));
+        assert!(!needs_repair("Oh wait for me at the door."));
+        assert!(!needs_repair("Oh wait until you see it."));
+        assert!(!needs_repair("Oh, wait to merge this and do not force push."));
+        assert!(!needs_repair("Oh wait here."));
     }
 
     #[test]

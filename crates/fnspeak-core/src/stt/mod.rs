@@ -243,7 +243,8 @@ const FREE_WORDS: f32 = 2.0;
 const WORDS_PER_FRAME: f32 = 0.2;
 
 /// Clean up engine output for the clip it came from, measured by
-/// [`sound_check`]: trim, take out sound notes, and drop it entirely if it's
+/// [`sound_check`]: trim, put back swear words the model starred out, take
+/// out sound notes, and drop it entirely if it's
 /// a known phantom phrase from a short or thin clip, or holds more words
 /// than the sound in the clip could carry.
 pub fn sanitize(text: &str, sound: &SoundCheck) -> String {
@@ -253,7 +254,7 @@ pub fn sanitize(text: &str, sound: &SoundCheck) -> String {
     if (seconds < PHANTOM_SECONDS || thin) && PHANTOM_PHRASES.contains(&text.to_lowercase().as_str()) {
         return String::new();
     }
-    let text = strip_sound_notes(text);
+    let text = strip_sound_notes(&unstar_swears(text));
     let carried = sound.sound_frames.max(sound.voice_frames) as f32;
     // Copies of a looped passage aren't counted: the speech model writes a
     // real sentence out again and again over a pause, and the filter takes
@@ -263,6 +264,103 @@ pub fn sanitize(text: &str, sound: &SoundCheck) -> String {
         return String::new();
     }
     text
+}
+
+/// Swear words Whisper sometimes stars out, as the subtitles it learned from
+/// do.
+const SWEARS: &[&str] = &[
+    "fuck",
+    "fucks",
+    "fucked",
+    "fucker",
+    "fuckers",
+    "fuckin",
+    "fucking",
+    "motherfucker",
+    "motherfuckers",
+    "motherfucking",
+    "clusterfuck",
+    "shit",
+    "shits",
+    "shitty",
+    "shitting",
+    "bullshit",
+    "horseshit",
+    "ass",
+    "asses",
+    "asshole",
+    "assholes",
+    "badass",
+    "dumbass",
+    "jackass",
+    "bitch",
+    "bitches",
+    "bitching",
+    "bastard",
+    "bastards",
+    "damn",
+    "damned",
+    "goddamn",
+    "dick",
+    "dicks",
+    "dickhead",
+    "cock",
+    "crap",
+    "cunt",
+    "piss",
+    "pissed",
+    "pussy",
+];
+
+/// "What the f*ck" → "What the fuck". Only a whole word of letters and stars
+/// that fits exactly one of [`SWEARS`], a letter to a star; anything else
+/// with a star in it, code above all, is left as it is.
+pub(crate) fn unstar_swears(text: &str) -> String {
+    if !text.contains('*') {
+        return text.to_string();
+    }
+    let in_word = |c: char| c.is_ascii_alphabetic() || c == '*';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(in_word) {
+        out.push_str(&rest[..at]);
+        let len = rest[at..].find(|c| !in_word(c)).unwrap_or(rest.len() - at);
+        let (word, after) = rest[at..].split_at(len);
+        let mut next = after.chars();
+        let joined = |c: char| c.is_alphanumeric() || matches!(c, '_' | '/' | '\\' | '(' | '[');
+        // A path, a file or a name in code: "src/f*", "f*.rs".
+        let in_code = out.chars().next_back().is_some_and(|c| joined(c) && !matches!(c, '(' | '['))
+            || out.ends_with('.') && !out.ends_with("..")
+            || next.next().is_some_and(|c| joined(c) || c == '.' && next.next().is_some_and(char::is_alphanumeric));
+        match Some(word).filter(|w| !in_code && w.contains('*')).and_then(swear_behind) {
+            Some(swear) => out.push_str(&swear),
+            None => out.push_str(word),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The one swear word `starred` can stand for, in the case it was written.
+fn swear_behind(starred: &str) -> Option<String> {
+    // "*args", or "as*" and the like: a star after a whole word is a pattern.
+    if starred.find('*').is_none_or(|at| at == 0 || at == starred.len() - 1) {
+        return None;
+    }
+    // "a*s", "d*c*s": single letters multiplied.
+    if starred.split('*').all(|part| part.len() == 1) {
+        return None;
+    }
+    let fits = |swear: &&&str| {
+        swear.len() == starred.len() && swear.chars().zip(starred.chars()).all(|(s, c)| c == '*' || c.eq_ignore_ascii_case(&s))
+    };
+    let mut fitting = SWEARS.iter().filter(fits);
+    let swear = fitting.next().filter(|_| fitting.next().is_none())?;
+    let shown = starred.chars().filter(|c| *c != '*');
+    let shouted = shown.clone().count() > 1 && shown.clone().all(|c| c.is_ascii_uppercase());
+    let fill = |s: char| if shouted { s.to_ascii_uppercase() } else { s };
+    Some(swear.chars().zip(starred.chars()).map(|(s, c)| if c == '*' { fill(s) } else { c }).collect())
 }
 
 /// Words in a note that name a sound rather than something said.
@@ -678,6 +776,35 @@ mod tests {
             "",
         ] {
             assert_eq!(drop_starred_text(said), said);
+        }
+    }
+
+    #[test]
+    fn a_swear_word_whisper_starred_out_is_written_as_said() {
+        for (heard, typed) in [
+            ("What the f*ck was that last dictation?", "What the fuck was that last dictation?"),
+            ("F**k, that's f***ing bullsh*t.", "Fuck, that's fucking bullshit."),
+            ("WHAT THE F*CK", "WHAT THE FUCK"),
+            ("This sh*t's broken, you a**hole!", "This shit's broken, you asshole!"),
+            ("And...f*ck, I forgot.", "And...fuck, I forgot."),
+            // The stars of two words aren't a pair around a sound.
+            ("f*ck the music sh*t", "fuck the music shit"),
+        ] {
+            assert_eq!(sanitize(heard, &speech()), typed);
+        }
+        // Not a swear word, more than one it could be, or code.
+        for said in [
+            "a*b*c is the product",
+            "the area is a*s or d*c*s",
+            "you d***",
+            "call f*",
+            "glob as* and shit*",
+            "open src/f*ck",
+            "f*ck.rs is a file",
+            "call it with *args and **kwargs",
+            "x = s***_t",
+        ] {
+            assert_eq!(sanitize(said, &speech()), said);
         }
     }
 

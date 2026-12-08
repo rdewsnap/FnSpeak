@@ -732,6 +732,8 @@ mod tests {
         // Taken back along with what it was part of, or said twice.
         assert!(guardrail("Do not send it, scratch that, send it today.", "Send it today.", &[]).is_ok());
         assert!(guardrail("I do not, I do not want to go there.", "I do not want to go there.", &[]).is_ok());
+        let input = "Combine this SVG with the overall schematic. And...oh wait, not the schematic. The uh...yeah, overall schematic. And it.";
+        assert!(guardrail(input, "Combine this SVG with the overall schematic. And it.", &[]).is_ok());
     }
 
     #[test]
