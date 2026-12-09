@@ -619,7 +619,7 @@ impl NotesStore {
         Ok(self.conn.execute("DELETE FROM meetings WHERE id = ?1", [id])? > 0)
     }
 
-    fn meeting_row(&self, id: i64) -> Result<Option<Meeting>> {
+    pub(crate) fn meeting_row(&self, id: i64) -> Result<Option<Meeting>> {
         self.conn.query_row(&format!("SELECT {MEETING_COLUMNS} FROM meetings WHERE id = ?1"), [id], row_to_meeting).optional()
     }
 

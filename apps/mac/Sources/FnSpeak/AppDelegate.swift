@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlay = Overlay()
     private lazy var copyBar = CopyBar(overlay: overlay)
     private var promptObserver: AnyCancellable?
+    private var inCallObserver: AnyCancellable?
     private var phaseObserver: AnyCancellable?
     private var agendaObserver: AnyCancellable?
     private var meetingsObserver: AnyCancellable?
@@ -115,12 +116,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         phaseObserver = meetings.$phase
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateMeetingPrompt() }
+            .sink { [weak self] _ in self?.lookForOpenCall() }
         promptObserver = UpcomingMeetings.shared.$meetings
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.lookForOpenCall() }
+        inCallObserver = UpcomingMeetings.shared.$inCall
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMeetingPrompt() }
         // "in 9 min" counts down, and a meeting comes into range, between calendar changes.
-        let promptTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.updateMeetingPrompt() }
+        let promptTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.lookForOpenCall() }
         promptTimer.tolerance = 5
         RunLoop.main.add(promptTimer, forMode: .common)
         overlay.actions = pillActions()
@@ -258,15 +263,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Start recording a meeting from a prompt, the agenda or the menu, and
-    /// join its call. Without the speech model it says meetings need it and
+    /// join its call unless it's open already. Without the speech model it says meetings need it and
     /// returns false, so the caller leaves its prompt where it was.
     @discardableResult
-    private func startMeeting(title: String, joining url: URL?) -> Bool {
+    private func startMeeting(title: String, joining meeting: UpcomingMeeting?) -> Bool {
         guard meetings.offersRecording else {
             showOffline(OfflineModels.meetingCode)
             return false
         }
-        if let url { NSWorkspace.shared.open(url) }
+        if let meeting { OpenCall.joinToRecord(meeting) }
         meetings.requestStart(title: title)
         return true
     }
@@ -763,7 +768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let items = UpcomingMeetings.shared.today.map { meeting in
             Overlay.AgendaItem(id: meeting.id, title: meeting.title, when: meeting.when(at: now), hasLink: meeting.joinURL != nil,
                                icon: meeting.serviceIcon, link: meeting.joinURL, service: meeting.service,
-                               recording: busy) { [weak self] click in
+                               recording: busy, inCall: UpcomingMeetings.shared.inCall.contains(meeting.id)) { [weak self] click in
                 self?.agendaClicked(click, meeting: meeting)
             }
         }
@@ -788,12 +793,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
         case .joinAndTranscribe, .transcribe:
             guard meetings.canStart else { return }
-            guard startMeeting(title: meeting.title, joining: meeting.joinURL) else { return }
+            guard startMeeting(title: meeting.title, joining: meeting) else { return }
             dismissedPrompts.dismiss(.of(meeting), at: Date())
             updateMeetingPrompt()
         case .showUpcoming:
             showSettings(tab: .meetingsPage)
         }
+    }
+
+    /// Update the prompt, and again if a look at what's open finds the user
+    /// already in a meeting's call (or out of it).
+    private func lookForOpenCall() {
+        updateMeetingPrompt()
+        UpcomingMeetings.shared.updateInCall(looking: meetings.phase == .idle && meetings.offersRecording)
     }
 
     private func updateMeetingPrompt() {
@@ -822,11 +834,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let next = UpcomingMeetings.shared.next, dismissedPrompts.shouldShow(.of(next), at: now),
               next.isNow() || next.start.timeIntervalSinceNow <= 10 * 60 else { return overlay.setMeetingPrompt(nil) }
+        let joins = next.joinURL != nil && !UpcomingMeetings.shared.inCall.contains(next.id)
         let prompt = Overlay.MeetingPrompt(id: next.id, title: next.title, when: next.when(),
-                                           action: next.joinURL == nil ? "Record" : "Join and Record", detected: false,
+                                           action: joins ? "Join and Record" : "Record", detected: false,
                                            icon: next.serviceIcon, service: next.service)
         overlay.setMeetingPrompt(prompt, action: { [weak self] in
-            guard self?.startMeeting(title: next.title, joining: next.joinURL) == true else { return }
+            guard self?.startMeeting(title: next.title, joining: next) == true else { return }
             self?.dismissedPrompts.dismiss(.of(next), at: Date())
             self?.updateMeetingPrompt()
         }, dismiss: { [weak self] in
@@ -842,7 +855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func joinAndRecordMeeting(_ sender: NSMenuItem) {
         guard let meeting = sender.representedObject as? MeetingBox else { return }
-        startMeeting(title: meeting.value.title, joining: meeting.value.joinURL)
+        startMeeting(title: meeting.value.title, joining: meeting.value)
     }
 
     /// The meeting that's on or about to start, at the top of the menu.
@@ -863,7 +876,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 small.size = NSSize(width: 16, height: 16)
                 return small
             }
-            let both = NSMenuItem(title: "Join\(service) and Record", action: #selector(joinAndRecordMeeting(_:)), keyEquivalent: "")
+            let inCall = UpcomingMeetings.shared.inCall.contains(meeting.id)
+            let both = NSMenuItem(title: inCall ? "Record This Meeting" : "Join\(service) and Record", action: #selector(joinAndRecordMeeting(_:)), keyEquivalent: "")
             both.image = icon
             both.target = self
             both.representedObject = box

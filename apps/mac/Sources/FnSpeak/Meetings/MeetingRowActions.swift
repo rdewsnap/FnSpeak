@@ -24,13 +24,16 @@ struct MeetingRowActions: Equatable {
     /// wrapped up.
     let canTranscribe: Bool
     let click: Click
+    /// The user is in its call already, so transcribing doesn't open it.
+    let inCall: Bool
 
-    init(hasLink: Bool, today: Bool, recording: Bool) {
+    init(hasLink: Bool, today: Bool, recording: Bool, inCall: Bool = false) {
+        self.inCall = inCall
         join = hasLink
         transcribe = today
         canTranscribe = today && !recording
         if canTranscribe {
-            click = hasLink ? .joinAndTranscribe : .transcribe
+            click = hasLink && !inCall ? .joinAndTranscribe : .transcribe
         } else if today && hasLink {
             click = .join
         } else {
@@ -40,5 +43,5 @@ struct MeetingRowActions: Equatable {
     }
 
     /// The transcribe button's name.
-    var transcribeLabel: String { join ? "Join + transcribe" : "Transcribe" }
+    var transcribeLabel: String { join && !inCall ? "Join + transcribe" : "Transcribe" }
 }

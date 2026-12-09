@@ -54,18 +54,20 @@ final class Overlay {
         var service: String? = nil
         /// Another meeting is being recorded or wrapped up, so this one can't be transcribed yet.
         var recording = false
+        /// The user is in its call already, so transcribing doesn't open it.
+        var inCall = false
         /// Does what the row or one of its buttons asks for.
         let run: (MeetingRowActions.Click) -> Void
 
         /// Today's rows join and transcribe; the one after today only joins.
-        var actions: MeetingRowActions { MeetingRowActions(hasLink: hasLink, today: day == nil, recording: recording) }
+        var actions: MeetingRowActions { MeetingRowActions(hasLink: hasLink, today: day == nil, recording: recording, inCall: inCall) }
 
         /// Shows the same thing, so the list needn't be redrawn (which
         /// would lose the hover under the pointer).
         static func sameRow(_ a: AgendaItem, _ b: AgendaItem) -> Bool {
             a.id == b.id && a.title == b.title && a.when == b.when && a.day == b.day
                 && a.hasLink == b.hasLink && a.link == b.link && a.icon === b.icon
-                && a.service == b.service && a.recording == b.recording
+                && a.service == b.service && a.recording == b.recording && a.inCall == b.inCall
         }
     }
 
@@ -1695,7 +1697,7 @@ private struct PillAgenda: View {
             let hint = actions.canTranscribe ? actions.transcribeLabel : "Already transcribing"
             buttons.append(.init(id: "transcribe", symbol: "record.circle", hint: hint, enabled: actions.canTranscribe) {
                 close()
-                item.run(actions.join ? .joinAndTranscribe : .transcribe)
+                item.run(actions.join && !actions.inCall ? .joinAndTranscribe : .transcribe)
             })
         }
         let hover = model.previewHover?.row == item.id ? model.previewHover : nil

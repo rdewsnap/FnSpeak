@@ -233,8 +233,8 @@ struct HomeView: View {
                                 Text("Join\(meeting.service.map { " on \($0)" } ?? "")")
                             }
                         }
-                        Button("Join and Record") {
-                            NSWorkspace.shared.open(url)
+                        Button(upcoming.inCall.contains(meeting.id) ? "Record" : "Join and Record") {
+                            OpenCall.joinToRecord(meeting)
                             actions.startMeeting()
                         }
                         .keyboardShortcut(.defaultAction)

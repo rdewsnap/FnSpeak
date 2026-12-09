@@ -554,10 +554,10 @@ final class MeetingAudio: NSObject, MicLender {
         return status == noErr ? buffer : nil
     }
 
-    /// The bundle ids of the processes with audio running, in or out, for
-    /// telling whether a call app is still in a call. Reads Core Audio's
+    /// The bundle ids of the processes with audio running, in or out (or only
+    /// in, from a microphone), for telling whether an app is in a call. Reads Core Audio's
     /// process list; nil where it can't (before macOS 14.2) or fails.
-    static func bundleIdsUsingAudio() -> Set<String>? {
+    static func bundleIdsUsingAudio(inputOnly: Bool = false) -> Set<String>? {
         guard #available(macOS 14.2, *) else { return nil }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -577,7 +577,8 @@ final class MeetingAudio: NSObject, MicLender {
             return AudioObjectGetPropertyData(process, &address, 0, nil, &size, &value) == noErr && value != 0
         }
         var ids = Set<String>()
-        for process in processes where flag(process, kAudioProcessPropertyIsRunningInput) || flag(process, kAudioProcessPropertyIsRunningOutput) {
+        for process in processes where flag(process, kAudioProcessPropertyIsRunningInput)
+            || (!inputOnly && flag(process, kAudioProcessPropertyIsRunningOutput)) {
             var address = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyBundleID, mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
             var name: Unmanaged<CFString>?

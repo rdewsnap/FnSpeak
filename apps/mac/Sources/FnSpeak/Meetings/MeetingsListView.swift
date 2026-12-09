@@ -120,9 +120,10 @@ struct MeetingsListView: View {
                         .padding(.vertical, 2)
                 }
                 ForEach(upcoming.today) { meeting in
-                    UpcomingListRow(meeting: meeting, now: now, today: true, recording: !controller.canStart) {
+                    UpcomingListRow(meeting: meeting, now: now, today: true, recording: !controller.canStart,
+                                    inCall: upcoming.inCall.contains(meeting.id)) {
                         guard controller.canStart else { return }
-                        if let url = meeting.joinURL { NSWorkspace.shared.open(url) }
+                        OpenCall.joinToRecord(meeting)
                         controller.requestStart(title: meeting.title)
                     }
                 }
@@ -209,10 +210,11 @@ private struct UpcomingListRow: View {
     let now: Date
     let today: Bool
     let recording: Bool
+    var inCall = false
     let transcribe: () -> Void
 
     private var actions: MeetingRowActions {
-        MeetingRowActions(hasLink: meeting.joinURL != nil, today: today, recording: recording)
+        MeetingRowActions(hasLink: meeting.joinURL != nil, today: today, recording: recording, inCall: inCall)
     }
 
     var body: some View {
@@ -251,7 +253,7 @@ private struct UpcomingListRow: View {
                     .buttonStyle(KitButtonStyle(kind: .secondary, size: .small))
                     .disabled(!actions.canTranscribe)
                     .help(!actions.canTranscribe ? "Another meeting is being transcribed"
-                          : actions.join ? "Join the call and transcribe it" : "Transcribe this meeting")
+                          : actions.join && !actions.inCall ? "Join the call and transcribe it" : "Transcribe this meeting")
             }
         }
         .fixedSize()

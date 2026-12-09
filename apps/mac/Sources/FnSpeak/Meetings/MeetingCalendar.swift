@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import Contacts
 import EventKit
 import Foundation
 
@@ -190,7 +191,7 @@ enum MeetingCalendar {
         case .inProgress(let i), .upcoming(let i): found = near[i]
         case .none(let skipped): return (nil, .none(skipped, linkSearched: !open.isEmpty))
         }
-        let event = event(found)
+        let event = event(found, named: true)
         return (event, .attached(choice, attendees: event.attendees.count))
     }
 
@@ -219,25 +220,79 @@ enum MeetingCalendar {
                          isCancelled: event.status == .canceled, accountInUse: CalendarAccounts.isUsed(event.calendar), links: links)
     }
 
-    private static func event(_ event: EKEvent) -> Event {
+    /// `named` looks invitees up in Contacts too, so keep it off the main thread.
+    private static func event(_ event: EKEvent, named: Bool = false) -> Event {
         Event(
             id: event.calendarItemIdentifier,
             title: event.title?.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? "Meeting",
-            attendees: attendees(of: event),
+            attendees: attendees(of: event, named: named),
             start: event.startDate,
             end: event.endDate
         )
     }
 
-    private static func attendees(of event: EKEvent) -> [String] {
+    private static func attendees(of event: EKEvent, named: Bool) -> [String] {
+        let people = (event.attendees ?? []).filter { !$0.isCurrentUser }.map {
+            (name: $0.name, email: $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: ""))
+        }
+        let me = [NSFullUserName()] + (event.attendees ?? []).filter(\.isCurrentUser).compactMap(\.name)
+        return attendeeNames(people, me: me, title: event.title ?? "", contact: named ? contactName : { _ in nil })
+    }
+
+    /// What to call each invitee: the name on the invite, else the one in
+    /// Contacts for their address, else the one the title gives them, else
+    /// the address. Google often has only the address, or repeats it as the name.
+    static func attendeeNames(_ people: [(name: String?, email: String)], me: [String], title: String,
+                              contact: (String) -> String?) -> [String] {
+        // A name in the title that's the user's own, or an invitee's whose name is known, isn't anyone else's.
+        let known = Set((me + people.compactMap(\.name)).filter { !$0.contains("@") }
+            .compactMap { $0.split(separator: " ").first?.lowercased() })
+        let inTitle = namesPaired(in: title).filter { !known.contains($0.lowercased()) }
+        func startsWith(_ name: String, _ email: String) -> Bool { email.lowercased().hasPrefix(name.lowercased()) }
         var seen = Set<String>()
         var names: [String] = []
-        for attendee in event.attendees ?? [] where !attendee.isCurrentUser {
-            let name = attendee.name?.trimmingCharacters(in: .whitespaces).nilIfEmpty
-                ?? attendee.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
+        for person in people {
+            let given = person.name?.trimmingCharacters(in: .whitespaces).nilIfEmpty
+            let name: String
+            if let given, !given.contains("@") {
+                name = given
+            } else {
+                let email = person.email.contains("@") ? person.email : given ?? person.email
+                name = contact(email)
+                    ?? inTitle.first { word in startsWith(word, email) && people.filter { startsWith(word, $0.email) }.count == 1 }
+                    ?? email
+            }
             if !name.isEmpty, seen.insert(name.lowercased()).inserted { names.append(name) }
         }
         return names
+    }
+
+    /// The names a title pairs up: "Sam x Ana", "Ana <> Sam", "1:1 with Sam".
+    /// Only a capitalised word of three letters or more right beside the
+    /// joining word or sign counts.
+    private static func namesPaired(in title: String) -> [String] {
+        var spaced = title
+        for sign in ["<>", "/", "&", "+", "|", "×"] { spaced = spaced.replacingOccurrences(of: sign, with: " \(sign) ") }
+        let words = spaced.split(separator: " ").map(String.init)
+        let joins: Set<String> = ["x", "<>", "/", "&", "+", "|", "×", "and", "with"]
+        return words.indices.filter { i in
+            let word = words[i]
+            return word.count >= 3 && word.allSatisfy(\.isLetter) && word.first!.isUppercase
+                && ((i > 0 && joins.contains(words[i - 1].lowercased())) || (i + 1 < words.count && joins.contains(words[i + 1].lowercased())))
+        }.map { words[$0] }
+    }
+
+    private static let contacts = CNContactStore()
+
+    /// The name in Contacts for an address, if Contacts is connected.
+    /// Never asks for access.
+    private static func contactName(_ email: String) -> String? {
+        guard Preferences.shared.indexContacts, CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return nil }
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey] as [CNKeyDescriptor]
+        let found = try? contacts.unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: email), keysToFetch: keys)
+        return found?.lazy
+            .map { [$0.givenName, $0.familyName].filter { !$0.isEmpty }.joined(separator: " ") }
+            .first { !$0.isEmpty }
     }
 }
 

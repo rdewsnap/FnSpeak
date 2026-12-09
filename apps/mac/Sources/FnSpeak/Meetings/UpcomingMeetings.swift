@@ -205,6 +205,23 @@ final class UpcomingMeetings: ObservableObject {
     /// today's so there's always something to look ahead to.
     @Published private(set) var later: UpcomingMeeting?
     @Published private(set) var hasCalendarAccess = MeetingCalendar.hasAccess
+    /// Meetings whose call the user is already in, by id.
+    @Published private(set) var inCall: Set<String> = []
+
+    /// Counts the looks, so a slow one can't undo a newer one.
+    private var inCallLook = 0
+
+    /// Look again at which calls are open. `false` while recording: nothing
+    /// offers to join then, so there's no need to look.
+    func updateInCall(looking: Bool) {
+        inCallLook += 1
+        let look = inCallLook
+        // `meetings` reaches past midnight, `today` past its first few.
+        OpenCall.find(among: looking ? today + meetings.filter { !today.contains($0) } : []) { [weak self] ids in
+            guard let self, self.inCallLook == look, ids != self.inCall else { return }
+            self.inCall = ids
+        }
+    }
 
     private var timer: Timer?
     private var observer: NSObjectProtocol?

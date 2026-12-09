@@ -16,6 +16,13 @@ final class MeetingRowActionsTests: XCTestCase {
         XCTAssertEqual(actions.click, .joinAndTranscribe)
     }
 
+    func testAlreadyInTheCallItIsOnlyTranscribed() {
+        let actions = MeetingRowActions(hasLink: true, today: true, recording: false, inCall: true)
+        XCTAssertTrue(actions.canTranscribe)
+        XCTAssertEqual(actions.transcribeLabel, "Transcribe")
+        XCTAssertEqual(actions.click, .transcribe)
+    }
+
     func testTodaysMeetingWithoutALinkIsTranscribed() {
         let actions = MeetingRowActions(hasLink: false, today: true, recording: false)
         XCTAssertFalse(actions.join)

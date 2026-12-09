@@ -33,7 +33,7 @@ use crate::pipeline::Pipeline;
 use crate::speaker_names::{self, Line};
 use crate::speakers::{speaker_label, split_words, Relabelling, SpeakerLabeller, UtteranceCounts, Voice};
 use crate::stt::{sound_check, TimedWord, SAMPLE_RATE};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -379,6 +379,7 @@ impl MeetingSession {
                     listener,
                     labelled: Vec::new(),
                     live_labels: HashMap::new(),
+                    guessed_names: BTreeSet::new(),
                     echo: EchoCheck::new(),
                     waiting_mic: VecDeque::new(),
                     mic_heard: 0,
@@ -441,6 +442,10 @@ struct Worker {
     labelled: Vec<(Option<Segment>, Vec<TimedWord>, String)>,
     /// Each labelled segment's label as it was first given, by segment id.
     live_labels: HashMap<i64, String>,
+    /// The names the first voice was given while recording because only one
+    /// other person was invited. Not the user's doing, so the end-of-meeting
+    /// pass is free to decide again.
+    guessed_names: BTreeSet<String>,
     /// Compares mic utterances with the far side's audio.
     echo: EchoCheck,
     /// Mic utterances waiting for the far side's audio to catch up.
@@ -735,7 +740,20 @@ impl Worker {
             let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
             // A voice the user has named in this meeting keeps that name.
             let named = match source {
-                AudioSource::System => store.speaker_names(self.meeting_id).ok().and_then(|mut names| names.remove(label)),
+                AudioSource::System => store.speaker_names(self.meeting_id).ok().and_then(|mut names| {
+                    names.remove(label).or_else(|| {
+                        let guess = only_invitee(&store, self.meeting_id).filter(|_| label == speaker_label(0))?;
+                        if names.contains_key(&guess) {
+                            return renamed_guess(&names, &guess);
+                        }
+                        let first = |n: &str| n.split_whitespace().next().unwrap_or("").to_lowercase();
+                        if names.values().any(|n| first(n) == first(&guess)) {
+                            return None; // The user says another voice is them.
+                        }
+                        self.guessed_names.insert(guess.clone());
+                        Some(guess)
+                    })
+                }),
                 AudioSource::Mic => None,
             };
             let speaker = named.as_deref().unwrap_or(label);
@@ -859,7 +877,15 @@ impl Worker {
     fn name_speakers(&mut self) {
         let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let result = (|| {
-            let manual = store.speaker_names(self.meeting_id)?;
+            let mut manual = store.speaker_names(self.meeting_id)?;
+            // A guessed name the user changed was the first voice's.
+            for guess in &self.guessed_names {
+                let name = renamed_guess(&manual, guess);
+                manual.remove(guess);
+                if let Some(name) = name {
+                    manual.entry(speaker_label(0)).or_insert(name);
+                }
+            }
             let Some((meeting, segments)) = store.meeting(self.meeting_id)? else { return Ok((0, Vec::new())) };
             let fixed = carry_names(&segments, &self.live_labels, &manual);
             let lines: Vec<Line> = segments
@@ -894,6 +920,23 @@ impl Worker {
         self.report.failures += 1;
         self.report.last_error = Some(error);
     }
+}
+
+/// The name of the one other person in the meeting, when there's only one.
+fn only_invitee(store: &NotesStore, meeting_id: i64) -> Option<String> {
+    let meeting = store.meeting_row(meeting_id).ok()??;
+    match speaker_names::candidates(&meeting.participants).as_slice() {
+        [only] => Some(only.name.clone()),
+        _ => None,
+    }
+}
+
+/// What the user changed the first voice's guessed name to. Not when another
+/// voice has the new name: that voice was called by the guess too, and it's
+/// the one they put right.
+fn renamed_guess(names: &BTreeMap<String, String>, guess: &str) -> Option<String> {
+    let name = names.get(guess)?;
+    (!names.iter().any(|(label, n)| label != guess && n == name)).then(|| name.clone())
 }
 
 /// The names the user gave, keyed by the labels the segments carry now.
@@ -1299,6 +1342,43 @@ mod tests {
         let transcript = store.finish_meeting(meeting.id).unwrap().raw_transcript_md.unwrap();
         assert!(transcript.contains("Ana: Hi there."), "{transcript}");
         assert!(store.export_meeting_markdown(meeting.id).unwrap().contains("Ana: Hi there."));
+    }
+
+    #[test]
+    fn the_only_other_person_is_named_while_recording() {
+        let store = Arc::new(Mutex::new(NotesStore::in_memory().unwrap()));
+        let meeting = store.lock().unwrap().start_meeting("1:1", None, &["Ana Lopez".into()]).unwrap();
+        let script = Says(vec!["Hello.", "Shall we start?", "Right."], 0);
+        let (tx, rx) = mpsc::channel();
+        let listener = Arc::new(Landed(Mutex::new(tx)));
+        let session = MeetingSession::start(
+            meeting.id,
+            store.clone(),
+            Box::new(script),
+            Some(Box::new(OneVoice)),
+            Some(listener),
+            VadConfig::default(),
+        );
+        let turn = concat(&[tone(1000), silence(1000)]);
+        session.feed(AudioSource::System, turn.clone());
+        assert_eq!(rx.recv().unwrap().speaker, "Ana");
+        // The invite was wrong: it's Sam who turned up, and that sticks.
+        assert_eq!(store.lock().unwrap().rename_speaker(meeting.id, "Ana", "Sam").unwrap(), 1);
+        session.feed(AudioSource::System, turn.clone());
+        assert_eq!(rx.recv().unwrap().speaker, "Sam");
+        session.feed(AudioSource::System, turn);
+        assert_eq!(rx.recv().unwrap().speaker, "Sam");
+        assert_eq!(session.finish().failures, 0);
+        let speakers: Vec<String> = store.lock().unwrap().segments(meeting.id).unwrap().into_iter().map(|s| s.speaker).collect();
+        assert_eq!(speakers, ["Sam", "Sam", "Sam"]);
+    }
+
+    #[test]
+    fn a_renamed_guess_is_only_the_first_voices_if_no_other_voice_has_it() {
+        let names = |pairs: &[(&str, &str)]| pairs.iter().map(|(l, n)| (l.to_string(), n.to_string())).collect::<BTreeMap<_, _>>();
+        assert_eq!(renamed_guess(&names(&[("Ana", "Sam")]), "Ana").as_deref(), Some("Sam"));
+        // Speaker 2 was called Ana, then put right to Bob.
+        assert_eq!(renamed_guess(&names(&[("Speaker 2", "Bob"), ("Ana", "Bob")]), "Ana"), None);
     }
 
     #[test]
