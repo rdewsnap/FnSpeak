@@ -154,6 +154,20 @@ enum FnFallback {
         onlyThirdParty ? [.rightOption, .rightCommand] : [.rightCommand, .rightOption]
     }
 
+    /// The key a first run starts on: Right ⌥ when only other makers'
+    /// keyboards are attached and Fn has never been seen, since their Fn
+    /// rarely reaches the Mac (one tester's sent ⌃Space, tap only). Nil
+    /// keeps what's there: a key already chosen is never changed.
+    static func firstRunPreset(stored: String?, onlyThirdParty: Bool, fnSeen: Bool) -> HotkeyPreset? {
+        stored == nil && onlyThirdParty && !fnSeen ? .rightOption : nil
+    }
+
+    /// The order of the key cards in onboarding: Fn last but one when it
+    /// probably won't work.
+    static func cardOrder(onlyThirdParty: Bool) -> [HotkeyPreset] {
+        onlyThirdParty ? [.rightOption, .rightCommand, .fn, .controlSpace] : [.fn, .rightOption, .rightCommand, .controlSpace]
+    }
+
     static let missingText = "FnSpeak hasn't seen the Fn key. Some keyboards don't send it to the Mac. Pick another key."
     static let needsInputMonitoringText = "FnSpeak hasn't seen the Fn key yet. On some keyboards it can only be read with Input Monitoring. Allow it, or pick another key."
     static let thirdPartyText = "This keyboard isn't an Apple one, and some keyboards don't send Fn to the Mac. If holding Fn does nothing, pick another key."

@@ -30,6 +30,15 @@ final class FnHIDTests: XCTestCase {
         XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0xFF00, usage: 0x77))
     }
 
+    func testAMouseIsLeftOutOfTheRawLog() {
+        // A tester's mouse filled the 200-line budget with these in a second.
+        for usage: UInt32 in [0x30, 0x31, 0x38] { XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x01, usage: usage)) }
+        XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x09, usage: 0x01), "mouse button")
+        XCTAssertFalse(FnHIDUsage.isLoggableRaw(page: 0x0C, usage: 0x238), "horizontal scroll")
+        XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0x01, usage: 0x81), "system power and sleep keys stay")
+        XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: 0x07, usage: 0xE0), "Left Control, as his Fn key sends")
+    }
+
     // MARK: Joining the two paths
 
     func testAnAppleKeyboardSeenOnBothPathsPressesOnce() {

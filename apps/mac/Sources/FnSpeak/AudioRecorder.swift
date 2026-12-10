@@ -143,7 +143,9 @@ final class AudioRecorder {
         _ = FNSCatch {
             // A new engine is on the system's microphone; point it at the
             // chosen one if that's another.
-            if device != AudioDevices.systemInput() { AudioDevices.apply(device: device, to: engine) }
+            // If the switch is refused the engine stays on the system's
+            // microphone: not a spare for this one.
+            if device != AudioDevices.systemInput(), !AudioDevices.apply(device: device, to: engine) { return }
             ready = engine.inputNode.inputFormat(forBus: 0).sampleRate > 0
         }
         if ready { spare = (engine, device) }
@@ -307,10 +309,14 @@ final class AudioRecorder {
         fallback() != nil ? 0.7 : 1.5
     }
 
-    /// The Mac's own microphone, when this recording is on a different one.
+    /// Where a failing or silent microphone hands over: the Mac's own, or
+    /// else the system's, when this recording is on a different one. The
+    /// second covers a stand-in for AirPods (a webcam held by another app)
+    /// on a Mac with no microphone of its own: back to the AirPods.
     private func fallback() -> AudioDeviceID? {
-        guard let builtIn = AudioDevices.builtInInput(), builtIn != pinned?.device else { return nil }
-        return builtIn
+        if let builtIn = AudioDevices.builtInInput(), builtIn != pinned?.device { return builtIn }
+        if let system = AudioDevices.systemInput(), system != pinned?.device, AudioDevices.isAlive(system) { return system }
+        return nil
     }
 
     private func scheduleSilenceCheck(_ session: Int, attempt: Int) {

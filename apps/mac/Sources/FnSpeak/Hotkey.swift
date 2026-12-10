@@ -89,6 +89,17 @@ struct Hotkey: Equatable {
         return text + (Self.keyNames[keyCode] ?? "Key \(keyCode)")
     }
 
+    /// The name in words, for text that a "⌃" could puzzle: "Control-Space".
+    var spokenName: String {
+        if isFn || isModifierOnly { return displayName }
+        var parts: [String] = []
+        if modifiers.contains(.control) { parts.append("Control") }
+        if modifiers.contains(.option) { parts.append("Option") }
+        if modifiers.contains(.shift) { parts.append("Shift") }
+        if modifiers.contains(.command) { parts.append("Command") }
+        return (parts + [Self.keyNames[keyCode] ?? "Key \(keyCode)"]).joined(separator: "-")
+    }
+
     /// Why a key combination can't be the hotkey, or nil if it can.
     static func problem(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> String? {
         if modifiers.isEmpty && !functionKeys.contains(keyCode) {

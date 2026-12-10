@@ -61,6 +61,8 @@ private final class RecorderModel: ObservableObject {
     /// When HID last said Fn went down, to catch a chord that arrived just
     /// before it from the same key.
     private var lastHIDFnDownAt: TimeInterval?
+    /// The last key up seen while recording.
+    private var lastKeyUp: (keyCode: UInt16, at: TimeInterval)?
     /// A chord waiting a moment in case HID says it was the Fn key.
     private var held: (hotkey: Hotkey, at: TimeInterval, oneKey: Bool)?
 
@@ -68,6 +70,7 @@ private final class RecorderModel: ObservableObject {
         guard !recording else { return }
         recording = true
         lastHIDFnDownAt = nil
+        lastKeyUp = nil
         held = nil
         FnHIDListener.shared.use("recorder", true)
         FnHIDListener.shared.rawLogging(true)
@@ -78,7 +81,7 @@ private final class RecorderModel: ObservableObject {
         endReleaseWatch()
         capture = HotkeyCapture()
         HotkeyMonitor.isSuspended = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .keyUp]) { [weak self] event in
             self?.handle(event)
         }
     }
@@ -102,6 +105,11 @@ private final class RecorderModel: ObservableObject {
         switch event.type {
         case .keyDown: outcome = capture.keyDown(keyCode: event.keyCode, flags: event.modifierFlags, at: event.timestamp)
         case .flagsChanged: outcome = capture.flagsChanged(keyCode: event.keyCode, flags: event.modifierFlags, at: event.timestamp)
+        case .keyUp:
+            // Kept for a chord still waiting on HID: a keyboard that lets go
+            // at once does so before the release watch below is up.
+            lastKeyUp = (event.keyCode, event.timestamp)
+            return event
         default: return event
         }
         switch outcome {
@@ -164,6 +172,11 @@ private final class RecorderModel: ObservableObject {
     private func explainChord(_ hotkey: Hotkey, downAt: TimeInterval) {
         let conflict = SymbolicHotkeys.conflict(for: hotkey)
         Log.info("Hotkey recorder: \(hotkey.displayName) came from one key (modifiers and key within \(Int(HotkeyTrigger.chordGap * 1000)) ms); macOS shortcuts on it: \(SymbolicHotkeys.describe(for: hotkey))")
+        if let up = lastKeyUp, up.keyCode == hotkey.keyCode, up.at >= downAt {
+            Log.info("Hotkey recorder: its key up came \(Int(((up.at - downAt) * 1000).rounded())) ms after the key down")
+            notice = HotkeyCapture.chordNotice(hotkey, momentary: HotkeyTrigger.isMomentary(pressedAt: downAt, releasedAt: up.at), conflict: conflict)
+            return
+        }
         notice = HotkeyCapture.chordNotice(hotkey, momentary: false, conflict: conflict)
         releaseWatch = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
             if let self, event.keyCode == hotkey.keyCode {
@@ -282,7 +295,8 @@ struct HotkeyCapture {
     /// `momentary`: the keyboard let go of it at once, so it can't be held.
     static func chordNotice(_ hotkey: Hotkey, momentary: Bool, conflict: SymbolicHotkeys.Conflict) -> String {
         let name = hotkey.displayName
-        var text = "Your keyboard sends \(name) for that key. It will work as the hotkey"
+        let spoken = hotkey.spokenName
+        var text = "Your keyboard sends \(name)\(spoken == name ? "" : " (\(spoken))") for that key. It will work as the hotkey"
         switch conflict {
         case .on(let entry) where entry.isDefault:
             text += ", but macOS may also use \(name)."
@@ -295,7 +309,7 @@ struct HotkeyCapture {
             text += "."
         }
         if momentary {
-            text += " The keyboard lets go of it straight away, so press it once to start and again to stop."
+            text += " The keyboard lets go of it straight away, so press it once to start and again to stop. To hold a key while you talk, pick Right Option."
         }
         return text
     }

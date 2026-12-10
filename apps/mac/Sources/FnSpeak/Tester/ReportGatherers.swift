@@ -92,6 +92,7 @@ enum ReportGatherers {
             "showLiveWords": p.showLiveWords,
             "cleanWhileTalking": p.cleanWhileTalking,
             "microphoneId": p.microphoneId,
+            "spareHeadsetMic": p.spareHeadsetMic,
             "allowSendCommand": p.allowSendCommand,
             "notesHotkey": [
                 "name": notesHotkey.displayName,
@@ -241,6 +242,8 @@ enum ReportGatherers {
         let systemOut = audioDefault(kAudioHardwarePropertyDefaultSystemOutputDevice)
         let chosen = Preferences.shared.microphoneId
         s.line("FnSpeak microphone", chosen.isEmpty ? "system default" : chosen)
+        s.line("Keep Bluetooth headphones out of call mode", Preferences.shared.spareHeadsetMic ? "on" : "off")
+        s.line("Recording from", AudioDevices.chosenInput().map { AudioDevices.transportCode(of: $0) } ?? "no microphone")
         for device in audioDevices() {
             var marks: [String] = []
             if device == defaultIn { marks.append("default input") }

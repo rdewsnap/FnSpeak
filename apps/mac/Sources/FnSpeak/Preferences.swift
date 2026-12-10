@@ -113,6 +113,10 @@ final class Preferences: ObservableObject {
     @Published var autoStopSeconds: Double { didSet { defaults.set(autoStopSeconds, forKey: "autoStopSeconds") } }
     /// An `AudioInput` id; empty is the system default.
     @Published var microphoneId: String { didSet { defaults.set(microphoneId, forKey: "microphoneId") } }
+    /// With the system default picked: when the system's microphone is the
+    /// Bluetooth headset sound is playing on, record from another microphone
+    /// if there is one, so the headset stays out of call quality.
+    @Published var spareHeadsetMic: Bool { didSet { defaults.set(spareHeadsetMic, forKey: "spareHeadsetMic") } }
     /// Ending a dictation with "send it" presses Return after the text.
     @Published var allowSendCommand: Bool { didSet { defaults.set(allowSendCommand, forKey: "allowSendCommand") } }
 
@@ -180,6 +184,7 @@ final class Preferences: ObservableObject {
         cleanWhileTalking = defaults.object(forKey: "cleanWhileTalking") as? Bool ?? true
         autoStopSeconds = defaults.object(forKey: "autoStopSeconds") as? Double ?? 3
         microphoneId = defaults.string(forKey: "microphoneId") ?? ""
+        spareHeadsetMic = defaults.object(forKey: "spareHeadsetMic") as? Bool ?? true
         allowSendCommand = defaults.object(forKey: "allowSendCommand") as? Bool ?? false
 
         // Meetings opt-in: existing installs keep meetings, new ones choose in onboarding.

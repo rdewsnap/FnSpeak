@@ -16,12 +16,21 @@ struct HotkeyStep: View {
     /// which would make the old custom key live before one is pressed.
     @State private var recordingNewKey = false
 
-    private static let keys: [(preset: HotkeyPreset, key: String, caption: String)] = [
-        (.fn, "fn", "Globe key"),
-        (.rightOption, "⌥", "Right Option"),
-        (.rightCommand, "⌘", "Right Command"),
-        (.controlSpace, "⌃ Space", "Control-Space"),
+    private static let cards: [HotkeyPreset: (key: String, caption: String)] = [
+        .fn: ("fn", "Globe key"),
+        .rightOption: ("⌥", "Right Option"),
+        .rightCommand: ("⌘", "Right Command"),
+        .controlSpace: ("⌃ Space", "Control-Space"),
     ]
+
+    /// Only other makers' keyboards attached: Right ⌥ comes first.
+    @State private var onlyThirdParty = false
+
+    private var keys: [(preset: HotkeyPreset, key: String, caption: String)] {
+        FnFallback.cardOrder(onlyThirdParty: onlyThirdParty).compactMap { preset in
+            Self.cards[preset].map { (preset, $0.key, $0.caption) }
+        }
+    }
 
     private static let behaviors: [(value: String, title: String, detail: String)] = [
         ("hold", "Hold to talk", "Talk while it's down."),
@@ -32,7 +41,7 @@ struct HotkeyStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             HStack(spacing: Theme.Space.s) {
-                ForEach(Self.keys, id: \.preset) { key in
+                ForEach(keys, id: \.preset) { key in
                     KeyChoiceCard(key: key.key, caption: key.caption, selected: prefs.hotkeyPreset == key.preset.rawValue && !recording) {
                         recordingNewKey = false
                         prefs.hotkeyPreset = key.preset.rawValue
@@ -102,7 +111,15 @@ struct HotkeyStep: View {
             }
         }
         // Custom… from the try-it box: listen once, then behave as usual.
-        .onAppear { if recordAtOnce { recordingNewKey = true } }
+        .onAppear {
+            if recordAtOnce { recordingNewKey = true }
+            onlyThirdParty = AttachedKeyboard.onlyThirdParty(AttachedKeyboard.read())
+            let stored = UserDefaults.standard.string(forKey: "hotkeyPreset")
+            if let preset = FnFallback.firstRunPreset(stored: stored, onlyThirdParty: onlyThirdParty, fnSeen: FnKeyWatch.shared.fnSeen) {
+                Log.info("Hotkey: only non-Apple keyboards and Fn never seen, so onboarding starts on \(preset.rawValue)")
+                prefs.hotkeyPreset = preset.rawValue
+            }
+        }
         .onDisappear { recordingNewKey = false }
     }
 

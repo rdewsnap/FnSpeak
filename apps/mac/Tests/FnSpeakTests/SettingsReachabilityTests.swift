@@ -43,6 +43,7 @@ final class SettingsReachabilityTests: XCTestCase {
         "autoStopSeconds": Place(tab: .dictation, file: "Settings/DictationTab.swift", token: "prefs.autoStopSeconds"),
         "allowSendCommand": Place(tab: .dictation, file: "Settings/DictationTab.swift", token: "prefs.allowSendCommand"),
         "microphoneId": Place(tab: .dictation, file: "Settings/DictationTab.swift", token: "prefs.microphoneId"),
+        "spareHeadsetMic": Place(tab: .dictation, file: "Settings/DictationTab.swift", token: "prefs.spareHeadsetMic"),
         // Speech and cleanup
         "runsOn": Place(tab: .cleanup, file: "Settings/CleanupTab.swift", token: "prefs.runsOn"),
         "mode": Place(tab: .cleanup, file: "Settings/CleanupTab.swift", token: "prefs.mode"),
@@ -165,7 +166,7 @@ final class SettingsReachabilityTests: XCTestCase {
         "saveDictationsAsNotes", "serverURL", "showInDock", "showInMenuBar", "showLiveWords", "showPillWhenIdle",
         "soundVolume", "soundsEnabled", "speechEngine", "startSound", "stopSound", "styleOverrides", "syncEnabled",
         "syncGlossary", "syncTeamSnippets", "triggerStyle", "urlCommandsEnabled", "webhookDisabledEvents", "webhookURL",
-        "automaticLists", "cleanupModel", "fastModel", "apiKey (Keychain)", "webhookSecret (Keychain)",
+        "automaticLists", "cleanupModel", "fastModel", "spareHeadsetMic", "apiKey (Keychain)", "webhookSecret (Keychain)",
     ]
 
     private static let sources = URL(fileURLWithPath: #filePath)

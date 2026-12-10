@@ -47,11 +47,77 @@ enum AudioDevices {
     }
 
     /// The microphone to record from: the one picked in settings if it's
-    /// connected, else whatever the system is using.
+    /// connected, else whatever the system is using, unless that is the
+    /// Bluetooth headset sound is playing on and another microphone is here
+    /// (see `headsetStandIn`).
     static func chosenInput() -> AudioDeviceID? {
         let uid = Preferences.shared.microphoneId
         if !uid.isEmpty, let device = deviceID(forUID: uid) { return device }
-        return systemInput()
+        guard let system = systemInput() else { return nil }
+        guard Preferences.shared.spareHeadsetMic else { return system }
+        let candidates = allDevices().filter { $0 != system && hasInput($0) && isAlive($0) }.map(candidate)
+        let output = systemOutput().map(candidate)
+        guard let stand = headsetStandIn(system: candidate(system), output: output, others: candidates) else { return system }
+        noteStandIn(stand.id)
+        return stand.id
+    }
+
+    /// What `headsetStandIn` needs to know about a device.
+    struct Candidate: Equatable {
+        let id: AudioDeviceID
+        let uid: String
+        let transport: UInt32
+    }
+
+    /// A Bluetooth headset that is both the system's microphone and where
+    /// sound is going drops to call quality while its microphone is open:
+    /// music and our own start and stop sounds break up, and the stop sound
+    /// waited up to 6 seconds for AirPods to switch back (a tester's report).
+    /// With another real microphone here (this Mac's, or one on USB,
+    /// Thunderbolt or a display) record from that instead, the Mac's own
+    /// first. Nil keeps the system's: nothing else, or not that case.
+    static func headsetStandIn(system: Candidate, output: Candidate?, others: [Candidate]) -> Candidate? {
+        let bluetooth: Set<UInt32> = [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE]
+        guard bluetooth.contains(system.transport), let output, bluetooth.contains(output.transport),
+              Sounds.sameDevice(system.uid, output.uid) else { return nil }
+        // Wired and built-in only: not an aggregate, a virtual device, an
+        // iPhone over Continuity, AirPlay, or another Bluetooth one.
+        let wired: [UInt32] = [kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB,
+                               kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypePCI,
+                               kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypeDisplayPort,
+                               kAudioDeviceTransportTypeHDMI]
+        for transport in wired {
+            if let found = others.first(where: { $0.transport == transport }) { return found }
+        }
+        return nil
+    }
+
+    private static func candidate(_ device: AudioDeviceID) -> Candidate {
+        Candidate(id: device, uid: uid(of: device), transport: number(device, kAudioDevicePropertyTransportType) ?? 0)
+    }
+
+    private static func allDevices() -> [AudioDeviceID] {
+        var addr = address(kAudioHardwarePropertyDevices)
+        var size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &devices) == noErr else { return [] }
+        return devices
+    }
+
+    private static let standInLock = NSLock()
+    private static var lastStandIn: AudioDeviceID?
+
+    /// Logs once each time the stand-in changes. Transport only, no names.
+    private static func noteStandIn(_ device: AudioDeviceID) {
+        let changed = standInLock.withLock { () -> Bool in
+            defer { lastStandIn = device }
+            return lastStandIn != device
+        }
+        if changed {
+            Log.info("Microphone: the system's is the Bluetooth headset sound is playing on, so recording from the \(transportCode(of: device)) one to keep the headset out of call mode")
+        }
     }
 
     /// The Mac's own microphone, if it has one.
@@ -128,11 +194,13 @@ enum AudioDevices {
 
     /// Points the engine's input at one device and keeps it there, whatever
     /// the system default does afterwards.
-    static func apply(device: AudioDeviceID, to engine: AVAudioEngine) {
-        guard let unit = engine.inputNode.audioUnit else { return }
+    /// Whether Core Audio took it.
+    @discardableResult
+    static func apply(device: AudioDeviceID, to engine: AVAudioEngine) -> Bool {
+        guard let unit = engine.inputNode.audioUnit else { return false }
         var device = device
-        AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
-                             &device, UInt32(MemoryLayout<AudioDeviceID>.size))
+        return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                    &device, UInt32(MemoryLayout<AudioDeviceID>.size)) == noErr
     }
 
     static func deviceID(forUID uid: String) -> AudioDeviceID? {
@@ -190,7 +258,11 @@ final class MicLevelMeter: ObservableObject {
 
     func start() {
         guard !running, AudioRecorder.hasPermission else { return }
-        AudioDevices.apply(selected: Preferences.shared.microphoneId, to: engine)
+        // The microphone dictation would use, so the meter doesn't put
+        // AirPods into call mode when a stand-in is recording instead.
+        if let device = AudioDevices.chosenInput(), device != AudioDevices.systemInput() {
+            AudioDevices.apply(device: device, to: engine)
+        }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0 else { return }

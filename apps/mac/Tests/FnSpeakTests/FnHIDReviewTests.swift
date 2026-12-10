@@ -101,7 +101,8 @@ final class FnHIDReviewTests: XCTestCase {
         XCTAssertTrue(FnHIDUsage.logsRawValue(page: 0xFF01))
         XCTAssertTrue(FnHIDUsage.logsRawValue(page: 0x0C))
         for page: UInt32 in [0xFF00, 0xFF02, 0xFFFF, 0x01, 0x08, 0x09, 0xFF0C] {
-            XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: page, usage: 0x20))
+            // Mouse buttons (page 9) are left out of the raw log altogether.
+            if page != 0x09 { XCTAssertTrue(FnHIDUsage.isLoggableRaw(page: page, usage: 0x20)) }
             XCTAssertFalse(FnHIDUsage.logsRawValue(page: page), "page 0x\(String(page, radix: 16))")
         }
     }

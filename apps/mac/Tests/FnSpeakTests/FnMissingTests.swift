@@ -62,6 +62,16 @@ final class FnMissingTests: XCTestCase {
     func testTheKeysOfferedInsteadOfFn() {
         XCTAssertEqual(FnFallback.suggestions(onlyThirdParty: true), [.rightOption, .rightCommand])
         XCTAssertEqual(FnFallback.suggestions(onlyThirdParty: false), [.rightCommand, .rightOption])
+    }
+
+    func testAFirstRunOnAnotherMakersKeyboardStartsOnRightOption() {
+        XCTAssertEqual(FnFallback.firstRunPreset(stored: nil, onlyThirdParty: true, fnSeen: false), .rightOption)
+        XCTAssertNil(FnFallback.firstRunPreset(stored: nil, onlyThirdParty: true, fnSeen: true), "its Fn works")
+        XCTAssertNil(FnFallback.firstRunPreset(stored: nil, onlyThirdParty: false, fnSeen: false), "an Apple keyboard is attached")
+        XCTAssertNil(FnFallback.firstRunPreset(stored: "fn", onlyThirdParty: true, fnSeen: false), "a key already chosen stays")
+        XCTAssertEqual(FnFallback.cardOrder(onlyThirdParty: true).first, .rightOption)
+        XCTAssertEqual(FnFallback.cardOrder(onlyThirdParty: false).first, .fn)
+        XCTAssertEqual(Set(FnFallback.cardOrder(onlyThirdParty: true)), Set(FnFallback.cardOrder(onlyThirdParty: false)))
         XCTAssertEqual(FnFallback.missingText, "FnSpeak hasn't seen the Fn key. Some keyboards don't send it to the Mac. Pick another key.")
         XCTAssertFalse(FnFallback.missingText.contains("!"))
         XCTAssertFalse(FnFallback.thirdPartyText.contains("!"))
@@ -181,16 +191,16 @@ final class FnMissingTests: XCTestCase {
         let on = SymbolicHotkeys.Entry(id: 60, keyCode: 49, modifiers: .control, enabled: true, isDefault: false)
         let off = SymbolicHotkeys.Entry(id: 60, keyCode: 49, modifiers: .control, enabled: false, isDefault: false)
         XCTAssertEqual(HotkeyCapture.chordNotice(.controlSpace, momentary: false, conflict: .unknown),
-                       "Your keyboard sends ⌃Space for that key. It will work as the hotkey, but macOS may also use ⌃Space to switch input sources.")
+                       "Your keyboard sends ⌃Space (Control-Space) for that key. It will work as the hotkey, but macOS may also use ⌃Space to switch input sources.")
         XCTAssertEqual(HotkeyCapture.chordNotice(.controlSpace, momentary: false, conflict: .on(on)),
-                       "Your keyboard sends ⌃Space for that key. It will work as the hotkey, but macOS uses ⌃Space too.")
+                       "Your keyboard sends ⌃Space (Control-Space) for that key. It will work as the hotkey, but macOS uses ⌃Space too.")
         XCTAssertEqual(HotkeyCapture.chordNotice(.controlSpace, momentary: false, conflict: .on(SymbolicHotkeys.defaults[0])),
-                       "Your keyboard sends ⌃Space for that key. It will work as the hotkey, but macOS may also use ⌃Space.")
+                       "Your keyboard sends ⌃Space (Control-Space) for that key. It will work as the hotkey, but macOS may also use ⌃Space.")
         XCTAssertEqual(HotkeyCapture.chordNotice(.controlSpace, momentary: false, conflict: .off(off)),
-                       "Your keyboard sends ⌃Space for that key. It will work as the hotkey.")
+                       "Your keyboard sends ⌃Space (Control-Space) for that key. It will work as the hotkey.")
         XCTAssertEqual(HotkeyCapture.chordNotice(.controlSpace, momentary: true, conflict: .none),
-                       "Your keyboard sends ⌃Space for that key. It will work as the hotkey. The keyboard lets go of it straight away, so press it once to start and again to stop.")
+                       "Your keyboard sends ⌃Space (Control-Space) for that key. It will work as the hotkey. The keyboard lets go of it straight away, so press it once to start and again to stop. To hold a key while you talk, pick Right Option.")
         XCTAssertEqual(HotkeyCapture.chordNotice(Hotkey(keyCode: 49, modifiers: [.control, .shift]), momentary: false, conflict: .unknown),
-                       "Your keyboard sends ⌃⇧Space for that key. It will work as the hotkey.")
+                       "Your keyboard sends ⌃⇧Space (Control-Shift-Space) for that key. It will work as the hotkey.")
     }
 }

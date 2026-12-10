@@ -40,6 +40,11 @@ enum FnHIDUsage {
     /// keypad keys included, can say what was typed. Other pages may be.
     static func isLoggableRaw(page: UInt32, usage: UInt32) -> Bool {
         if page == 0x07 { return (0xE0...0xE7).contains(usage) }
+        // A mouse or trackpad on the same Mac: its movement, wheel and
+        // buttons said nothing about a key and used up the log's budget.
+        if page == 0x01 { return !(0x30...0x38).contains(usage) }
+        if page == 0x09 { return false }
+        if page == consumerPage, usage == 0x238 { return false }
         return true
     }
 

@@ -128,11 +128,11 @@ enum Sounds {
     static func start(micAlreadyOpen: Bool = false) {
         let prefs = Preferences.shared
         dictation += 1
+        latestLock.withLock { latest = dictation }
         micLiveSeen = false
         let id = dictation, at = Date()
         let enabled = prefs.soundsEnabled
         let name = prefs.startSound, volume = Float(prefs.soundVolume)
-        let micUID = prefs.microphoneId
         queue.async {
             current = id
             keyAt = at
@@ -141,7 +141,7 @@ enum Sounds {
             watch = nil
             record = Record(start: enabled ? name : "off")
             let output = AudioDevices.systemOutput()
-            let input = (micUID.isEmpty ? nil : AudioDevices.deviceID(forUID: micUID)) ?? AudioDevices.systemInput()
+            let input = AudioDevices.chosenInput()
             var s = Situation(micAlreadyOpen: micAlreadyOpen)
             if let output {
                 s.outputBluetooth = AudioDevices.isBluetooth(output)
@@ -225,10 +225,23 @@ enum Sounds {
     private static func finish(mic: AudioRecorder.MicTimings?) {
         let changes = watch?.finish() ?? "none"
         watch = nil
-        let text = line(record, mic: mic, outputChanges: changes)
-        lastLineLock.withLock { lastLineValue = text }
+        write(line(record, mic: mic, outputChanges: changes), for: current)
+    }
+
+    /// Logs the line, and keeps it for the report unless a later
+    /// dictation's line is already there (a stop sound held up behind it).
+    private static func write(_ text: String, for id: Int) {
+        lastLineLock.withLock {
+            guard id >= lastLineId else { return }
+            lastLineId = id
+            lastLineValue = text
+        }
         Log.info(text)
     }
+
+    /// The newest dictation started, readable off the main thread.
+    private static let latestLock = NSLock()
+    private static var latest = 0
 
     /// Dictation stopped. `mic` is how the microphone came up, for the log.
     static func stop(mic: AudioRecorder.MicTimings? = nil) {
@@ -245,13 +258,29 @@ enum Sounds {
             }
             record.stop = enabled ? name : "off"
             record.stopMs = Int(at.timeIntervalSince(keyAt) * 1000)
-            if enabled { record.stopResult = playNow(name, volume) }
-            finish(mic: mic)
+            guard enabled else { return finish(mic: mic) }
+            // Its own queue: starting it can wait seconds for a headset
+            // coming out of call mode, and on `queue` that held up the next
+            // dictation's start sound (a tester's played 2 s late, or never).
+            let changes = watch?.finish() ?? "none"
+            watch = nil
+            var done = record
+            stopQueue.async {
+                // Held up so long that another dictation has started: a stop
+                // sound now would land in the middle of it.
+                if latestLock.withLock({ latest }) != id {
+                    done.stopResult = "skipped, a newer dictation had started"
+                } else {
+                    done.stopResult = playNow(name, volume)
+                }
+                write(line(done, mic: mic, outputChanges: changes), for: id)
+            }
         }
     }
 
     private static let lastLineLock = NSLock()
     private static var lastLineValue: String?
+    private static var lastLineId = 0
     /// The last dictation's sound line, for the problem report.
     static var lastLine: String? { lastLineLock.withLock { lastLineValue } }
 
@@ -259,7 +288,6 @@ enum Sounds {
     /// for the problem report. Reads Core Audio: not for the main thread
     /// mid-dictation.
     static func timingNow() -> String {
-        let micUID = Preferences.shared.microphoneId
         var s = Situation(micAlreadyOpen: AudioRecorder.lender != nil)
         var parts: [String] = []
         if let output = AudioDevices.systemOutput() {
@@ -268,7 +296,7 @@ enum Sounds {
             s.outputUID = AudioDevices.uid(of: output)
             parts.append("output \(AudioDevices.transportCode(of: output)) \(Int(s.outputRate)) Hz")
         }
-        if let input = (micUID.isEmpty ? nil : AudioDevices.deviceID(forUID: micUID)) ?? AudioDevices.systemInput() {
+        if let input = AudioDevices.chosenInput() {
             s.inputBluetooth = AudioDevices.isBluetooth(input)
             s.inputUID = AudioDevices.uid(of: input)
             parts.append("input \(AudioDevices.transportCode(of: input))\(s.outputBluetooth && s.inputBluetooth ? (sameDevice(s.outputUID, s.inputUID) ? ", same device" : ", other device") : "")")
@@ -319,8 +347,10 @@ enum Sounds {
         queue.async { _ = playNow(name, volume) }
     }
 
-    /// Sounds still playing, kept so they aren't released mid-sound.
+    /// Sounds still playing, kept so they aren't released mid-sound. Played
+    /// from two queues, so behind a lock.
     private static var playing: [NSSound] = []
+    private static let playingLock = NSLock()
 
     /// On `queue`, never the main thread: starting a sound waits for the
     /// output device, and AirPods take a second or two to come back from
@@ -333,15 +363,16 @@ enum Sounds {
         // a preview or the other end's sound can't stop this one.
         guard let sound = NSSound(named: name)?.copy() as? NSSound else { return "not found" }
         sound.volume = volume
-        playing.removeAll { !$0.isPlaying }
+        playingLock.withLock { playing.removeAll { !$0.isPlaying } }
         let began = Date()
         let ok = sound.play()
-        if ok { playing.append(sound) }
+        if ok { playingLock.withLock { playing.append(sound) } }
         let took = Int(Date().timeIntervalSince(began) * 1000)
         return "\(ok ? "playing" : "refused"), \(Int(sound.duration * 1000)) ms long, play took \(took) ms"
     }
 
     private static let queue = DispatchQueue(label: "com.fnspeak.sounds", qos: .userInitiated)
+    private static let stopQueue = DispatchQueue(label: "com.fnspeak.sounds.stop", qos: .userInitiated)
 
     /// Whether each sound in the pickers can be found, for the problem
     /// report: name, then its length in ms or "missing".

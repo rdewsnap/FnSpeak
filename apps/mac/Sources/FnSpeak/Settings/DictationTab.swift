@@ -52,9 +52,18 @@ struct DictationTab: View {
                     Text("System default").tag("")
                     ForEach(choices) { Text($0.name).tag($0.id) }
                 }
-                Text("System default follows whatever macOS is using, such as AirPods when they're in. Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops. Pick this Mac's microphone to keep them playing normally.")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if prefs.microphoneId.isEmpty {
+                    Toggle("Keep Bluetooth headphones sounding normal", isOn: $prefs.spareHeadsetMic)
+                    Text(prefs.spareHeadsetMic
+                         ? "When your headphones are the system microphone and another microphone is connected, FnSpeak records from that one. Headphones like AirPods drop to call quality while their microphone is on, so music and the dictation sounds break up."
+                         : "System default follows whatever macOS is using, such as AirPods when they're in. Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if micGranted {
                     LabeledContent("Level") { LevelMeterBar(level: meter.level) }
                 } else {
@@ -78,6 +87,7 @@ struct DictationTab: View {
         }
         .onDisappear { meter.stop() }
         .onChange(of: prefs.microphoneId) { meter.restart() }
+        .onChange(of: prefs.spareHeadsetMic) { meter.restart() }
     }
 
     /// Connected inputs, plus the saved one if it has been unplugged.
