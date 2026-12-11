@@ -424,6 +424,8 @@ final class EngineController: ObservableObject {
             engine.setSendCommand(enabled: send)
             let live = self.sessionRunning
             self.sessionRunning = false
+            // Found near a password only at the end: the session began without knowing.
+            if live, context.secure { engine.keepDictationPrivate() }
             let result = Result { try live ? engine.finishDictation() : engine.dictate(audio: audio, context: context) }
             self.deliver(result, completion)
         }

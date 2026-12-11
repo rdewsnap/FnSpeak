@@ -275,6 +275,11 @@ pub struct Context {
     /// FnSpeak Cloud.
     #[uniffi(default)]
     pub screen_names: Vec<String>,
+    /// Said into a password field or while an app held secure input: the
+    /// text comes back to be typed, but nothing of it is kept (no history,
+    /// no vocabulary usage).
+    #[uniffi(default)]
+    pub secure: bool,
 }
 
 /// A dictation the shell typed, for carrying it on in the next one.
@@ -307,6 +312,7 @@ impl From<Context> for DictationContext {
             text_after: c.text_after,
             last_insert: c.last_insert.map(|l| fnspeak_core::context::LastInsert { text: l.text, age_ms: l.age_ms }),
             style: c.style.map(Style::from),
+            secure: c.secure,
         }
     }
 }
@@ -544,6 +550,15 @@ pub struct WordPackInfo {
 
 /// The platform this build is: `macos`, `ios` or `windows`. Its column of
 /// the word pack matrix is the one applied here.
+/// Whether the computer has any network at all. While it has none,
+/// FnSpeak Cloud dictations go to this computer at once (reason `offline`)
+/// instead of waiting out the connection timeouts. A slow network is not
+/// "none": leave this true for that. Never called, it stays true.
+#[uniffi::export]
+pub fn set_network_available(available: bool) {
+    fnspeak_core::hosted::set_network_down(!available);
+}
+
 #[uniffi::export]
 pub fn word_pack_platform() -> String {
     PACK_PLATFORM.into()
@@ -742,6 +757,8 @@ pub fn check_snippet_trigger(trigger: String) -> Option<String> {
 struct Recording {
     watch: Arc<SpeechWatch>,
     work: Mutex<Option<(DictationSession, Pipeline, bool)>>,
+    /// Set by `keep_dictation_private` while audio may still be pushing.
+    private: AtomicBool,
 }
 
 #[derive(uniffi::Object)]
@@ -904,7 +921,7 @@ impl FnSpeakEngine {
         let (mut p, local_speech) = self.dictation_pipeline()?;
         note_screen_names(&mut p, &context);
         let session = p.begin_dictation(&context.into()).map_err(dictation_err)?;
-        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))) });
+        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))), private: AtomicBool::new(false) });
         let previous = {
             let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
             if self.shutting_down.load(Ordering::SeqCst) {
@@ -960,6 +977,15 @@ impl FnSpeakEngine {
         session.push(p, &samples).map_err(dictation_err)
     }
 
+    /// Keep nothing of the running dictation, typed or not: it turned out
+    /// to be near a password after it began. Never blocks; call it before
+    /// `finish_dictation`.
+    pub fn keep_dictation_private(&self) {
+        if let Some(recording) = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            recording.private.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Transcribe the rest of the running dictation and clean it up.
     pub fn finish_dictation(&self) -> Result<Dictation, FnSpeakError> {
         let (recording, (previous, _done)) = {
@@ -971,7 +997,10 @@ impl FnSpeakEngine {
         if let Some(previous) = previous {
             let _ = previous.recv();
         }
-        let (session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
+        let (mut session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
+        if recording.private.load(Ordering::SeqCst) {
+            session.keep_private();
+        }
         session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, &p, e))
     }
 
@@ -2345,7 +2374,34 @@ mod tests {
             text_after: String::new(),
             last_insert: None,
             screen_names: Vec::new(),
+            secure: false,
         }
+    }
+
+    #[test]
+    fn a_dictation_kept_private_is_typed_but_not_in_history() {
+        let (engine, dir) = cloud_only("private", Mode::FilterOnly);
+        engine.pipeline.lock().unwrap().set_stt(Box::new(FixedTranscript("Ship the build.".into())));
+        engine.local_speech.store(true, Ordering::SeqCst);
+        let audio: Vec<_> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect();
+
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+        assert_eq!(engine.finish_dictation().unwrap().raw, "Ship the build.");
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1);
+
+        // Found out at the end.
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+        engine.keep_dictation_private();
+        assert_eq!(engine.finish_dictation().unwrap().raw, "Ship the build.");
+        // Known at the start, whole clip.
+        let mut secure = context();
+        secure.secure = true;
+        assert_eq!(engine.dictate(audio, secure).unwrap().raw, "Ship the build.");
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

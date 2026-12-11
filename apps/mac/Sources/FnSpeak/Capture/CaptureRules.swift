@@ -10,6 +10,9 @@ enum CaptureRules {
     enum Skip: String, Equatable {
         case paused
         case passwordField
+        /// Said while an app held secure input, or into a password field
+        /// FnSpeak spotted (`Context.secure`).
+        case secureInput
         case excludedFromDictation
         case excludedFromCapture
     }
@@ -17,8 +20,9 @@ enum CaptureRules {
     /// Whether to capture a dictation into `appId`, given what has focus.
     /// Nil means capture it.
     static func skip(appId: String, focusedRole: String?, focusedSubrole: String?, paused: Bool,
-                     excludedFromDictation: [String], excludedFromCapture: [String]) -> Skip? {
-        // The password check comes first: it holds whatever else is set.
+                     excludedFromDictation: [String], excludedFromCapture: [String], privateInput: Bool = false) -> Skip? {
+        // The password checks come first: they hold whatever else is set.
+        if privateInput { return .secureInput }
         if focusedRole == "AXSecureTextField" || focusedSubrole == "AXSecureTextField" { return .passwordField }
         if excludedFromDictation.contains(appId) { return .excludedFromDictation }
         if excludedFromCapture.contains(appId) { return .excludedFromCapture }

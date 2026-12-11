@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -51,6 +51,19 @@ const CONNECTION_WARM_FOR: Duration = Duration::from_secs(30);
 /// at release. reqwest's default is 90 s.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Set by the app when the computer has no network at all (Wi-Fi off, no
+/// cable), and cleared when it's back. Only an absent network: a slow one
+/// is left to the timeouts. A shell that never sets it keeps today's way.
+static NETWORK_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Tell FnSpeak Cloud dictation whether there's any network. Without one,
+/// a dictation goes to this computer at once, with `offline` as the reason.
+pub fn set_network_down(down: bool) {
+    if NETWORK_DOWN.swap(down, Ordering::SeqCst) != down {
+        log::info!("cloud: network {}", if down { "gone, dictating on this computer" } else { "back" });
+    }
+}
 const PASS_TIMEOUT: Duration = Duration::from_secs(8);
 const WAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A dictation's own timeout is this plus half its length, up to the cap:
@@ -223,6 +236,8 @@ where
 }
 
 struct Inner {
+    /// The app's word that there's no network at all (`set_network_down`).
+    network_down: &'static AtomicBool,
     config: HostedConfig,
     http: reqwest::blocking::Client,
     connects: Arc<Connects>,
@@ -323,6 +338,7 @@ impl HostedSpeech {
             .map_err(|_| HostedError::Offline)?;
         Ok(HostedSpeech {
             inner: Arc::new(Inner {
+                network_down: &NETWORK_DOWN,
                 config,
                 http,
                 connects,
@@ -331,6 +347,20 @@ impl HostedSpeech {
                 base_timeout: DICTATE_BASE_TIMEOUT,
             }),
         })
+    }
+
+    /// A network flag of its own, for tests: the process-wide one is shared
+    /// by every test running at once.
+    #[cfg(test)]
+    pub(crate) fn with_network_flag(self, flag: &'static AtomicBool) -> Self {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("not yet shared");
+        HostedSpeech { inner: Arc::new(Inner { network_down: flag, ..inner }) }
+    }
+
+    /// No network at all, as the app last heard: nothing is tried, so a
+    /// dictation goes to this Mac at once instead of after the timeouts.
+    pub(crate) fn network_down(&self) -> bool {
+        self.inner.network_down.load(Ordering::SeqCst)
     }
 
     /// Shorter timeouts, for tests.
@@ -345,6 +375,9 @@ impl HostedSpeech {
     /// Sends one request at most, and none while a connection is likely
     /// still open from the last one.
     pub fn wake(&self) {
+        if self.network_down() {
+            return;
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let Ok(pass) = me.pass() else { return };
@@ -369,7 +402,7 @@ impl HostedSpeech {
 
     /// Transcribe and clean 16 kHz mono audio on the host.
     pub fn dictate(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
-        let result = self.upload(audio, request);
+        let result = if self.network_down() { Err(HostedError::Offline) } else { self.upload(audio, request) };
         self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed = result.as_ref().err().cloned();
         result
     }

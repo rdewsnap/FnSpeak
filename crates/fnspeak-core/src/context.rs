@@ -26,6 +26,10 @@ pub struct DictationContext {
     /// A style the user picked for this app in settings. Wins over the
     /// style guessed from the app and URL.
     pub style: Option<Style>,
+    /// Said into a password field, or while an app held secure input. The
+    /// text is still returned to be typed, but nothing of it is kept:
+    /// no history, no vocabulary usage.
+    pub secure: bool,
 }
 
 /// A dictation FnSpeak typed, as remembered by the shell for the next one.

@@ -9,9 +9,15 @@ import XCTest
 /// The developer build's capture. Compiled only into that build's tests.
 final class CaptureRulesTests: XCTestCase {
     private func skip(_ app: String = "com.apple.Terminal", role: String? = "AXTextArea", subrole: String? = nil, paused: Bool = false,
-                      dictation: [String] = [], capture: [String] = CaptureRules.defaultExcludedApps) -> CaptureRules.Skip? {
+                      dictation: [String] = [], capture: [String] = CaptureRules.defaultExcludedApps, secure: Bool = false) -> CaptureRules.Skip? {
         CaptureRules.skip(appId: app, focusedRole: role, focusedSubrole: subrole, paused: paused,
-                          excludedFromDictation: dictation, excludedFromCapture: capture)
+                          excludedFromDictation: dictation, excludedFromCapture: capture, privateInput: secure)
+    }
+
+    func testDictationsDuringSecureInputAreNeverCaptured() {
+        // Chrome holds secure input in a password box and may not say it's one.
+        XCTAssertEqual(skip("com.google.Chrome", role: "AXTextField", secure: true), .secureInput)
+        XCTAssertEqual(skip("com.google.Chrome", role: nil, capture: [], secure: true), .secureInput)
     }
 
     func testPasswordFieldsAreNeverCaptured() {

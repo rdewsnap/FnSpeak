@@ -927,7 +927,8 @@ impl Pipeline {
     }
 
     fn record(&mut self, result: &DictationResult, ctx: &DictationContext, duration_ms: i64) {
-        if result.text.is_empty() {
+        // A password, or near one: typed, never kept.
+        if result.text.is_empty() || ctx.secure {
             return;
         }
         // Bookkeeping must never fail a dictation.
@@ -1087,6 +1088,12 @@ impl SpeechWatch {
 }
 
 impl DictationSession {
+    /// Keep nothing of this dictation (see `DictationContext::secure`),
+    /// once it turns out to be near a password after it started.
+    pub fn keep_private(&mut self) {
+        self.ctx.secure = true;
+    }
+
     /// Add 16 kHz mono samples. Transcribes the audio since the last cut when
     /// they complete a pause, so call it off the main thread.
     pub fn push(&mut self, pipeline: &mut Pipeline, audio: &[f32]) -> Result<(), PipelineError> {
@@ -2203,6 +2210,27 @@ mod tests {
         p.dictate(&speech(), &DictationContext { app_id: "com.apple.mail".into(), ..Default::default() }).unwrap();
         let last = p.history().unwrap().last().unwrap().unwrap();
         assert_eq!((last.raw.as_str(), last.mode.as_str()), ("ship it", "filter_only"));
+    }
+
+    #[test]
+    fn keeps_no_history_or_usage_of_a_private_dictation() {
+        let mut p = pipeline("ship it", CleanupMode::FilterOnly).with_history(History::in_memory().unwrap());
+        p.vocab.add_terms(crate::vocab::Source::User, ["ship"]).unwrap();
+        let ctx = DictationContext { app_id: "com.google.Chrome".into(), secure: true, ..Default::default() };
+        let result = p.dictate(&speech(), &ctx).unwrap();
+        assert_eq!(result.raw, "ship it", "still typed");
+        assert!(p.history().unwrap().last().unwrap().is_none());
+        assert!(p.vocab.terms(None).unwrap().iter().all(|t| t.hits == 0));
+    }
+
+    #[test]
+    fn a_session_marked_private_after_it_began_keeps_no_history() {
+        let mut p = pipeline("ship it", CleanupMode::FilterOnly).with_history(History::in_memory().unwrap());
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        s.push(&mut p, &speech()).unwrap();
+        s.keep_private();
+        assert_eq!(s.finish(&mut p).unwrap().raw, "ship it");
+        assert!(p.history().unwrap().last().unwrap().is_none());
     }
 
     #[test]
