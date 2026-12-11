@@ -292,6 +292,68 @@ final class EngineController: ObservableObject {
         }
     }
 
+    // MARK: - Dictations tried again
+
+    /// Where a dictation started now is turned into text.
+    var place: KeptAudio.Place {
+        if prefs.usesCloud { return cloudDictation() == nil ? .onThisMac : .cloud }
+        return prefs.mode == "ownModel" ? .ownModel : .onThisMac
+    }
+
+    /// Whether the audio of a dictation being tried again may be uploaded.
+    static func mayUseCloud(recorded: KeptAudio.Place) -> Bool {
+        recorded == .cloud
+    }
+
+    /// Whether one is cleaned up by the rules alone, because the cleanup
+    /// chosen now would send its words somewhere they weren't going.
+    static func rulesOnly(recorded: KeptAudio.Place, now: KeptAudio.Place) -> Bool {
+        now != .onThisMac && now != recorded
+    }
+
+    /// Dictate a recording again. One made on this Mac is only done on this
+    /// Mac, whatever is chosen now.
+    func dictateAgain(_ audio: [Float], context: Context, recorded: KeptAudio.Place, completion: @escaping (Result<Dictation, Error>) -> Void) {
+        let now = place
+        let rulesOnly = Self.rulesOnly(recorded: recorded, now: now)
+        if Self.mayUseCloud(recorded: recorded), !rulesOnly { return dictate(audio, context: context, completion: completion) }
+        let noModel = engine == nil ? ModelLocator.whisperModel == nil || speechModelBroken : !hasLocalSpeech
+        if noModel { return completion(.failure(FnSpeakError.NeedsSpeechModel(OfflineModels.keptHereCode))) }
+        guard let engine else { return completion(.failure(FnSpeakError.Setup("Speech model is still loading"))) }
+        let send = prefs.allowSendCommand
+        let setup = (mode: engineMode(), local: localModel(), cleanup: cloudConfig(), cloud: cloudDictation())
+        queue.async {
+            let result = Result {
+                try Self.onThisMac(engine, rulesOnly: rulesOnly, backTo: setup) {
+                    engine.setSendCommand(enabled: send)
+                    return try engine.dictate(audio: audio, context: context)
+                }
+            }
+            self.deliver(result, viaCloud: false, completion)
+        }
+    }
+
+    /// Run `work` with FnSpeak Cloud off and, for `rulesOnly`, no cleanup
+    /// model, then put `setup` back. Only on `queue`: nothing else dictates
+    /// meanwhile.
+    static func onThisMac<T>(_ engine: FnSpeakEngine, rulesOnly: Bool,
+                             backTo setup: (mode: Mode, local: LocalModel?, cleanup: CloudConfig?, cloud: CloudDictation?), _ work: () throws -> T) throws -> T {
+        defer {
+            if rulesOnly {
+                do {
+                    try engine.configureCleanup(mode: setup.mode, local: setup.local, cloud: setup.cleanup)
+                } catch {
+                    Log.error("Cleanup didn't come back on: \(MeetingController.message(for: error))")
+                }
+            }
+            setCloud(setup.cloud, on: engine)
+        }
+        // If either of these fails, `work` doesn't happen.
+        try engine.setCloudDictation(cloud: nil)
+        if rulesOnly { try engine.configureCleanup(mode: .filterOnly, local: nil, cloud: nil) }
+        return try work()
+    }
+
     /// Whether the core has a dictation session running. Only touched on `queue`.
     private var sessionRunning = false
 
@@ -374,13 +436,13 @@ final class EngineController: ObservableObject {
         }
     }
 
-    private func deliver(_ result: Result<Dictation, Error>, _ completion: @escaping (Result<Dictation, Error>) -> Void) {
+    private func deliver(_ result: Result<Dictation, Error>, viaCloud: Bool = true, _ completion: @escaping (Result<Dictation, Error>) -> Void) {
         DispatchQueue.main.async {
             switch result {
             case .success(let d):
                 self.lastDictation = d
                 self.historyRevision += 1
-                self.noteCloudOutcome(d)
+                if viaCloud { self.noteCloudOutcome(d) }
             case .failure(FnSpeakError.NeedsSpeechModel(let code)):
                 Log.info("No speech model on this Mac and FnSpeak Cloud couldn't take the dictation: \(code)")
                 // Reasons about the account stay on Home until one goes through.

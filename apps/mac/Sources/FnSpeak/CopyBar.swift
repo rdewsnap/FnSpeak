@@ -12,6 +12,7 @@ import SwiftUI
 final class CopyBar {
     final class Model: ObservableObject {
         @Published var text = ""
+        @Published var heading = CopyBar.noTextBox
         @Published var copied = false
         @Published var note = NoteState.idle
         var copy: () -> Void = {}
@@ -19,6 +20,8 @@ final class CopyBar {
         var close: () -> Void = {}
         var hovering: (Bool) -> Void = { _ in }
     }
+
+    static let noTextBox = "No text box was selected"
 
     enum NoteState { case idle, saving, added, failed }
 
@@ -49,10 +52,11 @@ final class CopyBar {
         if !inside, overdue { hideSoon() }
     }
 
-    func show(_ text: String) {
+    func show(_ text: String, heading: String = noTextBox) {
         token += 1
         let current = token
         model.text = text
+        model.heading = heading
         Self.putOnClipboard(text)
         model.copied = true
         model.note = .idle
@@ -143,7 +147,7 @@ struct CopyBarView: View {
         VStack(alignment: .leading, spacing: 6 * scale) {
             HStack(spacing: 6 * scale) {
                 Image(systemName: "text.cursor").font(.system(size: 9.5 * scale, weight: .semibold))
-                Text("No text box was selected").font(.system(size: 10.5 * scale, weight: .semibold))
+                Text(model.heading).font(.system(size: 10.5 * scale, weight: .semibold))
                 Spacer(minLength: 0)
                 Button { model.close() } label: {
                     Image(systemName: "xmark").font(.system(size: 8.5 * scale, weight: .bold))

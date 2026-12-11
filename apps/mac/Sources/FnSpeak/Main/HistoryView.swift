@@ -17,7 +17,7 @@ struct HistoryView: View {
         #if FNSPEAK_TESTER
         return "Text only, kept on this Mac for \(days) days. This tester build also saves dictation audio for problem reports."
         #else
-        return "Text only, kept on this Mac for \(days) days. Audio is never saved."
+        return "Text only, kept on this Mac for \(days) days. No audio."
         #endif
     }
 

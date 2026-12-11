@@ -5,7 +5,8 @@ import AVFoundation
 import ObjCGuard
 
 /// Captures the microphone as 16 kHz mono Float32, the format every speech
-/// engine in the core expects. Audio is kept in memory only.
+/// engine in the core expects. Audio is kept in memory only here; what
+/// becomes of it after `stop()` is up to `DictationSafetyNet`.
 ///
 /// `start()` and `stop()` are called on the main thread and return at once.
 /// Everything that touches the audio engine happens on a queue of its own:
@@ -17,8 +18,9 @@ final class AudioRecorder {
 
     /// Rough input level (0…1) for the overlay, called on the main queue.
     var onLevel: ((Float) -> Void)?
-    /// The microphone never came up after `start()`. Called on the main
-    /// queue; the recording has already been dropped.
+    /// The microphone never came up after `start()`, or went away and didn't
+    /// come back. Called on the main queue. The recording has been dropped,
+    /// unless `isRecording` says some was made: `stop()` returns that.
     var onFailure: (() -> Void)?
 
     /// Set while a meeting has the mic open; dictation then reads from its tap.
@@ -289,9 +291,13 @@ final class AudioRecorder {
         }
     }
 
-    /// Main thread: the microphone never opened.
+    /// Main thread: the microphone never opened, or never reopened.
     private func fail(_ session: Int) {
         guard isRecording, lastSession == session else { return }
+        if lock.withLock({ samples.count > 4_800 && peak > 0 }) {
+            onFailure?()
+            return
+        }
         isRecording = false
         lock.withLock {
             liveSession = nil

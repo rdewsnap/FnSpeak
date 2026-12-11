@@ -43,14 +43,14 @@ struct PrivacyTab: View {
                 }
                 if prefs.usesCloud {
                     fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: cloudIsSafe,
-                         "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
+                         "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. \(Self.keptAudio) Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
                 } else {
                     #if FNSPEAK_TESTER
                     fact("mic.fill", "Your voice", "Never leaves", stays: true,
                          "Audio is turned into text on this Mac. This tester build also saves a copy of each dictation on this Mac, for problem reports you choose to send.")
                     #else
                     fact("mic.fill", "Your voice", "Never leaves", stays: true,
-                         "Audio is turned into text on this Mac and thrown away. It isn't saved.")
+                         "Audio is turned into text on this Mac and deleted. \(Self.keptAudio)")
                     #endif
                 }
                 switch prefs.usesCloud ? "cloud" : prefs.mode {
@@ -104,6 +104,7 @@ struct PrivacyTab: View {
                     .confirmationDialog("Delete all dictation history?", isPresented: $confirmClearHistory) {
                         Button("Delete history", role: .destructive) {
                             RecentDictations.shared.clear()
+                            DictationSafetyNet.shared.discardAll()
                             engine.purgeHistory(olderThanDays: 0) { count in
                                 notice = count.map { "Deleted \($0) dictations." } ?? "Couldn't clear history."
                             }
@@ -134,6 +135,9 @@ struct PrivacyTab: View {
             }
         }
     }
+
+    /// What `DictationSafetyNet` does, said wherever a dictation's audio is.
+    private static let keptAudio = "If a dictation doesn't come through, its audio stays on this Mac for up to a day so you can try again. That never happens in password fields, in apps you've excluded or during meetings."
 
     /// The history dropdown over the stored number of days.
     private var keepChoice: Binding<HistoryKeep> {

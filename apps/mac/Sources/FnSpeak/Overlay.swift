@@ -242,6 +242,7 @@ final class Overlay {
         /// The button that goes ahead: "Transcribe".
         let action: String
         var symbol = "record.circle"
+        var cancel = "Cancel"
     }
 
     /// "Meeting over?", asked on the pill while a meeting records and has
@@ -1311,7 +1312,7 @@ private struct PillView: View {
                     .fixedSize()
                 Spacer(minLength: 0)
                 Button { model.cancelConfirmation?() } label: {
-                    Text("Cancel")
+                    Text(confirmation.cancel)
                         .font(.system(size: 12.5 * scale, weight: .medium))
                         .lineLimit(1).fixedSize()
                         .padding(.horizontal, 6 * scale)
