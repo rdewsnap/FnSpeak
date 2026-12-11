@@ -59,6 +59,21 @@ pub struct LlamaServer {
     pub base_url: String,
 }
 
+/// Our own cleanup models were trained to write an empty thinking block
+/// before every answer, which the server then throws away. Telling the
+/// server not to ask for one saves those tokens on every dictation and
+/// changes no answer. Set through the environment, so a llama-server too old
+/// to know the setting still starts. Any other model is left as it is: one
+/// used for summaries may need to think.
+fn no_thinking(model: &Path) -> Vec<(&'static str, &'static str)> {
+    let name = model.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if name.contains("fnspeak-cleanup") || name.contains("fnspeak-cleanup") {
+        vec![("LLAMA_ARG_REASONING", "off")]
+    } else {
+        Vec::new()
+    }
+}
+
 impl LlamaServer {
     pub fn start(config: &LocalConfig) -> Result<Self, CleanupError> {
         for (what, path) in [("llama-server", &config.server_binary), ("cleanup model", &config.model_path)] {
@@ -84,6 +99,7 @@ impl LlamaServer {
             // dictation prompt runs out of room.
             .args(["--parallel", "1"])
             .args(["--n-gpu-layers", &config.gpu_layers.to_string()])
+            .envs(no_thinking(&config.model_path))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -336,6 +352,14 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_our_cleanup_models_are_told_not_to_think() {
+        let ours = std::path::Path::new("/m/fnspeak-cleanup-qwen3-1.7b-Q4_K_M.gguf");
+        assert_eq!(no_thinking(ours), vec![("LLAMA_ARG_REASONING", "off")]);
+        assert_eq!(no_thinking(std::path::Path::new("/m/FnSpeak-Cleanup-qwen3-1.7b-Q4_K_M.gguf")).len(), 1);
+        assert!(no_thinking(std::path::Path::new("/m/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")).is_empty());
+    }
     #[test]
     fn long_dictations_get_longer_to_clean() {
         let base = Duration::from_secs(6);
