@@ -43,9 +43,9 @@ pub use pack_choices::{PackChoice, PackMatrix};
 pub use packs::{UserVocab, WordPack, WordPacks};
 
 use rphonetic::DoubleMetaphone;
-use rusqlite::{params, Connection};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -177,6 +177,11 @@ impl VocabIndex {
         Ok(Self { conn, dm: DoubleMetaphone::new(None), screen: Vec::new(), screen_set: None })
     }
 
+    /// Pin a consistent view for a group of queries on this connection.
+    pub(crate) fn read_transaction(&self) -> Result<Transaction<'_>> {
+        Ok(self.conn.unchecked_transaction()?)
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -249,8 +254,9 @@ impl VocabIndex {
     /// may still be chained ("whisper" → "Whispr", "whispr" → "Wispr").
     /// Collapse them, oldest fix first so the newest spelling wins.
     fn settle_correction_chains(&mut self) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rows: Vec<(String, String)> = {
-            let mut stmt = self.conn.prepare("SELECT heard, corrected FROM corrections ORDER BY last_seen, rowid")?;
+            let mut stmt = tx.prepare("SELECT heard, corrected FROM corrections ORDER BY last_seen, rowid")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
             rows
         };
@@ -261,9 +267,10 @@ impl VocabIndex {
         let targets: std::collections::HashSet<String> = rows.iter().map(|(_, corrected)| learn::heard_key(corrected)).collect();
         for (heard, corrected) in rows {
             if targets.contains(&heard) {
-                self.retarget_corrections(&heard, &corrected)?;
+                Self::retarget_corrections(&tx, &heard, &corrected)?;
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -273,27 +280,34 @@ impl VocabIndex {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let now = now();
-        let tx = self.conn.transaction()?;
-        let mut added = 0;
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO terms (term, normalized, phonetic, phonetic_alt, source, weight, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (normalized, source) DO UPDATE SET term = excluded.term",
-            )?;
-            for term in terms {
-                let term = term.as_ref().trim();
-                let norm = normalize(term);
-                if norm.chars().count() < 3 {
-                    continue;
-                }
-                let codes = self.dm.double_metaphone(&for_sound(&norm));
-                stmt.execute(params![term, norm, codes.primary(), codes.alternate(), source.as_str(), source.default_weight(), now])?;
-                added += 1;
-            }
-        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let added = Self::insert_terms(&tx, &self.dm, source, terms)?;
         tx.commit()?;
+        Ok(added)
+    }
+
+    fn insert_terms<I, S>(tx: &Transaction<'_>, dm: &DoubleMetaphone, source: Source, terms: I) -> Result<usize>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let now = now();
+        let mut added = 0;
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO terms (term, normalized, phonetic, phonetic_alt, source, weight, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (normalized, source) DO UPDATE SET term = excluded.term",
+        )?;
+        for term in terms {
+            let term = term.as_ref().trim();
+            let norm = normalize(term);
+            if norm.chars().count() < 3 {
+                continue;
+            }
+            let codes = dm.double_metaphone(&for_sound(&norm));
+            stmt.execute(params![term, norm, codes.primary(), codes.alternate(), source.as_str(), source.default_weight(), now])?;
+            added += 1;
+        }
         Ok(added)
     }
 
@@ -303,8 +317,11 @@ impl VocabIndex {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.conn.execute("DELETE FROM terms WHERE source = ?1", [source.as_str()])?;
-        self.add_terms(source, terms)
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM terms WHERE source = ?1", [source.as_str()])?;
+        let added = Self::insert_terms(&tx, &self.dm, source, terms)?;
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn len(&self) -> Result<usize> {
@@ -490,7 +507,7 @@ impl VocabIndex {
     pub fn record_usage(&mut self, final_text: &str) -> Result<()> {
         let lower = final_text.to_lowercase();
         // One commit for every hit, not one sync to disk per term.
-        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let terms: Vec<(i64, String)> = tx
             .prepare_cached("SELECT id, term FROM terms")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -525,16 +542,21 @@ impl VocabIndex {
     /// dictation on; every other respelling needs a second fix.
     pub fn learn_from_fix_in(&mut self, inserted: &str, final_text: &str, known_words: &[String], ctx: &FixContext) -> Result<Vec<Fix>> {
         let is_word = |w: &str| known_words.iter().any(|k| k == w);
+        let fixes = learn::find_fixes(inserted, final_text, &is_word);
+        if fixes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut out = Vec::new();
-        for found in learn::find_fixes(inserted, final_text, &is_word) {
+        for found in fixes {
             let (correction, kind) = (found.correction, found.kind);
             let once = found.one_fix && ctx.allows_one_fix();
             let outcome = match kind {
                 FixKind::SoundAlike => {
-                    self.record_sound_alike(&correction.heard, &correction.corrected)?;
+                    Self::insert_sound_alike(&tx, &correction.heard, &correction.corrected)?;
                     FixOutcome::SoundAlike
                 }
-                FixKind::Respelling => match self.record(&correction.heard, &correction.corrected, once)? {
+                FixKind::Respelling => match Self::record(&tx, &self.dm, &correction.heard, &correction.corrected, once)? {
                     Some(true) => FixOutcome::Learned,
                     Some(false) => FixOutcome::NeedsAnother,
                     // Already applying: nothing new to say.
@@ -543,6 +565,7 @@ impl VocabIndex {
             };
             out.push(Fix { correction, outcome });
         }
+        tx.commit()?;
         Ok(out)
     }
 
@@ -551,37 +574,39 @@ impl VocabIndex {
     /// spelling joins the vocabulary. Returns true if this sighting made it
     /// trusted.
     pub fn record_correction(&mut self, heard: &str, corrected: &str) -> Result<bool> {
-        Ok(self.record(heard, corrected, learn::is_name_fix(heard, corrected))? == Some(true))
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let trusted = Self::record(&tx, &self.dm, heard, corrected, learn::is_name_fix(heard, corrected))? == Some(true);
+        tx.commit()?;
+        Ok(trusted)
     }
 
     /// Some(true): this sighting made it trusted. Some(false): not trusted
     /// yet. None: nothing to store, or it was trusted already.
-    fn record(&mut self, heard: &str, corrected: &str, once: bool) -> Result<Option<bool>> {
+    fn record(tx: &Transaction<'_>, dm: &DoubleMetaphone, heard: &str, corrected: &str, once: bool) -> Result<Option<bool>> {
         let (heard, corrected) = (learn::heard_key(heard), corrected.trim());
         if heard.is_empty() || corrected.is_empty() {
             return Ok(None);
         }
-        self.retarget_corrections(&heard, corrected)?;
-        let before: Option<(i64, bool)> = self
-            .conn
+        Self::retarget_corrections(tx, &heard, corrected)?;
+        let before: Option<(i64, bool)> = tx
             .query_row("SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2", params![heard, corrected], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
-            .ok();
-        self.conn.execute(
+            .optional()?;
+        tx.execute(
             "INSERT INTO corrections (heard, corrected, last_seen, once) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (heard, corrected) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen,
                  once = max(once, excluded.once)",
             params![heard, corrected, now(), once],
         )?;
-        let (count, once): (i64, bool) = self.conn.query_row(
+        let (count, once): (i64, bool) = tx.query_row(
             "SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2",
             params![heard, corrected],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         // An earlier fix pointed at this spelling by the retargeting above may
         // already be trusted, and its spelling needs to stay a term.
-        let backed: bool = self.conn.query_row(
+        let backed: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM corrections WHERE corrected = ?1 AND (count >= 2 OR once = 1))",
             [corrected],
             |r| r.get(0),
@@ -590,9 +615,9 @@ impl VocabIndex {
             // A term the user already has from another source doesn't need a
             // learned copy.
             let known: bool =
-                self.conn.query_row("SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)", [normalize(corrected)], |r| r.get(0))?;
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM terms WHERE normalized = ?1)", [normalize(corrected)], |r| r.get(0))?;
             if !known {
-                self.add_terms(Source::Learned, [corrected])?;
+                Self::insert_terms(tx, dm, Source::Learned, [corrected])?;
             }
         }
         if !is_trusted(count, once) {
@@ -606,11 +631,15 @@ impl VocabIndex {
     /// sound the same. Kept as something to tell the cleanup model, never
     /// as a rule.
     pub fn record_sound_alike(&mut self, heard: &str, meant: &str) -> Result<()> {
+        Self::insert_sound_alike(&self.conn, heard, meant)
+    }
+
+    fn insert_sound_alike(conn: &Connection, heard: &str, meant: &str) -> Result<()> {
         let (heard, meant) = (learn::heard_key(heard), meant.trim());
         if heard.is_empty() || meant.is_empty() {
             return Ok(());
         }
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO sound_alikes (heard, meant, last_seen) VALUES (?1, ?2, ?3)
              ON CONFLICT (heard, meant) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
             params![heard, meant, now()],
@@ -647,9 +676,9 @@ impl VocabIndex {
     /// correction ("whisper" became "Whispr", and now "Whispr" is being fixed
     /// to "Wispr"). Point the earlier correction at the new spelling, or it
     /// keeps producing the one the user just rejected.
-    fn retarget_corrections(&mut self, heard: &str, corrected: &str) -> Result<()> {
+    fn retarget_corrections(tx: &Transaction<'_>, heard: &str, corrected: &str) -> Result<()> {
         let rows: Vec<(String, String, i64, bool)> = {
-            let mut stmt = self.conn.prepare_cached("SELECT heard, corrected, count, once FROM corrections")?;
+            let mut stmt = tx.prepare_cached("SELECT heard, corrected, count, once FROM corrections")?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
             rows
         };
@@ -657,14 +686,14 @@ impl VocabIndex {
             if earlier == heard || old == corrected || learn::heard_key(&old) != heard {
                 continue;
             }
-            self.conn.execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![earlier, old])?;
-            self.conn.execute(
+            tx.execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![earlier, old])?;
+            tx.execute(
                 "INSERT INTO corrections (heard, corrected, count, last_seen, once) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (heard, corrected) DO UPDATE SET count = count + excluded.count, last_seen = excluded.last_seen,
                      once = max(once, excluded.once)",
                 params![earlier, corrected, count, now(), once],
             )?;
-            self.conn
+            tx
                 .execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(&old), Source::Learned.as_str()])?;
         }
         Ok(())
@@ -697,17 +726,13 @@ impl VocabIndex {
     /// Undo a learned correction, and the learned term if nothing else
     /// supports it.
     pub fn forget_correction(&mut self, heard: &str, corrected: &str) -> Result<bool> {
-        let n = self
-            .conn
-            .execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![learn::heard_key(heard), corrected])?;
-        let still_used: bool =
-            self.conn.query_row("SELECT EXISTS (SELECT 1 FROM corrections WHERE corrected = ?1)", [corrected], |r| r.get(0))?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute("DELETE FROM corrections WHERE heard = ?1 AND corrected = ?2", params![learn::heard_key(heard), corrected])?;
+        let still_used: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM corrections WHERE corrected = ?1)", [corrected], |r| r.get(0))?;
         if !still_used {
-            self.conn.execute(
-                "DELETE FROM terms WHERE normalized = ?1 AND source = ?2",
-                params![normalize(corrected), Source::Learned.as_str()],
-            )?;
+            tx.execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(corrected), Source::Learned.as_str()])?;
         }
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -722,17 +747,25 @@ impl VocabIndex {
 
     pub fn remove_term(&mut self, term: &str) -> Result<bool> {
         let norm = normalize(term);
-        let n = self.conn.execute("DELETE FROM terms WHERE normalized = ?1", [&norm])?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = tx.execute("DELETE FROM terms WHERE normalized = ?1", [&norm])?;
         // Otherwise the corrections would keep writing the removed spelling.
-        let targets: Vec<String> = self
-            .conn
-            .prepare_cached("SELECT DISTINCT corrected FROM corrections")?
-            .query_map([], |r| r.get(0))?
-            .collect::<std::result::Result<_, _>>()?;
+        let targets: Vec<String> =
+            tx.prepare_cached("SELECT DISTINCT corrected FROM corrections")?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
         for corrected in targets.iter().filter(|c| normalize(c) == norm) {
-            self.conn.execute("DELETE FROM corrections WHERE corrected = ?1", [corrected])?;
+            tx.execute("DELETE FROM corrections WHERE corrected = ?1", [corrected])?;
         }
+        tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// Exact spellings for a small set of normalized words, including names on screen.
+    pub(crate) fn spellings_in(&self, normalized: &[&str]) -> Result<HashSet<String>> {
+        let placeholders = vec!["?"; normalized.len()].join(", ");
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT term FROM terms WHERE normalized IN ({placeholders})"))?;
+        let mut names = stmt.query_map(params_from_iter(normalized), |r| r.get(0))?.collect::<std::result::Result<HashSet<_>, _>>()?;
+        names.extend(self.screen_names().iter().filter(|n| normalized.contains(&n.norm.as_str())).map(|n| n.term.clone()));
+        Ok(names)
     }
 
     /// Distinct term spellings, keyed by normalized form. Used by the cleanup guardrail.
@@ -942,6 +975,38 @@ mod tests {
         let team: Vec<String> = v.terms(Some(Source::Team)).unwrap().into_iter().map(|t| t.text).collect();
         assert_eq!(team, vec!["FnSpeak Cloud".to_string()]);
         assert!(v.terms(None).unwrap().iter().any(|t| t.text == "Corvane" && t.source == Source::Project));
+    }
+
+    #[test]
+    fn a_reader_sees_the_whole_source_during_replacement() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = VocabIndex::open(dir.path().join("vocab.db")).unwrap();
+        writer.add_terms(Source::Team, ["Old glossary"]).unwrap();
+        let reader = writer.reopen().unwrap();
+
+        let (inserting, is_inserting) = channel();
+        let (resume, wait) = channel();
+        let mid_edit = std::thread::scope(|scope| {
+            let edit = scope.spawn(move || {
+                let terms = std::iter::once_with(move || {
+                    inserting.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    "New glossary"
+                });
+                writer.replace_source(Source::Team, terms).unwrap();
+            });
+            is_inserting.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mid_edit = reader.terms(Some(Source::Team));
+            resume.send(()).unwrap();
+            edit.join().unwrap();
+            mid_edit.unwrap()
+        });
+
+        assert_eq!(mid_edit.into_iter().map(|t| t.text).collect::<Vec<_>>(), ["Old glossary"]);
+        assert_eq!(reader.terms(Some(Source::Team)).unwrap().into_iter().map(|t| t.text).collect::<Vec<_>>(), ["New glossary"]);
     }
 
     #[test]

@@ -22,9 +22,9 @@ use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 uniffi::setup_scaffolding!();
 
@@ -766,6 +766,7 @@ pub struct FnSpeakEngine {
     /// A speech model is loaded here. False after `SpeechEngine::CloudOnly`,
     /// until `set_speech_engine` loads one.
     local_speech: AtomicBool,
+    shutting_down: AtomicBool,
 }
 
 #[uniffi::export]
@@ -795,13 +796,13 @@ impl FnSpeakEngine {
 
         let mut pipeline = Pipeline::new(stt, vocab, mode).with_history(history);
         // Snippets are optional: without the store, dictation just doesn't expand them.
-        pipeline.snippets = match SnippetStore::open(dir.join("snippets.db")) {
+        pipeline.set_snippets(match SnippetStore::open(dir.join("snippets.db")) {
             Ok(store) => Some(store),
             Err(e) => {
                 eprintln!("fnspeak: snippets are off, the store wouldn't open: {e}");
                 None
             }
-        };
+        });
         pipeline.apps = load_app_knowledge(&dir);
         pipeline.set_cleaner(cleaner);
         Ok(Arc::new(FnSpeakEngine {
@@ -815,6 +816,7 @@ impl FnSpeakEngine {
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(mode, config.local.as_ref())),
             local_speech: AtomicBool::new(!matches!(config.speech, SpeechEngine::CloudOnly)),
+            shutting_down: AtomicBool::new(false),
         }))
     }
 
@@ -830,13 +832,13 @@ impl FnSpeakEngine {
         let vocab = VocabIndex::open(dir.join("vocabulary.db")).map_err(storage_err)?;
         let notes = NotesStore::open(dir.join("notes.db")).map_err(storage_err)?;
         let mut pipeline = Pipeline::new(Box::new(FixedTranscript(String::new())), vocab, CleanupMode::FilterOnly);
-        pipeline.snippets = match SnippetStore::open(dir.join("snippets.db")) {
+        pipeline.set_snippets(match SnippetStore::open(dir.join("snippets.db")) {
             Ok(store) => Some(store),
             Err(e) => {
                 eprintln!("fnspeak: snippets are off, the store wouldn't open: {e}");
                 None
             }
-        };
+        });
         pipeline.apps = load_app_knowledge(&dir);
         Ok(Arc::new(FnSpeakEngine {
             pipeline: Arc::new(Mutex::new(pipeline)),
@@ -850,6 +852,7 @@ impl FnSpeakEngine {
             summary_model: Mutex::new(summary_model(CleanupMode::FilterOnly, None)),
             // Audio calls give an empty transcript, as they always have.
             local_speech: AtomicBool::new(true),
+            shutting_down: AtomicBool::new(false),
         }))
     }
 
@@ -857,7 +860,7 @@ impl FnSpeakEngine {
     /// somewhere else. Uses the cleanup model if one is configured. Nothing
     /// is written to history; the caller keeps its own.
     pub fn clean_text(&self, raw: String, context: Context) -> Result<Dictation, FnSpeakError> {
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).snapshot(false, true).map_err(storage_err)?;
+        let mut p = self.model_pipeline()?.snapshot(false, true).map_err(storage_err)?;
         p.clean(&raw, &context.into()).map(Dictation::from).map_err(dictation_err)
     }
 
@@ -902,7 +905,13 @@ impl FnSpeakEngine {
         note_screen_names(&mut p, &context);
         let session = p.begin_dictation(&context.into()).map_err(dictation_err)?;
         let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))) });
-        let previous = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).replace(recording);
+        let previous = {
+            let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return Err(shutdown_error());
+            }
+            slot.replace(recording)
+        };
         if let Some(previous) = previous {
             previous.watch.let_go();
         }
@@ -972,11 +981,12 @@ impl FnSpeakEngine {
     }
 
     pub fn configure_cleanup(&self, mode: Mode, local: Option<LocalModel>, cloud: Option<CloudConfig>) -> Result<(), FnSpeakError> {
+        let _model_user = self.model_pipeline()?.model_user();
         let cleaner = build_cleaner(mode.into(), local.as_ref(), cloud.as_ref())?;
         #[cfg(feature = "capture")]
         let cleaner = capture::tap_cleaner(cleaner);
+        let mut p = self.model_pipeline()?;
         *self.summary_model.lock().unwrap_or_else(|e| e.into_inner()) = summary_model(mode.into(), local.as_ref());
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         p.mode = mode.into();
         let previous = p.set_cleaner(cleaner);
         drop(p);
@@ -996,7 +1006,7 @@ impl FnSpeakEngine {
             ),
             None => None,
         };
-        let previous = std::mem::replace(&mut self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).hosted, hosted);
+        let previous = std::mem::replace(&mut self.model_pipeline()?.hosted, hosted);
         drop(previous);
         Ok(())
     }
@@ -1006,13 +1016,14 @@ impl FnSpeakEngine {
     /// then cleaned with it instead of only the rule-based filter. Starts a
     /// cleanup server, so it takes a few seconds; call it off the main thread.
     pub fn set_offline_cleanup(&self, local: Option<LocalModel>) -> Result<(), FnSpeakError> {
+        let _model_user = self.model_pipeline()?.model_user();
         let cleaner = match local {
             Some(local) => build_cleaner(CleanupMode::Local, Some(&LocalModel { light_model_path: None, ..local }), None)?,
             None => None,
         };
         #[cfg(feature = "capture")]
         let cleaner = capture::tap_cleaner(cleaner);
-        let previous = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).set_offline_cleaner(cleaner);
+        let previous = self.model_pipeline()?.set_offline_cleaner(cleaner);
         drop(previous);
         Ok(())
     }
@@ -1087,40 +1098,44 @@ impl FnSpeakEngine {
     /// whisper.cpp treats as a crash. Waits a few seconds for a dictation in
     /// progress, then gives up.
     pub fn shutdown(&self) {
-        let recording = self.take_recording();
-        for _ in 0..60 {
-            let idle = self
-                .last_dictation
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_none_or(|last| matches!(last.try_recv(), Err(TryRecvError::Disconnected)));
-            // An audio push may already hold a reference to the retired
-            // recording. Wait for its model call before releasing the models.
-            let audio_idle = recording.as_ref().is_none_or(|r| {
-                let Ok(mut work) = r.work.try_lock() else { return false };
-                let retired = work.take();
-                drop(work);
-                drop(retired);
-                true
-            });
-            if idle && audio_idle {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        self.shutting_down.store(true, Ordering::SeqCst);
+        // An audio push may still own the recording and its snapshot.
+        drop(self.take_recording());
+
+        let mut retired = None;
+        loop {
+            if retired.is_none() {
                 if let Ok(mut p) = self.pipeline.try_lock() {
-                    let models = (p.set_cleaner(None), p.set_offline_cleaner(None), p.set_stt(Box::new(FixedTranscript(String::new()))));
-                    drop(p);
-                    drop(models);
-                    return;
+                    let users = p.retire_model_users();
+                    let models = (
+                        p.set_cleaner(None),
+                        p.set_offline_cleaner(None),
+                        p.set_stt(Box::new(FixedTranscript(String::new()))),
+                        p.hosted.take(),
+                    );
+                    retired = Some((users, models));
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            if retired.as_ref().is_some_and(|(users, _)| users.strong_count() == 0) {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                log::warn!("shutdown timed out waiting for model users");
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
         }
+        drop(retired);
     }
 
     pub fn set_speech_engine(&self, speech: SpeechEngine) -> Result<(), FnSpeakError> {
+        let _model_user = self.model_pipeline()?.model_user();
         let stt = build_stt(&speech)?;
         #[cfg(feature = "capture")]
         let stt = capture::tap_stt(stt);
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = self.model_pipeline()?;
         let previous = p.set_stt(stt);
         self.local_speech.store(!matches!(speech, SpeechEngine::CloudOnly), Ordering::SeqCst);
         drop(p);
@@ -1233,13 +1248,14 @@ impl FnSpeakEngine {
     /// Raw transcript of the most recent dictation, for the swap-to-raw shortcut.
     pub fn last_raw(&self) -> Option<String> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        p.history.as_ref().and_then(|h| h.last().ok().flatten()).map(|e| e.raw)
+        let last = p.history().and_then(|h| h.last().ok().flatten());
+        last.map(|e| e.raw)
     }
 
     /// Past dictations, newest first, optionally only those containing `query`.
     pub fn history(&self, query: Option<String>, limit: u32) -> Result<Vec<HistoryEntry>, FnSpeakError> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = &p.history else { return Ok(Vec::new()) };
+        let Some(h) = p.history() else { return Ok(Vec::new()) };
         let entries = h.search(query.as_deref().unwrap_or(""), limit as usize).map_err(storage_err)?;
         Ok(entries
             .into_iter()
@@ -1256,7 +1272,8 @@ impl FnSpeakEngine {
 
     pub fn delete_history_entry(&self, id: i64) -> Result<bool, FnSpeakError> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        match &p.history {
+        let history = p.history();
+        match history {
             Some(h) => h.delete(id).map_err(storage_err),
             None => Ok(false),
         }
@@ -1265,7 +1282,7 @@ impl FnSpeakEngine {
     /// Totals over the kept history; the `recent_` fields count from `since` (Unix seconds).
     pub fn history_stats(&self, since: i64) -> Result<HistoryStats, FnSpeakError> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let s = match &p.history {
+        let s = match p.history() {
             Some(h) => h.stats(since).map_err(storage_err)?,
             None => Default::default(),
         };
@@ -1303,7 +1320,8 @@ impl FnSpeakEngine {
     pub fn purge_history(&self, older_than_days: u32) -> Result<u32, FnSpeakError> {
         let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        match &p.history {
+        let history = p.history();
+        match history {
             Some(h) => h.purge_older_than(now, older_than_days).map(|n| n as u32).map_err(storage_err),
             None => Ok(0),
         }
@@ -1405,9 +1423,9 @@ impl FnSpeakEngine {
     }
 
     fn with_snippets<T>(&self, work: impl FnOnce(&mut SnippetStore) -> Result<T, SnippetError>) -> Result<T, FnSpeakError> {
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let store = p.snippets.as_mut().ok_or_else(|| FnSpeakError::Storage("Snippets are unavailable.".into()))?;
-        work(store).map_err(storage_err)
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = p.snippets().ok_or_else(|| FnSpeakError::Storage("Snippets are unavailable.".into()))?;
+        work(&mut store).map_err(storage_err)
     }
 }
 
@@ -1815,11 +1833,11 @@ impl FnSpeakEngine {
     /// switching to a mode with a cleanup model.
     pub fn summarize_meeting(&self, id: i64) -> Result<Meeting, FnSpeakError> {
         let meeting = self.store().meeting(id).map_err(storage_err)?.ok_or_else(|| FnSpeakError::Meeting(format!("no meeting {id}")))?.0;
-        let (llm, vocabulary) = {
-            let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-            (p.summary_cleaner(), p.vocab.relevant_terms(&vocab_context(&meeting), &[], SUMMARY_VOCAB).unwrap_or_default())
+        let (_model_user, cleaner, vocabulary) = {
+            let p = self.model_pipeline()?;
+            (p.model_user(), p.summary_cleaner(), p.vocab.relevant_terms(&vocab_context(&meeting), &[], SUMMARY_VOCAB).unwrap_or_default())
         };
-        let llm = llm.and_then(|cleaner| cleaner.llm());
+        let llm = cleaner.as_ref().and_then(Cleaner::llm);
         // A cleanup-only model can't summarize; bring up the general one
         // for as long as this takes. If it won't start, use what's loaded.
         let summary_model = self.summary_model.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1968,8 +1986,8 @@ impl FnSpeakEngine {
 
     fn note_draft(&self, note: NoteInput) -> notes::NoteDraft {
         let title = if note.title.trim().is_empty() {
-            let cleaner = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).summary_cleaner();
-            let llm = cleaner.and_then(|cleaner| cleaner.llm());
+            let (_model_user, cleaner) = self.model_pipeline().map(|p| (Some(p.model_user()), p.summary_cleaner())).unwrap_or_default();
+            let llm = cleaner.as_ref().and_then(Cleaner::llm);
             summary::title_note(llm.as_deref(), &note.body_md)
         } else {
             note.title
@@ -2079,10 +2097,22 @@ impl SttEngine for NoSpeechModel {
 const NO_CLOUD: &str = "no_cloud";
 const MEETING: &str = "meeting";
 
+fn shutdown_error() -> FnSpeakError {
+    FnSpeakError::Setup("the engine is shutting down".into())
+}
+
 impl FnSpeakEngine {
+    fn model_pipeline(&self) -> Result<MutexGuard<'_, Pipeline>, FnSpeakError> {
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(shutdown_error());
+        }
+        Ok(p)
+    }
+
     /// Without a speech model here, a dictation can only go to FnSpeak Cloud.
     fn dictation_pipeline(&self) -> Result<(Pipeline, bool), FnSpeakError> {
-        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let p = self.model_pipeline()?;
         let local = self.has_local_speech();
         if !local && !p.uses_host() {
             return Err(FnSpeakError::NeedsSpeechModel(NO_CLOUD.into()));
@@ -2335,26 +2365,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    struct BlockedSpeech(Option<(Sender<()>, Receiver<()>)>);
+
+    impl SttEngine for BlockedSpeech {
+        fn name(&self) -> &'static str {
+            "blocked speech"
+        }
+
+        fn transcribe(&mut self, _: &[f32], _: &fnspeak_core::stt::SttHints) -> Result<String, fnspeak_core::stt::SttError> {
+            if let Some((started, release)) = self.0.take() {
+                started.send(()).unwrap();
+                release.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }
+            Ok("Ship the build.".into())
+        }
+    }
+
+    #[test]
+    fn shutdown_waits_for_a_meeting_to_release_a_replaced_model() {
+        check_shutdown_during_meeting(true);
+    }
+
+    #[test]
+    fn shutdown_stops_waiting_for_a_blocked_meeting_at_the_deadline() {
+        check_shutdown_during_meeting(false);
+    }
+
+    fn check_shutdown_during_meeting(replace_model_and_release: bool) {
+        use fnspeak_core::meeting::Transcriber;
+        use std::time::{Duration, Instant};
+
+        let name = if replace_model_and_release { "shutdown-release" } else { "shutdown-deadline" };
+        let (engine, dir) = cloud_only(name, Mode::FilterOnly);
+        let (started, is_started) = channel();
+        let (release, blocked) = channel();
+        engine.pipeline.lock().unwrap().set_stt(Box::new(BlockedSpeech(Some((started, blocked)))));
+        let mut meeting = PipelineTranscriber { pipeline: engine.pipeline.clone(), context: String::new() };
+
+        std::thread::scope(|scope| {
+            let speaking = scope.spawn(move || meeting.transcribe(&speech()).unwrap());
+            is_started.recv_timeout(Duration::from_secs(3)).unwrap();
+            if replace_model_and_release {
+                engine.pipeline.lock().unwrap().set_stt(Box::new(FixedTranscript(String::new())));
+            }
+
+            let (calling, is_calling) = channel();
+            let (returned, did_return) = channel();
+            let engine = &engine;
+            scope.spawn(move || {
+                let start = Instant::now();
+                calling.send(()).unwrap();
+                engine.shutdown();
+                returned.send(start.elapsed()).unwrap();
+            });
+            is_calling.recv_timeout(Duration::from_secs(3)).unwrap();
+
+            if replace_model_and_release {
+                let early = did_return.recv_timeout(Duration::from_millis(200));
+                release.send(()).unwrap();
+                assert!(early.is_err(), "shutdown returned while the retired model was in use");
+                let elapsed = did_return.recv_timeout(Duration::from_secs(2)).expect("shutdown kept waiting after the model was released");
+                assert!(elapsed < Duration::from_secs(3));
+            } else {
+                let elapsed = did_return.recv_timeout(Duration::from_secs(6));
+                release.send(()).unwrap();
+                let elapsed = elapsed.expect("shutdown did not return with the model still blocked");
+                assert!(elapsed >= Duration::from_secs(3), "shutdown returned too early: {elapsed:?}");
+            }
+
+            assert_eq!(speaking.join().unwrap().0, "Ship the build.");
+        });
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn engine_remains_available_while_finishing_a_dictation() {
-        use fnspeak_core::stt::{SttError, SttHints};
-        use std::sync::mpsc::{channel, Receiver, Sender};
         use std::time::Duration;
-
-        struct BlockedSpeech(Option<(Sender<()>, Receiver<()>)>);
-        impl SttEngine for BlockedSpeech {
-            fn name(&self) -> &'static str {
-                "blocked speech"
-            }
-
-            fn transcribe(&mut self, _: &[f32], _: &SttHints) -> Result<String, SttError> {
-                if let Some((started, release)) = self.0.take() {
-                    started.send(()).unwrap();
-                    release.recv_timeout(Duration::from_secs(5)).unwrap();
-                }
-                Ok("Ship the build.".into())
-            }
-        }
 
         let (engine, dir) = cloud_only("lock-contention", Mode::FilterOnly);
         let (started, is_started) = channel();
@@ -2382,7 +2469,7 @@ mod tests {
                 engine.push_audio(audio).unwrap();
                 engine.finish_dictation().unwrap()
             });
-            let available = is_ready.recv_timeout(Duration::from_millis(500));
+            let available = is_ready.recv_timeout(Duration::from_secs(3));
             release.send(()).unwrap();
             let first = finishing.join().unwrap();
             assert!(available.is_ok(), "settings, vocabulary, history or begin waited for speech");
@@ -2553,7 +2640,7 @@ mod tests {
             let wait = delay.lock().unwrap().take();
             if let Some((arrived, blocked)) = wait {
                 arrived.send(()).unwrap();
-                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                blocked.recv_timeout(Duration::from_secs(10)).unwrap();
             }
             r#"{"text":"Hello there.","raw":"hello there","cleaned":true}"#
         });
@@ -2567,7 +2654,7 @@ mod tests {
                 let history = engine.history(None, 10).unwrap();
                 let _ = checked.send(history);
             });
-            let history = done.recv_timeout(Duration::from_millis(500));
+            let history = done.recv_timeout(Duration::from_secs(3));
             release.send(()).unwrap();
             assert!(history.expect("history waited for FnSpeak Cloud").is_empty());
             dictating.join().unwrap()
