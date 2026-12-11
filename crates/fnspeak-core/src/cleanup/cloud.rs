@@ -14,16 +14,6 @@ use std::time::Duration;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(4);
 /// Cleaned dictation is short; this is a ceiling, not a target.
 const MAX_OUTPUT_TOKENS: u32 = 2048;
-
-/// The most tokens a cleanup may write for this transcript. A cleanup never
-/// comes out much longer than what was said, so a model that runs on past
-/// that is stuck in a loop: stop it there, and the cut-off answer is thrown
-/// away, rather than wait for the full limit or the timeout. Half a token a
-/// character is generous for English and still safe for other scripts.
-fn output_cap(transcript: &str) -> u32 {
-    let chars = transcript.chars().count() as u32;
-    (chars / 2 + 64).min(MAX_OUTPUT_TOKENS)
-}
 /// Summaries run in the background and can take a while on a slow model.
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -301,7 +291,7 @@ impl Cleaner for OpenAiCompatCleaner {
     }
 
     fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
-        self.chat(SYSTEM_PROMPT, &build_user_message(req), output_cap(req.transcript), self.timeout)
+        self.chat(SYSTEM_PROMPT, &build_user_message(req), MAX_OUTPUT_TOKENS, self.timeout)
     }
 
     fn llm(&self) -> Option<Box<dyn Llm>> {
@@ -325,16 +315,6 @@ impl Llm for OpenAiCompatCleaner {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn the_output_cap_follows_the_transcript() {
-        assert_eq!(output_cap(""), 64);
-        assert_eq!(output_cap(&"a".repeat(200)), 164);
-        // Never above the old fixed limit, however long the dictation.
-        assert_eq!(output_cap(&"a".repeat(100_000)), MAX_OUTPUT_TOKENS);
-        // Counted in characters, not bytes.
-        assert_eq!(output_cap(&"é".repeat(200)), 164);
-    }
     use super::*;
 
     #[test]
