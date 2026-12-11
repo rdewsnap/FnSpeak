@@ -644,8 +644,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let now = TextInserter.target()
                 // One overtaken by a newer recording only goes where it was
                 // said: the user may be talking into something else by now.
-                guard newest || NewestRecording.sameField(startPid: startFocus.pid, nowPid: frontPid,
-                                                          startElement: startFocus.element, nowElement: TextInserter.lastElement) else {
+                let sameField = NewestRecording.sameField(startPid: startFocus.pid, nowPid: frontPid,
+                                                          startElement: startFocus.element, nowElement: TextInserter.lastElement)
+                // A private one, newest or not, only ever goes into its own field.
+                guard NewestRecording.mayType(newest: newest, secure: context.secure, sameField: sameField) else {
                     if !context.secure { Log.info("An older dictation finished after the user moved on; opening the card") }
                     #if FNSPEAK_CAPTURE
                     self.capture.dictationDelivered("card")
@@ -791,10 +793,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard var context = pendingContext else { return }
         if SecureInput.isOn { sawSecureInput = true }
         let sofar = PrivateDictation.of(context)
-        let final = PrivateDictation.combine(sofar, PrivateDictation.now(), atRelease: atRelease, sawSecureInput: sawSecureInput)
+        let inStartField = sofar == .unsure && NewestRecording.sameField(
+            startPid: pendingFocus.pid, nowPid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            startElement: pendingFocus.element, nowElement: ElectronAccessibility.focusedElement().0)
+        let final = PrivateDictation.combine(sofar, PrivateDictation.now(), atRelease: atRelease,
+                                             sawSecureInput: sawSecureInput, inStartField: inStartField)
         if final == .none, sofar != .none {
             PrivateDictation.apply(.none, to: &context)
             pendingContext = context
+            safetyNet.dictationIsOrdinary()
         } else if final != sofar {
             latchPrivate(final)
         }

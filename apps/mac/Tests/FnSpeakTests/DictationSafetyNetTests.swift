@@ -598,6 +598,13 @@ final class DictationSafetyNetTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
 
+    func testAnUnsureStartFoundOrdinaryIsKeptForATry() {
+        let net = net()
+        net.dictationStarted(origin, secure: true)
+        net.dictationIsOrdinary()
+        XCTAssertNotNil(net.keep(audio))
+    }
+
     func testARecordingNobodySawStartIsntKept() {
         let net = net()
         XCTAssertNil(net.keep(audio))

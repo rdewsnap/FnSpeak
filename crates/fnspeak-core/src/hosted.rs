@@ -429,17 +429,20 @@ impl HostedSpeech {
 
     /// `upload`, given up on at once if the network goes meanwhile: it runs
     /// on a thread of its own, looked at in short waits.
+    /// Once given up on, the thread sends nothing more.
     fn upload_watching(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let (me, clip, req) = (self.clone(), audio.to_vec(), request.clone());
+        let abandoned = Arc::new(AtomicBool::new(false));
+        let (me, clip, req, flag) = (self.clone(), audio.to_vec(), request.clone(), abandoned.clone());
         let spawned = std::thread::Builder::new().name("fnspeak-cloud-upload".into()).spawn(move || {
-            let _ = tx.send(me.upload(&clip, &req));
+            let _ = tx.send(me.upload(&clip, &req, &flag));
         });
         if spawned.is_err() {
-            return self.upload(audio, request);
+            return self.upload(audio, request, &AtomicBool::new(false));
         }
         loop {
             if self.network_down() {
+                abandoned.store(true, Ordering::SeqCst);
                 return Err(HostedError::Offline);
             }
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -450,18 +453,21 @@ impl HostedSpeech {
         }
     }
 
-    fn upload(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
+    fn upload(&self, audio: &[f32], request: &HostedRequest, abandoned: &AtomicBool) -> Result<HostedAnswer, HostedError> {
         let boundary = format!("fnspeak-{:x}", now_ns());
         let body = multipart(&boundary, &wav(audio), &request.json());
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let timeout = (self.inner.base_timeout + Duration::from_secs_f32(seconds / 2.0)).min(DICTATE_MAX_TIMEOUT);
+        let given_up = || if abandoned.load(Ordering::SeqCst) { Err(HostedError::Offline) } else { Ok(()) };
 
         let pass = self.pass()?;
+        given_up()?;
         match self.send(&pass, &boundary, &body, timeout) {
             Err(HostedError::PassRefused) => {
                 // A pass the host no longer takes: one go with a fresh one.
                 self.forget_pass();
                 let fresh = self.pass()?;
+                given_up()?;
                 self.send(&fresh, &boundary, &body, timeout).inspect_err(|_| self.forget_pass())
             }
             Err(e) => {
@@ -693,6 +699,9 @@ pub(crate) mod testing {
         DropAfter(usize),
         /// Take everything and never answer.
         Hang,
+        /// Wait this many milliseconds before the upgrade, then take
+        /// everything and never answer.
+        SlowUpgrade(u64),
     }
 
     /// What one stream brought the stand-in.
@@ -812,6 +821,14 @@ pub(crate) mod testing {
                                 std::thread::sleep(Duration::from_secs(5));
                                 return;
                             }
+                            // "SLOW:<ms>:<body>" answers <body> that late.
+                            let body = match body.strip_prefix("SLOW:").and_then(|b| b.split_once(':')) {
+                                Some((ms, rest)) => {
+                                    std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                                    rest.to_string()
+                                }
+                                None => body,
+                            };
                             let reply = format!(
                                 "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{close}\r\n{body}",
                                 body.len()
@@ -885,6 +902,9 @@ pub(crate) mod testing {
             .lines()
             .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-key")).map(|(_, v)| v.trim()))
             .unwrap_or("");
+        if let Play::SlowUpgrade(ms) = play {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
         let upgrade = format!(
             "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n"
@@ -1133,6 +1153,24 @@ mod tests {
         // Otherwise it waits out the 800 ms test timeout and more.
         assert!(started.elapsed() < Duration::from_millis(600), "took {:?}", started.elapsed());
         assert_eq!(c.last_failure(), Some(HostedError::Offline));
+    }
+
+    #[test]
+    fn an_upload_given_up_on_is_never_sent_later() {
+        static DOWN: AtomicBool = AtomicBool::new(false);
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &format!("SLOW:300:{}", host.pass_body("p")))]);
+        host.route("/v1/dictate", &[(200, ANSWER)]);
+        let c = client(&host).with_network_flag(&DOWN);
+        let lose = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            DOWN.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::Offline));
+        lose.join().unwrap();
+        // The pass comes after the caller left: the clip stays here.
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(host.hits("/v1/dictate"), 0);
     }
 
     #[test]

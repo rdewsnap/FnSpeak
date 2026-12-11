@@ -191,21 +191,27 @@ impl HostedSpeech {
         }
         let mut ws = connect(&pass)?;
         self.saw_host();
+        // Dropped while connecting: what's queued is never sent.
+        let cancel = |ws: &mut WebSocket<Conn>| {
+            let _ = send(ws, Message::text(r#"{"cancel":true}"#));
+            let _ = ws.close(None);
+            Err(StreamError::Cancelled)
+        };
+        if cancelled.load(Ordering::SeqCst) {
+            return cancel(&mut ws);
+        }
         send(&mut ws, Message::text(format!(r#"{{"context":{context}}}"#)))?;
         let mut peeked = Instant::now();
         let deadline = loop {
             match rx.recv_timeout(POLL) {
+                Ok(Cmd::Audio(_)) if cancelled.load(Ordering::SeqCst) => return cancel(&mut ws),
                 Ok(Cmd::Audio(pcm)) => send(&mut ws, Message::Binary(pcm.into()))?,
                 Ok(Cmd::End { context, deadline }) => {
                     send(&mut ws, Message::text(format!(r#"{{"end":true,"context":{context}}}"#)))?;
                     break deadline;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    let _ = send(&mut ws, Message::text(r#"{"cancel":true}"#));
-                    let _ = ws.close(None);
-                    return Err(StreamError::Cancelled);
-                }
+                Err(RecvTimeoutError::Disconnected) => return cancel(&mut ws),
             }
             if peeked.elapsed() >= PEEK_EVERY {
                 peeked = Instant::now();
@@ -610,6 +616,23 @@ mod tests {
         assert!(streams[0].cancelled);
         assert_eq!(streams[0].end, None);
         assert_eq!(host.hits("/v1/dictate"), 0);
+    }
+
+    #[test]
+    fn a_stream_dropped_while_connecting_sends_no_audio() {
+        let host = host(Play::SlowUpgrade(300));
+        let c = client(&host);
+        let stream = record(&c, &speech());
+        // Dropped once the upgrade is asked for, before it's answered.
+        let asked = Instant::now();
+        while host.hits(STREAM_PATH) == 0 && asked.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(stream);
+        let streams = host.wait_for_streams(|s| s.first().is_some_and(|s| s.cancelled));
+        assert!(streams[0].cancelled);
+        assert!(streams[0].audio.is_empty(), "{} bytes sent after the drop", streams[0].audio.len());
+        assert!(streams[0].texts.iter().all(|t| t["cancel"] == true));
     }
 
     #[test]

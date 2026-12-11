@@ -20,6 +20,12 @@ struct NewestRecording {
 
     /// Whether the field in front is the one a dictation was started in:
     /// the same app and the same element, both known.
+    /// Whether a finished dictation may be typed where focus is now. A
+    /// private one only into the field it began in.
+    static func mayType(newest: Bool, secure: Bool, sameField: Bool) -> Bool {
+        sameField || (newest && !secure)
+    }
+
     static func sameField(startPid: pid_t?, nowPid: pid_t?, startElement: AXUIElement?, nowElement: AXUIElement?) -> Bool {
         guard let startPid, startPid == nowPid, let startElement, let nowElement else { return false }
         return CFEqual(startElement, nowElement)

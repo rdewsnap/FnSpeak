@@ -250,7 +250,22 @@ enum TextInserter {
         if !restorable.isEmpty { pb.writeObjects(restorable) }
     }
 
+    /// The app pasted into reads the clipboard some time after ⌘V: another
+    /// paste can't replace it sooner than this.
+    static let pasteSpacing: TimeInterval = 0.15
+    private static var lastPaste: Date?
+
+    /// How long to hold the next paste, so the last one's app still reads
+    /// its own text.
+    static func waitBeforePaste(lastPaste: Date?, now: Date) -> TimeInterval {
+        guard let lastPaste else { return 0 }
+        return max(0, pasteSpacing - now.timeIntervalSince(lastPaste))
+    }
+
     private static func paste(_ text: String) {
+        let wait = waitBeforePaste(lastPaste: lastPaste, now: Date())
+        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+        defer { lastPaste = Date() }
         let pb = NSPasteboard.general
         // Still holding the text of a paste not yet put back: what goes back
         // is what was there before that one, never FnSpeak's own text.
