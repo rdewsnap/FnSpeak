@@ -54,11 +54,38 @@ const PRICE_WORDS: &[&str] = &[
     "came", "comes", "coming", "capped", "budget", "spend", "spent", "dollars", "worth", "fee", "fees", "salary", "rent",
 ];
 
+/// Words a little before "at" that make what follows a time.
+const SCHEDULING: &[&str] = &[
+    "meet",
+    "meeting",
+    "call",
+    "see",
+    "start",
+    "starts",
+    "begin",
+    "begins",
+    "leave",
+    "arrive",
+    "pick",
+    "dinner",
+    "lunch",
+    "breakfast",
+    "appointment",
+    "flight",
+    "train",
+    "back",
+    "home",
+    "wake",
+    "alarm",
+    "remind",
+];
+
 /// Words right after it that make it a price: "at $345 a month", "each".
 const PRICE_AFTER: &[&str] = &["a", "an", "per", "each", "apiece", "plus", "total", "off", "dollars", "bucks", "usd"];
 
-/// "Meet at $345 on the 12th." → "Meet at 3:45 on the 12th." Only right
-/// after "at", or right before "am", "pm" or "o'clock", and only when the
+/// "Meet at $345 on the 12th." → "Meet at 3:45 on the 12th." Only after a
+/// word that sets a time and "at", or right before "am", "pm" or
+/// "o'clock", and only when the
 /// amount is the dictation's only one: "up by $500", "around $300" and
 /// "from $200 to $300" are money as often as not.
 pub fn clock_times(text: &str) -> String {
@@ -76,8 +103,13 @@ pub fn clock_times(text: &str) -> String {
     let head = &text[..whole.start()];
     let before: Vec<String> = head.split_whitespace().rev().take(4).map(word).collect();
     let next = text[whole.end()..].split_whitespace().next().map(word).unwrap_or_default();
-    // "at" right before, with nothing between ("at, $345" is something else).
-    let at = head.ends_with(' ') && head.trim_end().ends_with(char::is_alphabetic) && before.first().is_some_and(|w| w == "at");
+    // "at" right before, with nothing between ("at, $345" is something
+    // else), and a word that sets a time just before it: "meet at",
+    // "dinner at", but not "estimated at".
+    let at = head.ends_with(' ')
+        && head.trim_end().ends_with(char::is_alphabetic)
+        && before.first().is_some_and(|w| w == "at")
+        && before.iter().skip(1).take(3).any(|w| SCHEDULING.contains(&w.as_str()));
     let meridiem = matches!(next.as_str(), "am" | "pm" | "a.m" | "p.m" | "o'clock");
     let priced = before.iter().any(|w| PRICE_WORDS.contains(&w.as_str())) || PRICE_AFTER.contains(&next.as_str());
     if !(at || meridiem) || priced {
@@ -1471,6 +1503,7 @@ mod tests {
             ("We start at $930 am.", "We start at 9:30 am."),
             ("Pick it up $245 pm tomorrow.", "Pick it up 2:45 pm tomorrow."),
             ("Call me back at $1130?", "Call me back at 11:30?"),
+            ("Lunch is at $1215 today.", "Lunch is at 12:15 today."),
             ("Dinner is $730 p.m.", "Dinner is 7:30 p.m."),
         ] {
             assert_eq!(clock(heard), want, "{heard:?}");
@@ -1511,6 +1544,9 @@ mod tests {
             "Can you call me by $1130?",
             "Hold it until $1145.",
             "Around $600 works.",
+            // Final review: "at" alone is not enough.
+            "The invoice was estimated at $345 before tax.",
+            "It closed at $1150.",
         ] {
             assert_eq!(clock(kept), kept, "{kept:?}");
         }

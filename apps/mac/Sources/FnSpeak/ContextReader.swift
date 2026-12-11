@@ -36,6 +36,7 @@ enum ContextReader {
         let text = value as NSString
         let caret = caretReading(in: focused, text: text) ?? Caret(range: NSRange(location: text.length, length: 0), sure: true)
         (context.textBefore, context.textAfter) = around(text, selection: caret.range)
+        if !caret.sure, caret.range.length == 0 { context.textAfter = unsureAfter(context.textAfter) }
         // With something selected, the full stop isn't right before what
         // gets replaced; with the caret unsure, it may not be either.
         let sureCaret = caret.range.length == 0 && caret.sure ? caret.range.location : nil
@@ -85,6 +86,14 @@ enum ContextReader {
             return Caret(range: NSRange(location: start, length: min(selection.length, max(0, text.length - start))), sure: false)
         }
         return Caret(range: NSRange(location: start, length: end - start), sure: startSure && endSure)
+    }
+
+    /// The text after an unsure caret, as the core should see it. The
+    /// caret may sit past the line breaks that follow it (Chromium can't
+    /// say, before a blank line), so the text after them is what's after:
+    /// the dictation then ends with a space before it, never glued on.
+    static func unsureAfter(_ after: String) -> String {
+        String(after.drop(while: \.isNewline))
     }
 
     private static func isBreak(_ unit: unichar) -> Bool {
