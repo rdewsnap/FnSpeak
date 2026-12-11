@@ -35,7 +35,59 @@ pub fn filter(text: &str) -> String {
     let tokens = drop_stuck_tail(tokens);
     let tokens = collapse_repeats(tokens);
     let tokens = collapse_loops(tokens);
-    join(&tokens)
+    clock_times(&join(&tokens))
+}
+
+/// A dollar amount Whisper writes for a time: "three forty-five" heard as
+/// "$345". Three or four digits that read as an hour from 1 to 12 and its
+/// minutes, right after a word that sets a time ("at", "by", "until") or
+/// right before "am" or "pm".
+static MONEY_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(\d{1,2})(\d{2})\b([.,]\d)?").unwrap());
+
+/// Words right before the amount that make it a time.
+const TIME_WORDS: &[&str] = &["at", "by", "until", "till", "til", "from", "around", "before", "after"];
+
+/// Words a little before it that make it a price after all: "sold at",
+/// "comes in at", "costs around".
+const PRICE_WORDS: &[&str] = &[
+    "price", "priced", "prices", "pricing", "cost", "costs", "costing", "sold", "sell", "sells", "selling", "bought", "buy", "buying",
+    "valued", "value", "listed", "offered", "offer", "bid", "paid", "pay", "charged", "charge", "rate", "trading", "traded", "trades",
+    "came", "comes", "coming", "capped", "budget", "spend", "spent", "dollars", "worth", "fee", "fees", "salary", "rent",
+];
+
+/// Words right after it that make it a price: "at $345 a month", "each".
+const PRICE_AFTER: &[&str] = &["a", "an", "per", "each", "apiece", "plus", "total", "off", "dollars", "bucks", "usd"];
+
+/// "Meet at $345 on the 12th." → "Meet at 3:45 on the 12th."
+pub fn clock_times(text: &str) -> String {
+    let word = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in MONEY_TIME.captures_iter(text) {
+        let whole = caps.get(0).unwrap();
+        let (hour, minutes) = (&caps[1], &caps[2]);
+        let (Ok(h), Ok(m)) = (hour.parse::<u32>(), minutes.parse::<u32>()) else { continue };
+        if caps.get(3).is_some() || hour.starts_with('0') || !(1..=12).contains(&h) || m >= 60 {
+            continue;
+        }
+        let before: Vec<String> = text[..whole.start()].split_whitespace().rev().take(4).map(word).collect();
+        let after: Vec<String> = text[whole.end()..].split_whitespace().take(2).map(word).collect();
+        // The word right before has to be the time word itself, with no
+        // punctuation between ("at, $345" is something else).
+        let touching = text[..whole.start()].ends_with(' ') && text[..whole.start()].trim_end().ends_with(char::is_alphabetic);
+        let set_by_word = touching && before.first().is_some_and(|w| TIME_WORDS.contains(&w.as_str()));
+        let next = after.first().map(String::as_str).unwrap_or("");
+        let meridiem = matches!(next, "am" | "pm" | "a.m" | "p.m" | "o'clock");
+        let priced = before.iter().any(|w| PRICE_WORDS.contains(&w.as_str())) || PRICE_AFTER.contains(&next);
+        if !(set_by_word || meridiem) || priced {
+            continue;
+        }
+        out.push_str(&text[last..whole.start()]);
+        out.push_str(&format!("{h}:{minutes}"));
+        last = whole.end();
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// Things people tell a computer to do that the recogniser may write as a
@@ -1412,6 +1464,46 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_time_heard_as_dollars_is_typed_as_a_time() {
+        for (heard, want) in [
+            ("Meet at $345 on the 12th.", "Meet at 3:45 on the 12th."),
+            ("Can you call me by $1130?", "Can you call me by 11:30?"),
+            ("We start at $930 am.", "We start at 9:30 am."),
+            ("Pick it up $245 pm tomorrow.", "Pick it up 2:45 pm tomorrow."),
+            ("It runs from $1015 until $1145.", "It runs from 10:15 until 11:45."),
+            ("Around $600 works.", "Around 6:00 works."),
+            ("Dinner is $730 p.m.", "Dinner is 7:30 p.m."),
+        ] {
+            assert_eq!(super::clock_times(heard), want, "{heard:?}");
+            assert_eq!(super::filter(heard), want, "{heard:?}");
+        }
+    }
+
+    #[test]
+    fn real_amounts_stay_amounts() {
+        for kept in [
+            "It costs $345.",
+            "Budget is $1500.",
+            "The budget is $1500 at most.",
+            "I sold it at $345.",
+            "It's priced at $1150 each.",
+            "The bid came in at $345.",
+            "It's at $345 a month.",
+            "Rent is due at $345.",
+            "Meet at $375.",
+            "Meet at $1345.",
+            "Meet at $345.50.",
+            "Meet at $2,345.",
+            "Meet at $0345.",
+            "Meet at $12345.",
+            "Spent around $450 on it.",
+            "We got $345 back.",
+        ] {
+            assert_eq!(super::clock_times(kept), kept, "{kept:?}");
+        }
+    }
+
     use super::lower_instructions;
     use super::{
         drop_dashes, drop_dashes_casual, drop_false_starts, drop_pause_ellipses, drop_pause_ellipses_casual, drop_restarted_phrases,

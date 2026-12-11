@@ -34,12 +34,47 @@ enum ContextReader {
         guard prefs.readFocusedField else { return context }
         guard let focused = focusedTextElement(), let value = value(of: focused) else { return context }
         let text = value as NSString
-        let selection = selection(in: focused) ?? NSRange(location: text.length, length: 0)
+        let selection = selection(in: focused, text: text) ?? NSRange(location: text.length, length: 0)
         (context.textBefore, context.textAfter) = around(text, selection: selection)
         // With something selected, the full stop isn't right before what gets replaced.
         if selection.length == 0 { context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused) }
         context.screenNames = ScreenNames.near(focused)
         return context
+    }
+
+    /// Chromium (Chrome, Electron apps) counts the caret in a rich text box
+    /// without the line breaks between its paragraphs, while the value it
+    /// reports has them: on the third line the caret reads two characters
+    /// early, splitting "ship|." from its full stop. Its own text up to the
+    /// caret uses the same count, so lining that up with the value finds
+    /// where the caret really is. Nil when the two already agree.
+    static func realigned(_ selection: NSRange, in text: NSString, of element: AXUIElement) -> NSRange? {
+        let breaks = CharacterSet.newlines
+        guard selection.location > 0, selection.location <= 20_000, text.rangeOfCharacter(from: breaks).location != NSNotFound else { return nil }
+        func offset(_ location: Int) -> Int? {
+            var range = CFRange(location: 0, length: location)
+            guard let param = AXValueCreate(.cfRange, &range),
+                  let prefix = AXCalls.copy(element, kAXStringForRangeParameterizedAttribute, for: param) as? String else { return nil }
+            return lineUp(prefix as NSString, with: text)
+        }
+        guard let start = offset(selection.location) else { return nil }
+        let end = selection.length == 0 ? start : offset(selection.location + selection.length)
+        guard let end, end >= start, start != selection.location || end != selection.location + selection.length else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// Where `prefix` ends in `text`, when `text` starts with it give or take
+    /// line breaks that `prefix` leaves out. Nil when they differ otherwise.
+    static func lineUp(_ prefix: NSString, with text: NSString) -> Int? {
+        let isBreak = { (unit: unichar) in unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029 }
+        var at = 0
+        for index in 0..<prefix.length {
+            let unit = prefix.character(at: index)
+            while at < text.length, text.character(at: at) != unit, isBreak(text.character(at: at)) { at += 1 }
+            guard at < text.length, text.character(at: at) == unit else { return nil }
+            at += 1
+        }
+        return at
     }
 
     /// The text before the selection and after it, capped so huge documents
@@ -103,12 +138,15 @@ enum ContextReader {
         selection(in: element).map(\.location)
     }
 
-    /// The selection, or the caret as an empty one, in UTF-16 units.
-    static func selection(in element: AXUIElement) -> NSRange? {
+    /// The selection, or the caret as an empty one, in UTF-16 units of the
+    /// field's value (`text`, read here when not given).
+    static func selection(in element: AXUIElement, text: NSString? = nil) -> NSRange? {
         guard let raw = copy(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
-        return NSRange(location: max(range.location, 0), length: max(range.length, 0))
+        let selection = NSRange(location: max(range.location, 0), length: max(range.length, 0))
+        guard let text = text ?? value(of: element).map({ $0 as NSString }) else { return selection }
+        return realigned(selection, in: text, of: element) ?? selection
     }
 
     private static func copy(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

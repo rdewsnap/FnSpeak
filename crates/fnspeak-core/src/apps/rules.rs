@@ -201,6 +201,10 @@ pub fn apply(text: &str, profile: &Profile, ctx: &DictationContext) -> Applied {
     {
         return whole(command);
     }
+    // Nothing but a path: the path alone, without a full stop.
+    if let Some((_, path)) = spoken_path(&toks, 0).filter(|(used, _)| profile.has("files") && *used == toks.len()) {
+        return whole(path);
+    }
     // Nothing but a naming style and its words: the identifier alone.
     if let Some((_, name)) = naming(&toks, 0, profile).filter(|(used, _)| *used == toks.len()) {
         return whole(name);
@@ -227,6 +231,10 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
     let args = |from: usize| toks[from..].iter().map(Tok::raw).collect::<Vec<_>>().join(" ");
     let finish = |command: &str, from: usize| strip_sentence_end(&format!("{command} {}", args(from))).to_string();
 
+    // "slash tmp slash logs" is a path, not the command "/tmp".
+    if p.has("files") && spoken_path(toks, 0).is_some() {
+        return None;
+    }
     // The speech model sometimes writes the slash itself.
     let first = toks[0].word.as_str();
     if let Some(name) = first.strip_prefix('/').filter(|n| n.chars().next().is_some_and(char::is_alphabetic)) {
@@ -259,6 +267,71 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         return None;
     }
     Some(finish(&format!("/{}", name.low()), start + 1))
+}
+
+/// Top folders of a Mac or Linux disk that a path said without its first
+/// "slash" still starts from: the speech model often drops that one.
+const ROOT_FOLDERS: &[&str] = &["tmp", "etc", "usr", "var", "opt", "bin", "sbin", "mnt", "srv", "proc", "volumes"];
+
+/// "slash tmp slash logs" → "/tmp/logs": path parts joined by "slash", at
+/// least two of them. Starts from a "slash", a part the speech model wrote
+/// with its slash ("/tmp"), or a top folder of the disk ("tmp slash logs").
+/// A relative pair ("src slash main") may be prose and is left alone.
+/// Returns the words used.
+fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
+    let slash_at = |j: usize| match toks.get(j).map(Tok::low).as_deref() {
+        Some("slash") => 1,
+        Some("forward") if toks[j].trail.is_empty() && toks.get(j + 1).is_some_and(|t| t.low() == "slash") => 2,
+        _ => 0,
+    };
+    let part = |j: usize| {
+        toks.get(j).filter(|t| {
+            t.lead.is_empty()
+                && t.word.chars().next().is_some_and(char::is_alphanumeric)
+                && t.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                && !t.is_stop()
+                && t.low() != "slash"
+        })
+    };
+    let said_slash = slash_at(i);
+    let written = toks.get(i).and_then(|t| t.word.strip_prefix('/')).filter(|rest| {
+        toks[i].lead.is_empty()
+            && rest.chars().next().is_some_and(char::is_alphanumeric)
+            && rest.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    });
+    let mut parts: Vec<String> = Vec::new();
+    let mut j = i;
+    if let Some(rest) = written {
+        parts.push(rest.to_string());
+    } else {
+        if said_slash > 0 && !toks[i + said_slash - 1].trail.is_empty() {
+            return None;
+        }
+        j += said_slash;
+        parts.push(part(j)?.word.clone());
+    }
+    let rooted = written.is_some() || said_slash > 0;
+    loop {
+        if !toks[j].trail.is_empty() {
+            break;
+        }
+        let n = slash_at(j + 1);
+        if n == 0 || !toks[j + n].trail.is_empty() {
+            break;
+        }
+        let Some(next) = part(j + 1 + n) else { break };
+        parts.push(next.word.clone());
+        j += 1 + n;
+    }
+    // A capital only there because the sentence started goes.
+    let first = parts[0].to_lowercase();
+    if parts[0].chars().skip(1).all(|c| !c.is_uppercase()) {
+        parts[0] = first.clone();
+    }
+    if parts.len() < 2 || (!rooted && !ROOT_FOLDERS.contains(&first.as_str())) {
+        return None;
+    }
+    Some((j + 1 - i, format!("/{}", parts.join("/"))))
 }
 
 /// "--no-verify" from "dash dash no verify", "--save-dev" from "dash dash
@@ -718,6 +791,15 @@ fn inline(toks: &[Tok], p: &Profile) -> Option<Applied> {
             if let Some((used, domain)) = dotted(i + 2, &is_tld).filter(|_| expected && name_ok) {
                 out.wrote(format!("{low}@{}", domain.to_lowercase()), tok, &toks[i + 1 + used]);
                 i += 2 + used;
+                continue;
+            }
+        }
+
+        // "slash tmp slash logs" → "/tmp/logs"
+        if p.has("files") {
+            if let Some((used, path)) = spoken_path(toks, i) {
+                out.wrote(path, tok, &toks[i + used - 1]);
+                i += used;
                 continue;
             }
         }

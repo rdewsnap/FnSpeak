@@ -28,6 +28,26 @@ final class CursorFitTests: XCTestCase {
         XCTAssertEqual(none, "")
     }
 
+    // Chrome and Electron rich text boxes count the caret without their
+    // paragraph breaks; their text up to the caret lines it back up.
+    func testLinesUpACaretCountedWithoutParagraphBreaks() {
+        let text = "First line.\n2. Second line.\n3. Third" as NSString
+        // Caret at the end of the second line, read as 26 instead of 27.
+        let end = ContextReader.lineUp("First line.2. Second line.", with: text)
+        XCTAssertEqual(end, 27)
+        let (before, after) = ContextReader.around(text, selection: NSRange(location: end!, length: 0))
+        XCTAssertTrue(before.hasSuffix("Second line."))
+        XCTAssertTrue(after.hasPrefix("\n3."))
+        // At the start of a line the box's own text keeps the break.
+        XCTAssertEqual(ContextReader.lineUp("First line.2. Second line.\n3. ", with: text), 31)
+        // Plain fields already agree.
+        XCTAssertEqual(ContextReader.lineUp("First line.\n2.", with: text), 14)
+        XCTAssertEqual(ContextReader.lineUp("", with: text), 0)
+        // Anything but a missing break means the texts differ: no guess.
+        XCTAssertNil(ContextReader.lineUp("First lime.", with: text))
+        XCTAssertNil(ContextReader.lineUp("First line.\n2. Second line.\n3. Third and more", with: text))
+    }
+
     func testCapsBothSidesWithoutSplittingACharacter() {
         let text = (String(repeating: "a", count: 10) + "😀" + "b" + "😀" + String(repeating: "c", count: 10)) as NSString
         // The caret sits between "b" and the second emoji.

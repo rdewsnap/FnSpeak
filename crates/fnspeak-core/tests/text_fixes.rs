@@ -105,3 +105,11 @@ fn restarts_stay_in_code() {
     let heard = "We need to send the, we need to email the report.";
     assert!(typed_in(Style::Code, heard).contains("send the"), "{}", typed_in(Style::Code, heard));
 }
+
+#[test]
+fn a_time_heard_as_dollars_is_typed_as_a_time() {
+    assert_eq!(typed("Meet at $345 on the 12th."), "Meet at 3:45 on the 12th.");
+    assert_eq!(typed_in(Style::Code, "Meet at $345 on the 12th."), "Meet at 3:45 on the 12th.");
+    // A price stays a price.
+    assert_eq!(typed("It costs $345. Budget is $1500."), "It costs $345. Budget is $1500.");
+}
