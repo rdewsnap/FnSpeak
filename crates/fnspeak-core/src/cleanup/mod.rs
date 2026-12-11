@@ -10,6 +10,7 @@
 mod cloud;
 mod fnspeak;
 mod local;
+mod numbers;
 mod prompt;
 mod route;
 mod skip;
@@ -266,7 +267,8 @@ const MARKS: &[(&str, &[&str])] = &[
 fn marked(text: &str) -> Vec<(&'static str, &str)> {
     text.split_whitespace()
         .filter_map(|raw| {
-            let token = raw.trim_start_matches(['(', '[', '"', '“']).trim_end_matches([',', '.', '!', '?', ';', ':', ')', ']', '"', '”']);
+            let token =
+                raw.trim_start_matches(['(', '[', '"', '“', '`']).trim_end_matches([',', '.', '!', '?', ';', ':', ')', ']', '"', '”', '`']);
             let (mark, _) = MARKS.iter().find(|(mark, _)| token.starts_with(mark))?;
             let rest = &token[mark.len()..];
             let first = rest.chars().next()?;
@@ -276,9 +278,37 @@ fn marked(text: &str) -> Vec<(&'static str, &str)> {
                 "/" => first.is_alphabetic(),
                 _ => first.is_alphanumeric(),
             };
-            shaped.then_some((*mark, token))
+            // Only a command is looked for in backticks.
+            let shown = *mark == "/" || !raw.contains('`');
+            (shaped && shown).then_some((*mark, token))
         })
         .collect()
+}
+
+/// Was "slash" said in the middle of a sentence, and `word` not said as a
+/// command anywhere?
+///
+/// A command is the first thing said, and the rules have made those by the
+/// time the model sees them (see `apps::rules`). Later in a sentence "slash"
+/// is a word, but a model turns that into a command too: "Grok build slash
+/// cursor" → "Grok build /cursor". So only a "slash" that opens a sentence,
+/// with at most a lead-in before it ("okay, slash clear"), may become one.
+fn slash_mid_sentence(input: &str, word: &str) -> bool {
+    let mut mid = false;
+    for sentence in input.split_inclusive(['.', '!', '?', '\n']) {
+        let said = words(sentence);
+        let mut opening = true;
+        for (i, w) in said.iter().enumerate() {
+            if w == "slash" {
+                if opening && said.get(i + 1).is_some_and(|next| next == word) {
+                    return false;
+                }
+                mid |= !opening;
+            }
+            opening &= w == "forward" || DROPPABLE_WORDS.contains(&w.as_str());
+        }
+    }
+    mid
 }
 
 /// Commands and symbols have to come through cleanup as they went in.
@@ -302,6 +332,11 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
                 input_words.windows(2).any(|pair| (pair[0] == *cue && pair[1] == *first) || (pair[0] == *last && pair[1] == *cue))
             })
         });
+        // "/etc/hosts" and "/index.html" are paths.
+        let command = *mark == "/" && !token[1..].contains(['/', '.']);
+        if command && !kept && marked_words.first().is_some_and(|first| slash_mid_sentence(input, first)) {
+            return Err(CleanupError::Rejected(format!("made a command from the middle of a sentence: {token}")));
+        }
         if !kept && !spoken {
             return Err(CleanupError::Rejected(format!("added a symbol that wasn't said: {token}")));
         }
@@ -319,20 +354,32 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
     Ok(())
 }
 
-/// The words of a text for counting small ones: names written in code taken
-/// apart ("notifyIfChanged"), "!=" read as "not equal", contractions whole,
-/// and a phrase said twice in a row ("I do not, I do not want to") once.
-fn counted_words(text: &str) -> Vec<String> {
+/// A text with names written in code taken apart ("notifyIfChanged") and
+/// "!=" read as "not equal".
+fn code_spelled_out(text: &str) -> String {
     static CODE_NOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!=|(^|[\s(])!([A-Za-z(])").unwrap());
     static HUMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
     let text = CODE_NOT.replace_all(text, "$1 not $2").replace('’', "'");
-    let text = HUMP.replace_all(&text, "$1 $2").to_lowercase();
-    let mut said: Vec<String> =
-        text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(str::to_string).collect();
+    HUMP.replace_all(&text, "$1 $2").into_owned()
+}
+
+/// The words of a text for counting small ones, lowercase, with where each
+/// one ends: contractions whole, and a phrase said twice in a row ("I do
+/// not, I do not want to") once. Takes what [`code_spelled_out`] returns.
+fn counted_words(text: &str) -> Vec<(String, usize)> {
+    let mut said: Vec<(String, usize)> = Vec::new();
+    let mut end = 0;
+    for piece in text.split_inclusive(|c: char| !c.is_alphanumeric() && c != '\'') {
+        let word = piece.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '\'');
+        if !word.is_empty() {
+            said.push((word.to_lowercase(), end + word.len()));
+        }
+        end += piece.len();
+    }
     for n in 1..=4 {
         let mut i = 0;
         while i + 2 * n <= said.len() {
-            if said[i..i + n] == said[i + n..i + 2 * n] {
+            if said[i..i + n].iter().map(|(w, _)| w).eq(said[i + n..i + 2 * n].iter().map(|(w, _)| w)) {
                 said.drain(i..i + n);
             } else {
                 i += 1;
@@ -342,50 +389,160 @@ fn counted_words(text: &str) -> Vec<String> {
     said
 }
 
-/// "not", "don't", "dont" or "cannot".
+/// "not", "don't", "dont", "cannot", "never" and the rest. "no" is for
+/// [`negations`] to judge.
 fn is_negation(word: &str) -> bool {
     const BARE: &[&str] = &[
         "dont", "cant", "wont", "isnt", "arent", "wasnt", "werent", "doesnt", "didnt", "wouldnt", "couldnt", "shouldnt", "havent", "hasnt",
-        "hadnt",
+        "hadnt", "aint", "mustnt", "neednt",
     ];
-    matches!(word, "not" | "cannot") || word.ends_with("n't") || BARE.contains(&word)
+    matches!(word, "not" | "cannot" | "never" | "none" | "nobody" | "nothing" | "nowhere" | "neither" | "nor" | "without")
+        || word.ends_with("n't")
+        || BARE.contains(&word)
+}
+
+/// Which of a text's counted words say no to something. A spoken "no" often
+/// doesn't: it corrects ("no wait", "no, sorry") or answers ("No, it's
+/// fine"), and may go. "neither" and its "nor" are one negation, so that
+/// "neither … or" can be put right.
+fn negations(text: &str, said: &[(String, usize)]) -> Vec<usize> {
+    let mut neither = false;
+    let mut out = Vec::new();
+    for (i, (word, _)) in said.iter().enumerate() {
+        let counts = match word.as_str() {
+            "no" => no_negates(text, said, i),
+            "nor" => !neither,
+            w => is_negation(w),
+        };
+        neither |= word == "neither";
+        if counts {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Is the "no" at `i` a negation, going by the words around it?
+fn no_negates(text: &str, said: &[(String, usize)], i: usize) -> bool {
+    // What follows a "no" that corrects, and one that answers.
+    const CORRECTS: &[&str] =
+        &["wait", "sorry", "actually", "scratch", "hang", "hold", "rather", "correction", "oops", "oh", "um", "uh", "make", "no", "not"];
+    const ANSWERS: &[&str] = &[
+        "i", "i'm", "i've", "i'll", "i'd", "we", "we're", "we'll", "you", "you're", "they", "they're", "he", "he's", "she", "she's", "it",
+        "it's", "its", "that", "that's", "thats", "this", "there's", "let's", "the", "yeah", "don't", "can't", "what", "send", "just",
+        "who", "when", "where", "which", "why", "how", "well", "a", "an",
+    ];
+    const STATES: &[&str] = &["said", "say", "says", "saying", "is", "was", "or", "a"];
+    let next = said.get(i + 1).map(|(w, _)| w.as_str());
+    if next.is_some_and(|w| CORRECTS.contains(&w)) || (i > 0 && said[i - 1].0 == "oh") {
+        return false;
+    }
+    let end = said[i].1;
+    if text[end..].trim_start().chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '-') {
+        // "The answer is no."
+        let pause_before = text[..end - said[i].0.len()].trim_end().ends_with(|c: char| !c.is_alphanumeric());
+        return !pause_before && i > 0 && STATES.contains(&said[i - 1].0.as_str());
+    }
+    !next.is_some_and(|w| {
+        ANSWERS.contains(&w) || w.starts_with(|c: char| c.is_ascii_digit()) || NUMBER_WORDS[1..].contains(&w) && w != "one"
+    })
+}
+
+/// Does the "no" at `i` take back the word before it ("Iceland no Norway")?
+/// Read on its own it's a negation ("we saw no snow"), but then the word
+/// before it would still be there.
+fn no_takes_back(said: &[(String, usize)], i: usize, output: &str) -> bool {
+    const HOLDS: &[&str] =
+        &["have", "has", "had", "got", "there", "there's", "here's", "it's", "that's", "i've", "we've", "they've", "you've"];
+    let Some((before, _)) = i.checked_sub(1).map(|i| &said[i]) else { return false };
+    let small = GLUE_WORDS.contains(&before.as_str()) || DROPPABLE_WORDS.contains(&before.as_str()) || HOLDS.contains(&before.as_str());
+    !small && !words(output).contains(before)
+}
+
+/// Did the speaker correct themselves within a few words of here? Cleanup
+/// may take out what was taken back, and a correction reaches no further
+/// than the sentence or so around it.
+///
+/// Besides the cues that send a whole dictation to repair, a "no" that is
+/// no negation counts here ("three, no, four"), and "wait not three".
+fn taken_back_near(text: &str, at: std::ops::Range<usize>, output: &str) -> bool {
+    const WORDS: usize = 15;
+    let from = text[..at.start].rmatch_indices(char::is_whitespace).nth(WORDS).map_or(0, |(i, _)| i);
+    let to = text[at.end..].match_indices(char::is_whitespace).nth(WORDS).map_or(text.len(), |(i, _)| at.end + i);
+    let near = &text[from..to];
+    if needs_repair(near) {
+        return true;
+    }
+    let said = counted_words(near);
+    (1..said.len()).any(|i| match said[i].0.as_str() {
+        "no" => !no_negates(near, &said, i) || no_takes_back(&said, i, output),
+        "er" => true,
+        "not" | "it's" => said[i - 1].0 == "wait",
+        _ => false,
+    })
 }
 
 /// Small words that turn a sentence around when they go ("recheck, then
 /// notarize", "should not ship"), too small a change for the other checks to
 /// see. Each has to come out as often as it went in, or as a word that
-/// sounds the same ("then" for "than"). No "not" may appear either.
+/// sounds the same ("then" for "than"). No negation may appear either.
+///
+/// Negations of every kind ("no", "never", "without") count together, so one
+/// can be written another way ("no one" as "nobody").
 ///
 /// `taken_back`: the speaker corrected themselves, so these may go with the
-/// rest. `symbols`: the dictation may spell out punctuation or a list, where
+/// rest; a negation only if they did so near it, or `restarted` after a
+/// pause, which leaves no mark to say where. `symbols`: the dictation may spell out punctuation or a list, where
 /// "then" and "also" can turn into layout.
 fn check_small_words(
     input: &str,
     output: &str,
     taken_back: bool,
+    restarted: bool,
     symbols: bool,
     broken_off: &[String],
     alike: &dyn Fn(&str, &str) -> bool,
 ) -> Result<(), CleanupError> {
-    let (said, written) = (counted_words(input), counted_words(output));
-    let kept = counted_words(&crate::filter::without_abandoned_openers(input));
-    let given_up: Vec<String> = broken_off.iter().flat_map(|b| counted_words(b)).collect();
+    let (input, output) = (code_spelled_out(input), code_spelled_out(output));
+    let (said, written) = (counted_words(&input), counted_words(&output));
+    let opened = crate::filter::without_abandoned_openers(&input);
+    let kept = counted_words(&opened);
+    let given_up: Vec<(&str, Vec<(String, usize)>)> = broken_off.iter().map(|b| (b.as_str(), counted_words(b))).collect();
     for small in ["not", "then", "if", "also"] {
-        let is = |w: &String| if small == "not" { is_negation(w) } else { w == small };
-        let count = |list: &[String]| list.iter().filter(|w| is(w)).count();
+        let negation = small == "not";
+        let count = |text: &str, list: &[(String, usize)]| {
+            if negation {
+                negations(text, list).len()
+            } else {
+                list.iter().filter(|(w, _)| w == small).count()
+            }
+        };
         // Sound-alikes one text has more of than the other.
-        let extra = |more: &[String], less: &[String]| {
-            let others = |list: &[String]| list.iter().filter(|w| !is(w) && alike(w, small)).count();
+        let extra = |more: &[(String, usize)], less: &[(String, usize)]| {
+            let sounds = |w: &str| alike(w, small) || (negation && alike(w, "no"));
+            let others = |list: &[(String, usize)]| list.iter().filter(|(w, _)| !(negation && is_negation(w)) && sounds(w)).count();
             others(more).saturating_sub(others(less))
         };
-        if small == "not" && count(&written) > count(&said) + extra(&said, &written) {
-            return Err(CleanupError::Rejected("added a \"not\"".into()));
+        let wrote = count(&output, &written);
+        if negation && wrote > count(&input, &said) + extra(&said, &written) {
+            return Err(CleanupError::Rejected("added a negation".into()));
         }
-        if taken_back || (symbols && matches!(small, "then" | "also")) {
+        if if negation { restarted } else { taken_back || (symbols && matches!(small, "then" | "also")) } {
             continue;
         }
-        let needed = count(&said).saturating_sub(count(&given_up)).min(count(&kept));
-        if count(&written) + extra(&written, &said) < needed {
+        let gone: usize = given_up.iter().map(|(text, list)| count(text, list)).sum();
+        let mut needed = count(&input, &said).saturating_sub(gone).min(count(&opened, &kept));
+        if wrote + extra(&written, &said) >= needed {
+            continue;
+        }
+        if negation {
+            let near = |&i: &usize| {
+                let (word, end) = &said[i];
+                (word == "no" && no_takes_back(&said, i, &output)) || taken_back_near(&input, *end..*end, &output)
+            };
+            needed = needed.saturating_sub(negations(&input, &said).iter().filter(|i| near(i)).count());
+        }
+        if wrote + extra(&written, &said) < needed {
             return Err(CleanupError::Rejected(format!("dropped words nothing asked it to: {small}")));
         }
     }
@@ -459,8 +616,9 @@ fn pieced_together(word: &str, known: &HashSet<String>) -> bool {
 /// fine by dropping a word or a clause from it.
 ///
 /// It also may not add, drop or spell out a command or symbol (see
-/// [`check_marks`]), lose a "not" or an "if" (see [`check_small_words`]), or write a name from the
-/// vocabulary where the speaker said an ordinary word.
+/// [`check_marks`]), lose a "not" or an "if" (see [`check_small_words`]), change
+/// a number (see [`numbers`]), or write a name from the vocabulary where the
+/// speaker said an ordinary word.
 pub fn guardrail(input: &str, output: &str, vocabulary: &[String]) -> Result<(), CleanupError> {
     guardrail_with(input, output, vocabulary, &[], false)
 }
@@ -506,7 +664,7 @@ pub fn guardrail_after_breaks(
 
     if output.is_empty() {
         return if input_words.len() <= 3 {
-            Ok(())
+            numbers::check_numbers(input, output, vocabulary, broken_off, &alike)
         } else {
             Err(CleanupError::Rejected("empty output for a non-trivial dictation".into()))
         };
@@ -564,7 +722,8 @@ pub fn guardrail_after_breaks(
     // That says nothing about "not", "if" or "anyway".
     let taken_back = restarted || needs_repair(input);
     let symbols = skip::FORMAT_CUES.is_match(input) || skip::CODE_CUES.is_match(input);
-    check_small_words(input, output, taken_back, symbols, broken_off, &alike)?;
+    check_small_words(input, output, taken_back, restarted, symbols, broken_off, &alike)?;
+    numbers::check_numbers(input, output, vocabulary, broken_off, &alike)?;
     if !taken_back {
         // A word that became its symbol ("number 42" → "#42") was written,
         // not dropped.
@@ -734,6 +893,212 @@ mod tests {
         assert!(guardrail("I do not, I do not want to go there.", "I do not want to go there.", &[]).is_ok());
         let input = "Combine this SVG with the overall schematic. And...oh wait, not the schematic. The uh...yeah, overall schematic. And it.";
         assert!(guardrail(input, "Combine this SVG with the overall schematic. And it.", &[]).is_ok());
+    }
+
+    fn accepts(cases: &[(&str, &str)]) {
+        for (input, output) in cases {
+            let result = guardrail(input, output, &[]);
+            assert!(result.is_ok(), "{input} -> {output}: {result:?}");
+        }
+    }
+
+    fn rejects(cases: &[(&str, &str)]) {
+        for (input, output) in cases {
+            assert!(guardrail(input, output, &[]).is_err(), "let through: {input} -> {output}");
+        }
+    }
+
+    #[test]
+    fn guardrail_rejects_a_changed_number() {
+        rejects(&[
+            ("Send 25 invoices to Sam.", "Send 35 invoices to Sam."),
+            ("Send twenty five invoices to Sam.", "Send 20 invoices to Sam."),
+            ("Meet me at two thirty pm.", "Meet me at 2:13 PM."),
+            ("Upgrade to version 2.5 today.", "Upgrade to version 25 today."),
+            ("It costs three thousand dollars.", "It costs $300."),
+            ("Call five five five one two one two.", "Call 555-1213."),
+            ("One apple for Sam.", "Two apples for Sam."),
+            ("Ship it on the first.", "Ship it on the 2nd."),
+            // Said twice, so it may go once.
+            ("What are the ten best places, the ten best places in London?", "What are the best places in London?"),
+            // One number standing in for two.
+            ("Buy 5 apples and 6 pears.", "Buy 5 apples and 5 pears."),
+        ]);
+    }
+
+    #[test]
+    fn guardrail_rejects_a_dropped_or_added_number() {
+        rejects(&[
+            ("Order 12 chairs and 4 tables.", "Order 12 chairs and tables."),
+            ("Order twelve chairs and four tables.", "Order 12 chairs and tables."),
+            ("Book the room for the team.", "Book room 4 for the team."),
+            ("Meet at three in room 12.", "Meet in room 12."),
+            ("at 25", ""),
+            // A pause isn't a correction.
+            ("Order 12 chairs, then call Sam.", "Order chairs, then call Sam."),
+        ]);
+    }
+
+    #[test]
+    fn guardrail_accepts_numbers_written_another_way() {
+        accepts(&[
+            ("send twenty five invoices", "Send 25 invoices."),
+            ("send twenty-five invoices", "Send 25 invoices."),
+            ("meet at two thirty pm", "Meet at 2:30 PM."),
+            ("meet at seven oh five", "Meet at 7:05."),
+            ("meet at ten o'clock", "Meet at 10:00."),
+            ("it went up five percent", "It went up 5%."),
+            ("it costs three dollars", "It costs $3."),
+            ("it costs two dollars and fifty", "It costs $2.50."),
+            ("it costs three thousand dollars", "It costs $3,000."),
+            ("it costs five k", "It costs 5K."),
+            ("it raised one point five million", "It raised 1.5 million."),
+            ("it raised 1.5 million", "It raised $1,500,000."),
+            ("it raised five million", "It raised 5M."),
+            ("the first of May", "The 1st of May."),
+            ("on June twelfth", "On June 12."),
+            ("it takes five to ten minutes", "It takes 5-10 minutes."),
+            ("between one hundred and two hundred people", "Between 100 and 200 people."),
+            ("a hundred people", "100 people."),
+            ("call five five five one two one two", "Call 555-1212."),
+            ("call 5551212", "Call 555-1212."),
+            ("back in eighteen thirty eight", "Back in 1838."),
+            ("by twenty twenty six", "By 2026."),
+            ("by two thousand and eight", "By 2008."),
+            ("two hundred and forty chairs", "240 chairs."),
+            ("cell b two", "Cell B2."),
+            ("add two and a half cups", "Add 2.5 cups."),
+            ("add half a cup", "Add 1/2 a cup."),
+            ("give me a second", "Give me a second."),
+            ("two three five", "235"),
+            ("a ratio of point seven eight", "A ratio of 0.78."),
+            ("a ratio of point seven eight", "A ratio of .78."),
+            ("wake me at oh six fifteen", "Wake me at 0615."),
+            ("wake me at six fifteen", "Wake me at 06:15."),
+            ("patent ten comma seven eighty nine comma four fifty six", "Patent 10,789,456."),
+            ("between five and ten thousand dollars", "Between $5,000 and $10,000."),
+            ("about four hundred and twenty thousand people", "About 420,000 people."),
+            ("it was a dollar seventy nine", "It was $1.79."),
+            ("it costs fifteen percent or so", "It costs 15% or so."),
+        ]);
+    }
+
+    #[test]
+    fn guardrail_accepts_a_number_taken_back() {
+        accepts(&[
+            ("meet at three, no wait, four", "Meet at 4."),
+            ("Order 12 chairs. Scratch that, order 14 chairs.", "Order 14 chairs."),
+            // Said twice.
+            ("What are the ten best places, the ten best places in London?", "What are the 10 best places in London?"),
+            ("Give me the top 10, the top 10 of them.", "Give me the top 10 of them."),
+            ("We meet at 3 o'clock. Change it to 4 o'clock.", "We meet at 4 o'clock."),
+            ("So I was going to, I wanted to ask for 3 chairs.", "I wanted to ask for 3 chairs."),
+        ]);
+        // The new number still has to be the one that was said.
+        rejects(&[("meet at three, no wait, four", "Meet at 5.")]);
+        // A correction at one end of a dictation doesn't excuse the other.
+        let long = "Send it to Sam, no wait, Priya. After that I need you to go through the whole list with the rest of the \
+                    team and make sure that everybody has had a good look at it, then order 12 chairs.";
+        let lost = "Send it to Priya. After that I need you to go through the whole list with the rest of the team and make \
+                    sure that everybody has had a good look at it, then order chairs.";
+        rejects(&[(long, lost)]);
+    }
+
+    #[test]
+    fn guardrail_lets_list_numbers_come_and_go() {
+        accepts(&[
+            ("Three things. First the deck. Second the room.", "Three things:\n1. The deck\n2. The room"),
+            ("Three things. First the deck. Third the room.", "Three things:\n- The deck\n- The room"),
+            ("Here are two things, the deck, and the room.", "Here are two things:\n1. The deck\n2. The room"),
+        ]);
+        accepts(&[("one venum two sapphire", "1. Venum\n2. Sapphire")]);
+        // Amounts in the list are not its numbering.
+        rejects(&[("Shopping list, 12 eggs, 3 pears.", "Shopping list:\n- Eggs\n- Pears")]);
+    }
+
+    #[test]
+    fn guardrail_takes_a_number_from_the_vocabulary_or_a_sound_alike() {
+        assert!(guardrail("deploy the kubernetes cluster", "Deploy the k8s cluster.", &["k8s".into()]).is_ok());
+        accepts(&[("there are to files in the folder", "There are two files in the folder.")]);
+        rejects(&[("wait for four hours for Sam", "Wait for hours for Sam.")]);
+        let broken = ["Get twelve chairs".to_string()];
+        assert!(guardrail_after_breaks("Get twelve chairs. Call Sam.", "Call Sam.", &[], &[], false, &broken).is_ok());
+    }
+
+    #[test]
+    fn guardrail_never_loses_or_adds_any_negation() {
+        rejects(&[
+            ("There is no budget for this.", "There is budget for this."),
+            ("There is budget for this.", "There is no budget for this."),
+            ("We never ship on Friday.", "We ship on Friday."),
+            ("None of the tests pass.", "The tests pass."),
+            ("Nobody signed off on it.", "Somebody signed off on it."),
+            ("Ship it without the flag on.", "Ship it with the flag on."),
+            ("So nothing is broken.", "So something is broken."),
+            ("We have no roses left.", "We've roses left."),
+            ("Neither build passes.", "Either build passes."),
+            ("I can't make it on Friday.", "I can make it on Friday."),
+            ("I wont make it on Friday.", "I will make it on Friday."),
+            ("I think the answer is no.", "I think the answer is yes."),
+            // The cue is nowhere near it.
+            (
+                "Send it to Sam, no wait, Priya. After that I need you to go through the whole list with the rest of the team and make sure \
+                 that everybody has had a good look at it, and do not ship it.",
+                "Send it to Priya. After that I need you to go through the whole list with the rest of the team and make sure that everybody \
+                 has had a good look at it, and do ship it.",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn guardrail_does_not_take_a_spoken_no_for_a_negation() {
+        accepts(&[
+            ("Send it Tuesday, no, sorry, Wednesday.", "Send it Wednesday."),
+            ("Send it Tuesday no wait Wednesday.", "Send it Wednesday."),
+            ("No wait, send it Wednesday.", "Send it Wednesday."),
+            ("No I think it's fine.", "No, I think it's fine."),
+            ("Grab milk, eggs, no, scratch that, not eggs, bread and coffee.", "Grab milk, bread and coffee."),
+            // "no" on its own, taking back the word before it.
+            ("Order three no four chairs. Sorry, red ones.", "Order 4 red chairs."),
+            ("Sorry, it starts at count sixty four no count seventy two.", "It starts at count 72."),
+            ("Sigrid is from Iceland no Norway, sorry.", "Sigrid is from Norway."),
+            ("The florist quoted us eight hundred, sorry. No, eight fifty for the roses.", "The florist quoted us 850 for the roses."),
+            ("Newton's law, oh no his second one, sorry.", "His second one."),
+            // Said another way.
+            ("No one signed off on it.", "Nobody signed off on it."),
+            ("Neither Sam or Priya signed off.", "Neither Sam nor Priya signed off."),
+            ("I know problem solving is hard.", "I know problem solving is hard."),
+            ("It ships with no flag.", "It ships with no flag."),
+        ]);
+    }
+
+    #[test]
+    fn guardrail_rejects_a_slash_command_made_from_the_middle_of_a_sentence() {
+        rejects(&[
+            ("Grok build slash cursor", "Grok build /cursor"),
+            ("Grok build slash cursor.", "Grok build `/cursor`."),
+            ("Grok build, forward slash cursor", "Grok build /cursor"),
+            ("Use the slash command clear", "Use the /clear"),
+            ("Slash clear. Then Grok build slash cursor.", "/clear. Then Grok build /cursor."),
+        ]);
+        accepts(&[
+            // Said first, as a command is.
+            ("Slash code review", "/code-review"),
+            ("Okay, slash clear", "/clear"),
+            ("Forward slash clear", "/clear"),
+            ("That's done. Slash clear.", "That's done. /clear"),
+            // The rules wrote it.
+            ("so run /cursor again", "Run /cursor again."),
+            ("so run /cursor and slash cursor", "Run /cursor and slash cursor."),
+            // A path, and a word that isn't a command at all.
+            ("look in slash etc slash hosts", "Look in /etc/hosts."),
+            ("look in the src directory", "Look in /src."),
+            ("look at uri slash index dot html", "Look at URI /index.html."),
+            // Other marks in backticks are left to the other rules.
+            ("add the retry decorator to it", "Add the `@retry` decorator to it."),
+            ("um Grok build slash cursor", "Grok build slash cursor."),
+            ("the Grok build slash cursor thing", "The Grok build/cursor thing."),
+        ]);
     }
 
     #[test]
