@@ -72,7 +72,8 @@ pub trait Transcriber: Send {
 }
 
 /// Transcribes through the engine's pipeline, sharing its speech model and
-/// vocabulary with dictation. The lock is held for one utterance at a time.
+/// vocabulary with dictation. File-backed engines snapshot the pipeline
+/// before running the recognizer.
 pub struct PipelineTranscriber {
     pub pipeline: Arc<Mutex<Pipeline>>,
     /// Picks vocabulary hints, like the window title does for dictation:
@@ -82,12 +83,17 @@ pub struct PipelineTranscriber {
 
 impl Transcriber for PipelineTranscriber {
     fn transcribe(&mut self, audio: &[f32]) -> Result<(String, String), String> {
-        let mut pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        pipeline.transcribe_verbatim(audio, &self.context).map_err(|e| e.to_string())
+        self.transcribe_timed(audio).map(|(raw, filtered, _)| (raw, filtered))
     }
 
     fn transcribe_timed(&mut self, audio: &[f32]) -> Result<(String, String, Vec<TimedWord>), String> {
-        let mut pipeline = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shared = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pipeline = match shared.snapshot(false, false) {
+            Ok(pipeline) => pipeline,
+            // Also used with in-memory pipelines, which cannot be reopened.
+            Err(_) => return shared.transcribe_verbatim_timed(audio, &self.context).map_err(|e| e.to_string()),
+        };
+        drop(shared);
         pipeline.transcribe_verbatim_timed(audio, &self.context).map_err(|e| e.to_string())
     }
 

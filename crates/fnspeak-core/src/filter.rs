@@ -41,7 +41,7 @@ pub fn filter(text: &str) -> String {
 /// Things people tell a computer to do that the recogniser may write as a
 /// name. A list, because most words that could be a verb can be a name too
 /// ("Slack me the file").
-const INSTRUCTIONS: &[&str] = &[
+pub(crate) const INSTRUCTIONS: &[&str] = &[
     "add", "build", "check", "close", "commit", "copy", "delete", "deploy", "draft", "echo", "fetch", "find", "fix", "install", "list",
     "mark", "merge", "move", "notarize", "open", "paste", "ping", "print", "pull", "push", "read", "recheck", "remove", "rename", "review",
     "run", "send", "show", "test", "update", "write",

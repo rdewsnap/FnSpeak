@@ -106,6 +106,12 @@ impl SnippetStore {
         Self::init(Connection::open_in_memory()?)
     }
 
+    pub(crate) fn reopen(&self) -> rusqlite::Result<Self> {
+        let path = self.conn.path().filter(|path| !path.is_empty()).ok_or(rusqlite::Error::InvalidPath("snippets".into()))?;
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok(Self { conn })
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
