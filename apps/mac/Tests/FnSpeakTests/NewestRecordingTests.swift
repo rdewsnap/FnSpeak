@@ -40,4 +40,19 @@ final class NewestRecordingTests: XCTestCase {
         cards.shownNewer()
         XCTAssertNil(cards.take())
     }
+
+    func testAPrivateDictationIsOnlyTypedIntoItsOwnField() {
+        XCTAssertFalse(NewestRecording.mayType(newest: true, secure: true, sameField: false))
+        XCTAssertTrue(NewestRecording.mayType(newest: true, secure: true, sameField: true))
+        XCTAssertFalse(NewestRecording.mayType(newest: false, secure: true, sameField: false))
+        XCTAssertTrue(NewestRecording.mayType(newest: true, secure: false, sameField: false))
+        XCTAssertFalse(NewestRecording.mayType(newest: false, secure: false, sameField: false))
+    }
+
+    func testPastesCloseTogetherAreSpacedOut() {
+        let now = Date()
+        XCTAssertEqual(TextInserter.waitBeforePaste(lastPaste: nil, now: now), 0)
+        XCTAssertEqual(TextInserter.waitBeforePaste(lastPaste: now.addingTimeInterval(-0.05), now: now), 0.10, accuracy: 0.001)
+        XCTAssertEqual(TextInserter.waitBeforePaste(lastPaste: now.addingTimeInterval(-1), now: now), 0)
+    }
 }

@@ -177,6 +177,13 @@ final class DictationSafetyNet: NSObject {
         recording?.isPrivate = true
     }
 
+    /// A recording thought private at the start (an app slow to answer)
+    /// turned out not to be: kept like any other, unless what's around it is
+    /// private.
+    func dictationIsOrdinary() {
+        recording?.isPrivate = surroundings().isPrivate
+    }
+
     /// Keep the recording that's just ended until its text is there. Nil
     /// when it mustn't be kept. Looks at what has focus, so call it once the
     /// transcription is under way.

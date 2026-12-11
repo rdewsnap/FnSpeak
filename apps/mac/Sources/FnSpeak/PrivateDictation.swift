@@ -42,9 +42,11 @@ enum PrivateDictation {
     /// Known stays known. Unsure becomes ordinary only when the app answers
     /// "not a password" at the end and secure input was never seen, so a
     /// slow app doesn't cost the dictation its history.
-    static func combine(_ sofar: Privacy, _ seen: Privacy, atRelease: Bool, sawSecureInput: Bool) -> Privacy {
+    /// `inStartField`: the answer came from the field the dictation began
+    /// in; another field's "not a password" says nothing about that one.
+    static func combine(_ sofar: Privacy, _ seen: Privacy, atRelease: Bool, sawSecureInput: Bool, inStartField: Bool = true) -> Privacy {
         if sofar == .known || seen == .known || sawSecureInput { return .known }
-        if sofar == .unsure, seen == .none { return atRelease ? .none : .unsure }
+        if sofar == .unsure, seen == .none { return atRelease && inStartField ? .none : .unsure }
         return sofar == .unsure || seen == .unsure ? .unsure : .none
     }
 

@@ -82,4 +82,9 @@ final class PrivateDictationTests: XCTestCase {
         // Either read saying password is enough.
         XCTAssertEqual(ContextReader.passwordAnswer(role: (nil, slow), subrole: ("AXSecureTextField" as CFString, ok)), true)
     }
+
+    func testAnotherFieldsNoAtReleaseLeavesAnUnsureStartUnsure() {
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .none, atRelease: true, sawSecureInput: false, inStartField: false), .unsure)
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .none, atRelease: true, sawSecureInput: false, inStartField: true), .none)
+    }
 }
