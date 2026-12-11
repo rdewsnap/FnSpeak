@@ -59,9 +59,10 @@ struct DictationTab: View {
                          : "System default follows whatever macOS is using, such as AirPods when they're in. Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops.")
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("Bluetooth headphones drop to call quality while their microphone is on, and music cuts out as it starts and stops.")
-                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let note = headsetNote {
+                    Label(note, systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(Theme.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if micGranted {
@@ -90,6 +91,15 @@ struct DictationTab: View {
         .onChange(of: prefs.spareHeadsetMic) { meter.restart() }
     }
 
+    /// A plain warning when the microphone FnSpeak will use is a headset's.
+    private var headsetNote: String? {
+        let picked = prefs.microphoneId
+        let pickedIsBluetooth = !picked.isEmpty && (AudioDevices.deviceID(forUID: picked).map(AudioDevices.isBluetooth) ?? false)
+        let systemIsBluetooth = AudioDevices.systemInput().map(AudioDevices.isBluetooth) ?? false
+        return HeadsetMicNote.text(picked: !picked.isEmpty, pickedIsBluetooth: pickedIsBluetooth,
+                                   systemIsBluetooth: systemIsBluetooth, spareHeadsetMic: prefs.spareHeadsetMic)
+    }
+
     /// Connected inputs, plus the saved one if it has been unplugged.
     private var choices: [AudioInput] {
         let saved = prefs.microphoneId
@@ -112,5 +122,18 @@ private struct LevelMeterBar: View {
             }
         }
         .frame(width: 180, height: 6)
+    }
+}
+
+/// What to say when dictation would record from a Bluetooth headset's
+/// microphone. Words only: which microphone is used doesn't change.
+enum HeadsetMicNote {
+    static func text(picked: Bool, pickedIsBluetooth: Bool, systemIsBluetooth: Bool, spareHeadsetMic: Bool) -> String? {
+        let cost = "Your headphones' microphone records at call quality, so more words are misheard, and the start sound waits for them to switch over."
+        if picked {
+            return pickedIsBluetooth ? cost + " With System default, FnSpeak uses the Mac's microphone while sound keeps playing in your headphones." : nil
+        }
+        // With the switch on, FnSpeak already records from another microphone.
+        return systemIsBluetooth && !spareHeadsetMic ? cost + " Turn on the switch above to use the Mac's microphone instead." : nil
     }
 }
