@@ -249,7 +249,7 @@ fn fit_end(mut insert: String, before: &str, after: &str, style: Style) -> Strin
 /// by a full stop, question or exclamation mark, or a line break.
 fn inside_sentence(before: &str) -> bool {
     let last = before.trim_end_matches([' ', '\t', '\u{a0}']).chars().next_back();
-    last.is_some_and(|c| !matches!(c, '.' | '!' | '?' | '\n' | '\r')) && !opens_a_list_item(before)
+    last.is_some_and(|c| !matches!(c, '.' | '!' | '?' | '\n' | '\r'))
 }
 
 /// The line before the cursor is only a list marker ("- ", "2.", "b)"):
@@ -598,6 +598,9 @@ mod tests {
         }
         // After a finished line, before the next one.
         assert_eq!(fit(say, say, &ctx("1. First point.\n", "\n3. Third point.")).insert, say);
+        // Put in front of an item's text, it joins that text's sentence.
+        let c = ctx("- ", "API endpoints must authenticate.");
+        assert_eq!(fit("All new.", "All new.", &c).insert, "All new ");
         // A word after a dash inside a sentence still carries it on.
         assert_eq!(fit("The other one.", "", &ctx("I want this - ", "")).insert, "the other one.");
     }

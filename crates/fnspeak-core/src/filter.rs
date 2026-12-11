@@ -12,6 +12,7 @@
 //! Its output is also the fallback whenever the cleanup model is off, slow,
 //! or fails, so it has to be safe on its own.
 
+use crate::context::Style;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -35,17 +36,20 @@ pub fn filter(text: &str) -> String {
     let tokens = drop_stuck_tail(tokens);
     let tokens = collapse_repeats(tokens);
     let tokens = collapse_loops(tokens);
-    clock_times(&join(&tokens))
+    join(&tokens)
 }
 
 /// A dollar amount Whisper writes for a time: "three forty-five" heard as
 /// "$345". Three or four digits that read as an hour from 1 to 12 and its
-/// minutes, right after a word that sets a time ("at", "by", "until") or
-/// right before "am" or "pm".
+/// minutes.
 static MONEY_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(\d{1,2})(\d{2})\b([.,]\d)?").unwrap());
 
-/// Words right before the amount that make it a time.
-const TIME_WORDS: &[&str] = &["at", "by", "until", "till", "til", "from", "around", "before", "after"];
+/// Any dollar amount, to see whether a sentence has more than one.
+static DOLLARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\d").unwrap());
+
+/// Words right before the amount that make it a time. Not "from",
+/// "before" or "after": "from $200 to $300" is money as often as not.
+const TIME_WORDS: &[&str] = &["at", "by", "until", "till", "til", "around"];
 
 /// Words a little before it that make it a price after all: "sold at",
 /// "comes in at", "costs around".
@@ -58,8 +62,11 @@ const PRICE_WORDS: &[&str] = &[
 /// Words right after it that make it a price: "at $345 a month", "each".
 const PRICE_AFTER: &[&str] = &["a", "an", "per", "each", "apiece", "plus", "total", "off", "dollars", "bucks", "usd"];
 
-/// "Meet at $345 on the 12th." → "Meet at 3:45 on the 12th."
-pub fn clock_times(text: &str) -> String {
+/// "Meet at $345 on the 12th." → "Meet at 3:45 on the 12th." Only right
+/// after "at", "by", "until" or "around", or right before "am" or "pm", and
+/// only when nothing else in the sentence is a dollar amount. In code
+/// (`$200` is a shell or awk field) only after "at" or before "am"/"pm".
+pub fn clock_times(text: &str, style: Style) -> String {
     let word = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -70,16 +77,18 @@ pub fn clock_times(text: &str) -> String {
         if caps.get(3).is_some() || hour.starts_with('0') || !(1..=12).contains(&h) || m >= 60 {
             continue;
         }
-        let before: Vec<String> = text[..whole.start()].split_whitespace().rev().take(4).map(word).collect();
+        let head = &text[..whole.start()];
+        let before: Vec<String> = head.split_whitespace().rev().take(4).map(word).collect();
         let after: Vec<String> = text[whole.end()..].split_whitespace().take(2).map(word).collect();
-        // The word right before has to be the time word itself, with no
-        // punctuation between ("at, $345" is something else).
-        let touching = text[..whole.start()].ends_with(' ') && text[..whole.start()].trim_end().ends_with(char::is_alphabetic);
-        let set_by_word = touching && before.first().is_some_and(|w| TIME_WORDS.contains(&w.as_str()));
+        // The time word right before, with nothing between ("at, $345" is
+        // something else).
+        let touching = head.ends_with(' ') && head.trim_end().ends_with(char::is_alphabetic);
+        let led = before.first().map(String::as_str).filter(|_| touching).unwrap_or("");
         let next = after.first().map(String::as_str).unwrap_or("");
         let meridiem = matches!(next, "am" | "pm" | "a.m" | "p.m" | "o'clock");
+        let set_by_word = if style == Style::Code { led == "at" } else { TIME_WORDS.contains(&led) };
         let priced = before.iter().any(|w| PRICE_WORDS.contains(&w.as_str())) || PRICE_AFTER.contains(&next);
-        if !(set_by_word || meridiem) || priced {
+        if !(set_by_word || meridiem) || priced || DOLLARS.find_iter(sentence_around(text, whole.start())).count() > 1 {
             continue;
         }
         out.push_str(&text[last..whole.start()]);
@@ -88,6 +97,15 @@ pub fn clock_times(text: &str) -> String {
     }
     out.push_str(&text[last..]);
     out
+}
+
+/// The sentence of `text` that the byte at `at` sits in.
+fn sentence_around(text: &str, at: usize) -> &str {
+    let ends =
+        |i: usize, c: char| matches!(c, '.' | '!' | '?' | '\n') && text[i + c.len_utf8()..].chars().next().is_none_or(char::is_whitespace);
+    let start = text[..at].char_indices().rev().find(|&(i, c)| ends(i, c)).map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[at..].char_indices().find(|&(i, c)| ends(at + i, c)).map_or(text.len(), |(i, _)| at + i);
+    &text[start..end]
 }
 
 /// Things people tell a computer to do that the recogniser may write as a
@@ -1464,6 +1482,12 @@ fn says_again(later: &[String], earlier: &[String]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::context::Style;
+
+    fn clock(text: &str) -> String {
+        super::clock_times(text, Style::Professional)
+    }
+
     #[test]
     fn a_time_heard_as_dollars_is_typed_as_a_time() {
         for (heard, want) in [
@@ -1471,13 +1495,15 @@ mod tests {
             ("Can you call me by $1130?", "Can you call me by 11:30?"),
             ("We start at $930 am.", "We start at 9:30 am."),
             ("Pick it up $245 pm tomorrow.", "Pick it up 2:45 pm tomorrow."),
-            ("It runs from $1015 until $1145.", "It runs from 10:15 until 11:45."),
+            ("Hold it until $1145. It costs $20.", "Hold it until 11:45. It costs $20."),
             ("Around $600 works.", "Around 6:00 works."),
             ("Dinner is $730 p.m.", "Dinner is 7:30 p.m."),
         ] {
-            assert_eq!(super::clock_times(heard), want, "{heard:?}");
-            assert_eq!(super::filter(heard), want, "{heard:?}");
+            assert_eq!(clock(heard), want, "{heard:?}");
         }
+        // In a coding app only after "at" or before "am" or "pm": the real case.
+        assert_eq!(super::clock_times("Meet at $345 on the 12th.", Style::Code), "Meet at 3:45 on the 12th.");
+        assert_eq!(super::clock_times("Ship it by $930 am.", Style::Code), "Ship it by 9:30 am.");
     }
 
     #[test]
@@ -1499,8 +1525,17 @@ mod tests {
             "Meet at $12345.",
             "Spent around $450 on it.",
             "We got $345 back.",
+            // Review cases: a range, a running total, two amounts at once.
+            "We went from $200 to $300.",
+            "After $500 in fees it's gone.",
+            "It went from $100 at noon to $300 by $400.",
+            "Before $900 we were fine.",
         ] {
-            assert_eq!(super::clock_times(kept), kept, "{kept:?}");
+            assert_eq!(clock(kept), kept, "{kept:?}");
+        }
+        // awk and shell fields in a coding app.
+        for code in ["Print columns from $200 to $300", "Print $1 by $200", "Echo it until $345"] {
+            assert_eq!(super::clock_times(code, Style::Code), code, "{code:?}");
         }
     }
 

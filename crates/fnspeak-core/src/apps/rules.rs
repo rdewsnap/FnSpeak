@@ -228,19 +228,26 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
     if p.slash.is_empty() && p.slash_any.is_none() {
         return None;
     }
-    let args = |from: usize| toks[from..].iter().map(Tok::raw).collect::<Vec<_>>().join(" ");
+    // What follows a command, with any path in it written as one.
+    let args = |from: usize| {
+        if p.has("files") {
+            with_paths(&toks[from..])
+        } else {
+            toks[from..].iter().map(Tok::raw).collect::<Vec<_>>().join(" ")
+        }
+    };
     let finish = |command: &str, from: usize| strip_sentence_end(&format!("{command} {}", args(from))).to_string();
+    // "slash tmp slash logs" is a path, not the command "/tmp". A command
+    // the app has comes first: "slash review slash tmp slash logs".
+    let path = p.has("files") && spoken_path(toks, 0).is_some();
 
-    // "slash tmp slash logs" is a path, not the command "/tmp".
-    if p.has("files") && spoken_path(toks, 0).is_some() {
-        return None;
-    }
     // The speech model sometimes writes the slash itself.
     let first = toks[0].word.as_str();
     if let Some(name) = first.strip_prefix('/').filter(|n| n.chars().next().is_some_and(char::is_alphabetic)) {
         let known = p.slash.iter().find(|c| c.write[1..].eq_ignore_ascii_case(name) && position_ok(c.position, ctx));
         return match (known, p.slash_any) {
             (Some(c), _) => Some(finish(&c.write, 1)),
+            (None, _) if path => None,
             (None, Some(position)) if position_ok(position, ctx) => Some(finish(&first.to_lowercase(), 1)),
             _ => None,
         };
@@ -259,6 +266,9 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
     if let Some(c) = known {
         return Some(finish(&c.write, start + c.words.len()));
     }
+    if path {
+        return None;
+    }
     let position = p.slash_any?;
     let name = rest.first()?;
     // Unknown commands are one word, and the whole thing is short: a
@@ -270,35 +280,37 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
 }
 
 /// Top folders of a Mac or Linux disk that a path said without its first
-/// "slash" still starts from: the speech model often drops that one.
-const ROOT_FOLDERS: &[&str] = &["tmp", "etc", "usr", "var", "opt", "bin", "sbin", "mnt", "srv", "proc", "volumes"];
+/// "slash" still starts from: the speech model often drops that one. Not
+/// ones that are also words people say about code ("var", "bin").
+const ROOT_FOLDERS: &[&str] = &["tmp", "etc", "usr", "opt", "sbin", "mnt", "volumes"];
 
 /// "slash tmp slash logs" → "/tmp/logs": path parts joined by "slash", at
 /// least two of them. Starts from a "slash", a part the speech model wrote
 /// with its slash ("/tmp"), or a top folder of the disk ("tmp slash logs").
-/// A relative pair ("src slash main") may be prose and is left alone.
-/// Returns the words used.
+/// A relative pair ("src slash main"), numbers ("12 slash 11") and
+/// anything run on from a link or a number are left alone. Returns the
+/// words used.
 fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
+    // A run starts a phrase: not straight after a number, a link or a file
+    // name it would hang off ("example.com slash api").
+    if let Some(prev) = i.checked_sub(1).map(|k| &toks[k]) {
+        if prev.trail.is_empty() && !prev.is_alphabetic() {
+            return None;
+        }
+    }
     let slash_at = |j: usize| match toks.get(j).map(Tok::low).as_deref() {
         Some("slash") => 1,
         Some("forward") if toks[j].trail.is_empty() && toks.get(j + 1).is_some_and(|t| t.low() == "slash") => 2,
         _ => 0,
     };
-    let part = |j: usize| {
-        toks.get(j).filter(|t| {
-            t.lead.is_empty()
-                && t.word.chars().next().is_some_and(char::is_alphanumeric)
-                && t.word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                && !t.is_stop()
-                && t.low() != "slash"
-        })
+    let shaped = |w: &str| {
+        w.chars().next().is_some_and(char::is_alphanumeric)
+            && w.chars().any(char::is_alphabetic)
+            && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
     };
+    let part = |j: usize| toks.get(j).filter(|t| t.lead.is_empty() && shaped(&t.word) && !t.is_stop() && t.low() != "slash");
     let said_slash = slash_at(i);
-    let written = toks.get(i).and_then(|t| t.word.strip_prefix('/')).filter(|rest| {
-        toks[i].lead.is_empty()
-            && rest.chars().next().is_some_and(char::is_alphanumeric)
-            && rest.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    });
+    let written = toks.get(i).and_then(|t| t.word.strip_prefix('/')).filter(|rest| toks[i].lead.is_empty() && shaped(rest));
     let mut parts: Vec<String> = Vec::new();
     let mut j = i;
     if let Some(rest) = written {
@@ -308,9 +320,16 @@ fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
             return None;
         }
         j += said_slash;
-        parts.push(part(j)?.word.clone());
+        let first = part(j)?;
+        // A capital Whisper gave a top folder for starting the sentence goes.
+        let low = first.low();
+        let only_first = first.word.chars().skip(1).all(|c| !c.is_uppercase());
+        parts.push(if ROOT_FOLDERS.contains(&low.as_str()) && only_first { low } else { first.word.clone() });
     }
     let rooted = written.is_some() || said_slash > 0;
+    if !rooted && !ROOT_FOLDERS.contains(&parts[0].as_str()) {
+        return None;
+    }
     loop {
         if !toks[j].trail.is_empty() {
             break;
@@ -319,19 +338,28 @@ fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
         if n == 0 || !toks[j + n].trail.is_empty() {
             break;
         }
-        let Some(next) = part(j + 1 + n) else { break };
+        // Without a spoken first slash, only plain lower-case folder names.
+        let Some(next) = part(j + 1 + n).filter(|t| rooted || !t.word.chars().any(char::is_uppercase)) else { break };
         parts.push(next.word.clone());
         j += 1 + n;
     }
-    // A capital only there because the sentence started goes.
-    let first = parts[0].to_lowercase();
-    if parts[0].chars().skip(1).all(|c| !c.is_uppercase()) {
-        parts[0] = first.clone();
+    (parts.len() >= 2).then(|| (j + 1 - i, format!("/{}", parts.join("/"))))
+}
+
+/// `toks` as text, with each spoken path written as one.
+fn with_paths(toks: &[Tok]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if let Some((used, path)) = spoken_path(toks, i) {
+            out.push(format!("{}{path}{}", toks[i].lead, toks[i + used - 1].trail));
+            i += used;
+        } else {
+            out.push(toks[i].raw());
+            i += 1;
+        }
     }
-    if parts.len() < 2 || (!rooted && !ROOT_FOLDERS.contains(&first.as_str())) {
-        return None;
-    }
-    Some((j + 1 - i, format!("/{}", parts.join("/"))))
+    out.join(" ")
 }
 
 /// "--no-verify" from "dash dash no verify", "--save-dev" from "dash dash

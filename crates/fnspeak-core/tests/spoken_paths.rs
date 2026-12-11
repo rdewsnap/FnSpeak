@@ -51,3 +51,32 @@ fn prose_and_commands_stay_as_they_were() {
     // Mail is prose.
     assert_eq!(typed("com.apple.mail", "", "slash tmp slash logs"), "slash tmp slash logs");
 }
+
+// Review cases.
+#[test]
+fn a_known_command_comes_before_a_path() {
+    assert_eq!(typed(T3, "", "Slash review slash tmp slash logs."), "/review /tmp/logs");
+    assert_eq!(typed(T3, "", "/review slash tmp slash logs"), "/review /tmp/logs");
+}
+
+#[test]
+fn prose_numbers_and_links_are_not_paths() {
+    for heard in [
+        "Compare var slash let declarations.",
+        "12 slash 11 slash 2026",
+        "It's due 12 slash 11 slash 2026.",
+        "Call https://example.com slash api slash v1 next.",
+        "See example.com slash api slash v1",
+        "Use tmp slash Logs",
+    ] {
+        assert_eq!(typed(T3, "", heard), heard, "{heard:?}");
+    }
+}
+
+#[test]
+fn a_written_part_keeps_its_case() {
+    assert_eq!(typed(T3, "", "/Users slash Shared"), "/Users/Shared");
+    assert_eq!(typed(T3, "", "Look in slash Users slash Shared slash Notes."), "Look in /Users/Shared/Notes.");
+    // Whisper's sentence capital on a top folder goes.
+    assert_eq!(typed(T3, "", "Tmp slash logs"), "/tmp/logs");
+}

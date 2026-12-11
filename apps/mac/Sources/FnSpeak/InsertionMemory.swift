@@ -48,8 +48,8 @@ enum InsertionMemory {
         guard let last, matches(last, appId: appId, now: Date()),
               let field = ContextReader.focusedTextElement(), CFEqual(last.field, field),
               let value = ContextReader.value(of: field),
-              let selection = ContextReader.selection(in: field), selection.length == 0 else { return false }
-        return ContextReader.around(value as NSString, selection: selection).0.hasSuffix(last.text)
+              let caret = ContextReader.caretReading(in: field, text: value as NSString), caret.sure, caret.range.length == 0 else { return false }
+        return ContextReader.around(value as NSString, selection: caret.range).0.hasSuffix(last.text)
     }
 
     /// Same app, recent, and not FnSpeak's own windows (the notes bar

@@ -34,38 +34,57 @@ enum ContextReader {
         guard prefs.readFocusedField else { return context }
         guard let focused = focusedTextElement(), let value = value(of: focused) else { return context }
         let text = value as NSString
-        let selection = selection(in: focused, text: text) ?? NSRange(location: text.length, length: 0)
-        (context.textBefore, context.textAfter) = around(text, selection: selection)
-        // With something selected, the full stop isn't right before what gets replaced.
-        if selection.length == 0 { context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused) }
+        let caret = caretReading(in: focused, text: text) ?? Caret(range: NSRange(location: text.length, length: 0), sure: true)
+        (context.textBefore, context.textAfter) = around(text, selection: caret.range)
+        // With something selected, the full stop isn't right before what
+        // gets replaced; with the caret unsure, it may not be either.
+        if caret.range.length == 0, caret.sure {
+            context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused)
+        }
         context.screenNames = ScreenNames.near(focused)
         return context
     }
+
+    /// Where the caret is, and whether that's certain.
+    struct Caret: Equatable {
+        var range: NSRange
+        /// False when the reading could be a line break off: then nothing
+        /// may be replaced on the strength of it.
+        var sure: Bool
+    }
+
+    /// The longest text asked of an app to line the caret up. Bigger
+    /// fields keep the caret as the app reports it, marked unsure.
+    static let lineUpLimit = 20_000
 
     /// Chromium (Chrome, Electron apps) counts the caret in a rich text box
     /// without the line breaks between its paragraphs, while the value it
     /// reports has them: on the third line the caret reads two characters
     /// early, splitting "ship|." from its full stop. Its own text up to the
-    /// caret uses the same count, so lining that up with the value finds
-    /// where the caret really is. Nil when the two already agree.
-    static func realigned(_ selection: NSRange, in text: NSString, of element: AXUIElement) -> NSRange? {
-        let breaks = CharacterSet.newlines
-        guard selection.location > 0, selection.location <= 20_000, text.rangeOfCharacter(from: breaks).location != NSNotFound else { return nil }
-        func offset(_ location: Int) -> Int? {
-            var range = CFRange(location: 0, length: location)
-            guard let param = AXValueCreate(.cfRange, &range),
-                  let prefix = AXCalls.copy(element, kAXStringForRangeParameterizedAttribute, for: param) as? String else { return nil }
+    /// caret (`prefix`, asked for by length) uses the same count, so lining
+    /// that up with the value finds where the caret really is. The end of
+    /// one line and the start of the next read the same in that count:
+    /// such a caret is put at the end of the line and marked unsure.
+    static func realign(_ selection: NSRange, in text: NSString, prefix: (Int) -> String?) -> Caret {
+        guard text.rangeOfCharacter(from: .newlines).location != NSNotFound else { return Caret(range: selection, sure: true) }
+        func offset(_ location: Int) -> (Int, Bool)? {
+            if location == 0 { return (0, true) }
+            guard location <= lineUpLimit, let prefix = prefix(location) else { return nil }
             return lineUp(prefix as NSString, with: text)
         }
-        guard let start = offset(selection.location) else { return nil }
-        let end = selection.length == 0 ? start : offset(selection.location + selection.length)
-        guard let end, end >= start, start != selection.location || end != selection.location + selection.length else { return nil }
-        return NSRange(location: start, length: end - start)
+        guard let (start, startSure) = offset(selection.location) else { return Caret(range: selection, sure: false) }
+        guard selection.length > 0 else { return Caret(range: NSRange(location: start, length: 0), sure: startSure) }
+        guard let (end, endSure) = offset(selection.location + selection.length), end >= start else {
+            return Caret(range: NSRange(location: start, length: min(selection.length, max(0, text.length - start))), sure: false)
+        }
+        return Caret(range: NSRange(location: start, length: end - start), sure: startSure && endSure)
     }
 
     /// Where `prefix` ends in `text`, when `text` starts with it give or take
-    /// line breaks that `prefix` leaves out. Nil when they differ otherwise.
-    static func lineUp(_ prefix: NSString, with text: NSString) -> Int? {
+    /// line breaks that `prefix` leaves out, and whether a line break right
+    /// there leaves it unsure which side the caret is on. Nil when the two
+    /// differ otherwise.
+    static func lineUp(_ prefix: NSString, with text: NSString) -> (Int, Bool)? {
         let isBreak = { (unit: unichar) in unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029 }
         var at = 0
         for index in 0..<prefix.length {
@@ -74,8 +93,25 @@ enum ContextReader {
             guard at < text.length, text.character(at: at) == unit else { return nil }
             at += 1
         }
-        return at
+        return (at, at >= text.length || !isBreak(text.character(at: at)))
     }
+
+    /// Apps built on Chromium, known by the framework they ship. Native
+    /// fields count the caret the way their value reads.
+    static func isChromium(pid: pid_t) -> Bool {
+        if let known = chromiumApps[pid] { return known }
+        let frameworks = NSRunningApplication(processIdentifier: pid)?.bundleURL?.appendingPathComponent("Contents/Frameworks")
+        let names = frameworks.flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path) } ?? []
+        let found = names.contains { name in
+            name == "Electron Framework.framework"
+                || (name.hasSuffix(".framework")
+                    && FileManager.default.fileExists(atPath: frameworks!.appendingPathComponent(name).appendingPathComponent("Resources/chrome_100_percent.pak").path))
+        }
+        chromiumApps[pid] = found
+        return found
+    }
+
+    private static var chromiumApps: [pid_t: Bool] = [:]
 
     /// The text before the selection and after it, capped so huge documents
     /// stay cheap (the core trims the text before further, and only looks
@@ -141,12 +177,22 @@ enum ContextReader {
     /// The selection, or the caret as an empty one, in UTF-16 units of the
     /// field's value (`text`, read here when not given).
     static func selection(in element: AXUIElement, text: NSString? = nil) -> NSRange? {
+        caretReading(in: element, text: text)?.range
+    }
+
+    /// The selection, and whether it is certain (see `realign`).
+    static func caretReading(in element: AXUIElement, text: NSString? = nil) -> Caret? {
         guard let raw = copy(element, kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
         var range = CFRange()
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
         let selection = NSRange(location: max(range.location, 0), length: max(range.length, 0))
-        guard let text = text ?? value(of: element).map({ $0 as NSString }) else { return selection }
-        return realigned(selection, in: text, of: element) ?? selection
+        guard let pid = AXCalls.pid(of: element), isChromium(pid: pid),
+              let text = text ?? value(of: element).map({ $0 as NSString }) else { return Caret(range: selection, sure: true) }
+        return realign(selection, in: text) { length in
+            var range = CFRange(location: 0, length: length)
+            guard let param = AXValueCreate(.cfRange, &range) else { return nil }
+            return AXCalls.copy(element, kAXStringForRangeParameterizedAttribute, for: param) as? String
+        }
     }
 
     private static func copy(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
