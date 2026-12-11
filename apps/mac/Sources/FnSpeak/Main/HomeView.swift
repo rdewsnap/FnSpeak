@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import AppKit
 import AVFoundation
 import SwiftUI
 
@@ -299,6 +300,13 @@ struct HomeView: View {
                 Text("Recent").font(Theme.Fonts.heading)
                 Spacer()
                 if !recent.isEmpty {
+                    // The same action as the menu bar's "Paste last
+                    // dictation again", where few people look for it.
+                    Button { PasteLastFromWindow.run() } label: {
+                        Label("Paste last again", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(KitButtonStyle(kind: .quiet, size: .small))
+                    .help("Go back to the app you were in and type your last dictation there again")
                     Button("See all") { SettingsRouter.shared.tab = .history }
                         .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
                 }
@@ -392,5 +400,30 @@ private struct StatTile: View {
                 Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+/// "Paste last dictation again" from the main window. FnSpeak is in front
+/// then, so step aside first and type into the app that comes forward.
+enum PasteLastFromWindow {
+    static func run() {
+        guard let delegate = NSApp.delegate as? AppDelegate else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        var observer: NSObjectProtocol?
+        var done = false
+        let paste = {
+            guard !done else { return }
+            done = true
+            if let observer { center.removeObserver(observer) }
+            delegate.pasteLastDictation()
+        }
+        observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { paste() }
+        }
+        NSApp.hide(nil)
+        // Nothing came forward: paste anyway, which offers the text to copy
+        // when there's no text box to type into.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { paste() }
     }
 }
