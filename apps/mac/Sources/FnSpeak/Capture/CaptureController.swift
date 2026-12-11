@@ -91,7 +91,7 @@ final class CaptureController {
 
     /// A dictation is starting with `context`. Decides whether it's captured.
     func dictationStarting(context: Context) {
-        let skip = skipNow(appId: context.appId)
+        let skip = skipNow(appId: context.appId, privateInput: context.secure)
         let before = watched?.id
         // The user moved on from the last one: look at it one more time.
         watcher.finish { [weak self] in
@@ -100,7 +100,7 @@ final class CaptureController {
         }
         pending = nil
         if let skip {
-            if skip != .paused { Log.debug("Capture: skipped (\(skip.rawValue))") }
+            if skip != .paused, skip != .secureInput { Log.debug("Capture: skipped (\(skip.rawValue))") }
             // Nor do flags and notes.
             last = nil
             return
@@ -116,8 +116,8 @@ final class CaptureController {
         self.pending = nil
         // Checked again: focus can move into a password field or another app
         // while talking, and capture can be paused meanwhile.
-        if let skip = skipNow(appId: context.appId) ?? skipNow(appId: Self.readFrontmostApp() ?? context.appId) {
-            if skip != .paused { Log.debug("Capture: dropped at the end (\(skip.rawValue))") }
+        if let skip = skipNow(appId: context.appId, privateInput: context.secure) ?? skipNow(appId: Self.readFrontmostApp() ?? context.appId) {
+            if skip != .paused, skip != .secureInput { Log.debug("Capture: dropped at the end (\(skip.rawValue))") }
             last = nil
             return
         }
@@ -152,18 +152,18 @@ final class CaptureController {
     }
 
     /// Why a dictation into `appId`, with what has focus now, isn't captured.
-    private func skipNow(appId: String) -> CaptureRules.Skip? {
+    private func skipNow(appId: String, privateInput: Bool = false) -> CaptureRules.Skip? {
         let focused = Self.readFocusedRoles()
         return CaptureRules.skip(appId: appId, focusedRole: focused.role, focusedSubrole: focused.subrole,
                                  paused: settings.paused, excludedFromDictation: Preferences.shared.excludedApps,
-                                 excludedFromCapture: settings.excludedApps)
+                                 excludedFromCapture: settings.excludedApps, privateInput: privateInput || SecureInput.isOn)
     }
 
     func dictationFailed(_ error: Error, audio: [Float], context: Context) {
         _ = captureTakeDetails()
         guard let pending else { return }
         self.pending = nil
-        if skipNow(appId: context.appId) != nil {
+        if skipNow(appId: context.appId, privateInput: context.secure) != nil {
             last = nil
             return
         }

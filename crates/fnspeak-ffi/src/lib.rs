@@ -275,6 +275,16 @@ pub struct Context {
     /// FnSpeak Cloud.
     #[uniffi(default)]
     pub screen_names: Vec<String>,
+    /// Said into a password field or while an app held secure input: the
+    /// text comes back to be typed, but nothing of it is kept (no history,
+    /// no vocabulary usage).
+    #[uniffi(default)]
+    pub secure: bool,
+    /// With `secure`: the app didn't say whether it's a password field, so
+    /// it's only suspected. Kept nowhere all the same, but with no speech
+    /// model here it may go to FnSpeak Cloud, marked private.
+    #[uniffi(default)]
+    pub secure_unsure: bool,
 }
 
 /// A dictation the shell typed, for carrying it on in the next one.
@@ -290,6 +300,17 @@ pub struct LastInsert {
 /// last dictation's. They stay on this computer: a dictation whose speech
 /// or cleanup goes to a server (FnSpeak Cloud, the user's own key) gets
 /// none, since the vocabulary goes with the request.
+/// The core's context for a dictation, and whether it's known private and so
+/// only ever done here. One only suspected private (`secure_unsure`) may go
+/// to FnSpeak Cloud, marked private, when there's no speech model here.
+fn dictation_context(context: Context, local_speech: bool) -> (DictationContext, bool) {
+    let may_use_host = context.secure && context.secure_unsure && !local_speech;
+    let local_only = context.secure && !may_use_host;
+    let mut ctx = DictationContext::from(context);
+    ctx.secure_may_use_host = may_use_host;
+    (ctx, local_only)
+}
+
 fn note_screen_names(p: &mut Pipeline, context: &Context) {
     let remote = p.uses_host() || p.mode == CleanupMode::Cloud;
     let names = if remote { &[][..] } else { &context.screen_names[..] };
@@ -307,6 +328,8 @@ impl From<Context> for DictationContext {
             text_after: c.text_after,
             last_insert: c.last_insert.map(|l| fnspeak_core::context::LastInsert { text: l.text, age_ms: l.age_ms }),
             style: c.style.map(Style::from),
+            secure: c.secure,
+            secure_may_use_host: false,
         }
     }
 }
@@ -544,6 +567,15 @@ pub struct WordPackInfo {
 
 /// The platform this build is: `macos`, `ios` or `windows`. Its column of
 /// the word pack matrix is the one applied here.
+/// Whether the computer has any network at all. While it has none,
+/// FnSpeak Cloud dictations go to this computer at once (reason `offline`)
+/// instead of waiting out the connection timeouts. A slow network is not
+/// "none": leave this true for that. Never called, it stays true.
+#[uniffi::export]
+pub fn set_network_available(available: bool) {
+    fnspeak_core::hosted::set_network_down(!available);
+}
+
 #[uniffi::export]
 pub fn word_pack_platform() -> String {
     PACK_PLATFORM.into()
@@ -742,6 +774,11 @@ pub fn check_snippet_trigger(trigger: String) -> Option<String> {
 struct Recording {
     watch: Arc<SpeechWatch>,
     work: Mutex<Option<(DictationSession, Pipeline, bool)>>,
+    /// Private from the start (`Context::secure`), or set by
+    /// `keep_dictation_private` while audio may still be pushing.
+    private: AtomicBool,
+    /// Known private when it began: only ever done on this computer.
+    local_only: bool,
 }
 
 #[derive(uniffi::Object)]
@@ -887,7 +924,8 @@ impl FnSpeakEngine {
         }
         let (mut p, local_speech) = snapshot;
         note_screen_names(&mut p, &context);
-        p.dictate(&audio, &context.into()).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, &p, e))
+        let (ctx, local_only) = dictation_context(context, local_speech);
+        p.dictate(&audio, &ctx).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
     }
 
     /// Whether a speech model is loaded on this computer.
@@ -903,8 +941,15 @@ impl FnSpeakEngine {
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
         let (mut p, local_speech) = self.dictation_pipeline()?;
         note_screen_names(&mut p, &context);
-        let session = p.begin_dictation(&context.into()).map_err(dictation_err)?;
-        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))) });
+        let secure = context.secure;
+        let (ctx, local_only) = dictation_context(context, local_speech);
+        let session = p.begin_dictation(&ctx).map_err(dictation_err)?;
+        let recording = Arc::new(Recording {
+            watch: session.watch(),
+            work: Mutex::new(Some((session, p, local_speech))),
+            private: AtomicBool::new(secure),
+            local_only,
+        });
         let previous = {
             let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
             if self.shutting_down.load(Ordering::SeqCst) {
@@ -960,6 +1005,15 @@ impl FnSpeakEngine {
         session.push(p, &samples).map_err(dictation_err)
     }
 
+    /// Keep nothing of the running dictation, typed or not: it turned out
+    /// to be near a password after it began. Never blocks; call it before
+    /// `finish_dictation`.
+    pub fn keep_dictation_private(&self) {
+        if let Some(recording) = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            recording.private.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Transcribe the rest of the running dictation and clean it up.
     pub fn finish_dictation(&self) -> Result<Dictation, FnSpeakError> {
         let (recording, (previous, _done)) = {
@@ -971,8 +1025,12 @@ impl FnSpeakEngine {
         if let Some(previous) = previous {
             let _ = previous.recv();
         }
-        let (session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
-        session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, &p, e))
+        let (mut session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
+        if recording.private.load(Ordering::SeqCst) {
+            session.keep_private();
+        }
+        let local_only = recording.local_only;
+        session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
     }
 
     /// Throw away the running dictation, if any.
@@ -2123,14 +2181,22 @@ impl FnSpeakEngine {
     /// A failed dictation. Without a speech model here, a speech-to-text
     /// failure can only be the stand-in after FnSpeak Cloud couldn't take
     /// it: say why Cloud couldn't.
-    fn dictation_failed(local_speech: bool, p: &Pipeline, e: fnspeak_core::pipeline::PipelineError) -> FnSpeakError {
+    fn dictation_failed(local_speech: bool, local_only: bool, p: &Pipeline, e: fnspeak_core::pipeline::PipelineError) -> FnSpeakError {
         if local_speech || !matches!(e, fnspeak_core::pipeline::PipelineError::Stt(_)) {
             return dictation_err(e);
+        }
+        // A password is only ever done here, and there's no model to do it.
+        if local_only {
+            return FnSpeakError::NeedsSpeechModel(SECURE_FIELD.into());
         }
         let why = p.hosted.as_ref().filter(|_| p.uses_host()).map(|h| h.last_failure().map_or("offline", |f| f.code()));
         FnSpeakError::NeedsSpeechModel(why.unwrap_or(NO_CLOUD).into())
     }
 }
+
+/// `NeedsSpeechModel` for a password-field dictation with no speech model
+/// here: it never goes to FnSpeak Cloud.
+const SECURE_FIELD: &str = "secure_field";
 
 const SUMMARY_FAILED: &str = "the transcript is saved, but the summary couldn't be written. Try Summarize again.";
 
@@ -2334,6 +2400,15 @@ impl FnSpeakEngine {
 mod tests {
     use super::*;
 
+    /// Engine dictations go through the capture tap, which is one per
+    /// process: with capture on, they take turns with its tests.
+    fn tap_turn() -> Option<std::sync::MutexGuard<'static, ()>> {
+        #[cfg(feature = "capture")]
+        return Some(crate::capture::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        #[cfg(not(feature = "capture"))]
+        None
+    }
+
     fn context() -> Context {
         Context {
             app_id: String::new(),
@@ -2345,11 +2420,41 @@ mod tests {
             text_after: String::new(),
             last_insert: None,
             screen_names: Vec::new(),
+            secure: false,
+            secure_unsure: false,
         }
     }
 
     #[test]
+    fn a_dictation_kept_private_is_typed_but_not_in_history() {
+        let _tap = tap_turn();
+        let (engine, dir) = cloud_only("private", Mode::FilterOnly);
+        engine.pipeline.lock().unwrap().set_stt(Box::new(FixedTranscript("Ship the build.".into())));
+        engine.local_speech.store(true, Ordering::SeqCst);
+        let audio: Vec<_> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect();
+
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+        assert_eq!(engine.finish_dictation().unwrap().raw, "Ship the build.");
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1);
+
+        // Found out at the end.
+        engine.begin_dictation(context()).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+        engine.keep_dictation_private();
+        assert_eq!(engine.finish_dictation().unwrap().raw, "Ship the build.");
+        // Known at the start, whole clip.
+        let mut secure = context();
+        secure.secure = true;
+        assert_eq!(engine.dictate(audio, secure).unwrap().raw, "Ship the build.");
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn live_text_follows_the_running_dictation() {
+        let _tap = tap_turn();
         let dir = std::env::temp_dir().join(format!("fnspeak-ffi-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let engine = FnSpeakEngine::text_only(dir.display().to_string()).unwrap();
@@ -2441,6 +2546,7 @@ mod tests {
 
     #[test]
     fn engine_remains_available_while_finishing_a_dictation() {
+        let _tap = tap_turn();
         use std::time::Duration;
 
         let (engine, dir) = cloud_only("lock-contention", Mode::FilterOnly);
@@ -2602,6 +2708,7 @@ mod tests {
 
     #[test]
     fn without_cloud_a_dictation_fails_at_once() {
+        let _tap = tap_turn();
         let (engine, dir) = cloud_only("no-cloud", Mode::FilterOnly);
         let started = std::time::Instant::now();
         assert_eq!(needs_model(engine.dictate(speech(), context())), NO_CLOUD);
@@ -2615,6 +2722,7 @@ mod tests {
 
     #[test]
     fn cloud_out_of_reach_says_so_instead_of_an_empty_transcript() {
+        let _tap = tap_turn();
         let (engine, dir) = cloud_only("offline", Mode::Cloud);
         engine
             .set_cloud_dictation(Some(CloudDictation { server_url: "http://127.0.0.1:9".into(), token: "fst_test".into() }))
@@ -2629,7 +2737,57 @@ mod tests {
     }
 
     #[test]
+    fn a_password_with_no_speech_model_here_is_not_sent_to_the_cloud() {
+        let _tap = tap_turn();
+        let (engine, dir) = cloud_only("secure-no-model", Mode::Cloud);
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        let url = fake_cloud(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            r#"{"text":"Sent.","raw":"sent","cleaned":true}"#
+        });
+        engine.set_cloud_dictation(Some(CloudDictation { server_url: url, token: "fst_test".into() })).unwrap();
+        let mut secure = context();
+        secure.secure = true;
+        assert_eq!(needs_model(engine.dictate(speech(), secure.clone())), SECURE_FIELD);
+        engine.begin_dictation(secure).unwrap();
+        engine.push_audio(speech()).unwrap();
+        assert_eq!(needs_model(engine.finish_dictation()), SECURE_FIELD);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing reached the server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unsure_password_with_no_speech_model_here_goes_to_the_cloud_marked_private() {
+        let _tap = tap_turn();
+        let (engine, dir) = cloud_only("unsure-no-model", Mode::Cloud);
+        let url = fake_cloud(|| r#"{"text":"Sent.","raw":"sent","cleaned":true}"#);
+        engine.set_cloud_dictation(Some(CloudDictation { server_url: url, token: "fst_test".into() })).unwrap();
+        let mut unsure = context();
+        unsure.secure = true;
+        unsure.secure_unsure = true;
+        assert_eq!(engine.dictate(speech(), unsure.clone()).unwrap().text, "Sent.");
+        engine.begin_dictation(unsure).unwrap();
+        engine.push_audio(speech()).unwrap();
+        assert_eq!(engine.finish_dictation().unwrap().text, "Sent.");
+        assert!(engine.history(None, 10).unwrap().is_empty(), "kept nowhere");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unsure_password_with_a_speech_model_here_stays_here() {
+        let (ctx, local_only) = dictation_context(Context { secure: true, secure_unsure: true, ..context() }, true);
+        assert!(local_only && !ctx.secure_may_use_host);
+        let (ctx, local_only) = dictation_context(Context { secure: true, secure_unsure: true, ..context() }, false);
+        assert!(!local_only && ctx.secure && ctx.secure_may_use_host);
+        let (ctx, local_only) = dictation_context(Context { secure: true, ..context() }, false);
+        assert!(local_only && !ctx.secure_may_use_host, "known private never goes");
+    }
+
+    #[test]
     fn cloud_dictates_with_no_speech_model_and_keeps_history() {
+        let _tap = tap_turn();
         use std::time::Duration;
 
         let (engine, dir) = cloud_only("cloud", Mode::Cloud);
@@ -2671,6 +2829,7 @@ mod tests {
 
     #[test]
     fn swapping_the_speech_engine_moves_the_flag_with_it() {
+        let _tap = tap_turn();
         let dir = std::env::temp_dir().join(format!("fnspeak-ffi-swap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // An engine with a recognizer of its own: audio is heard here.

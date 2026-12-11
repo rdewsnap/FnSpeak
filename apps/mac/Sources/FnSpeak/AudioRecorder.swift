@@ -28,6 +28,9 @@ final class AudioRecorder {
 
     /// Main thread only.
     private(set) var isRecording = false
+    /// The recording is near a password: `stop` logs nothing about it.
+    /// Set by the app each recording. Main thread.
+    var quiet = false
     private var borrowing = false
     private var lastSession = 0
 
@@ -282,10 +285,10 @@ final class AudioRecorder {
             samples = []
             return (audio, peak)
         }
-        Log.debug("Recording ended after \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest level \(String(format: "%.2f", loudest))")
+        if !quiet { Log.debug("Recording ended after \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest level \(String(format: "%.2f", loudest))") }
         if borrowing {
             // Info, not debug: dictating mid-meeting is new and worth seeing go wrong.
-            Log.info("Dictation during a meeting: \(audio.count * 1000 / 16_000) ms of audio from the meeting's microphone over \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest \(String(format: "%.2f", loudest))\(Self.lender == nil ? ", meeting had ended" : "")")
+            if !quiet { Log.info("Dictation during a meeting: \(audio.count * 1000 / 16_000) ms of audio from the meeting's microphone over \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms, loudest \(String(format: "%.2f", loudest))\(Self.lender == nil ? ", meeting had ended" : "")") }
             Self.lender?.endLoan()
             borrowing = false
         } else {

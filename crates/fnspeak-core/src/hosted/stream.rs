@@ -48,6 +48,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Past the answer's deadline, how long release waits for the sender to
 /// give up on its own before giving up on it.
 const DEADLINE_GRACE: Duration = Duration::from_millis(500);
+/// How often release, waiting for the answer, looks whether the network went.
+const NETWORK_LOOK: Duration = Duration::from_millis(50);
 
 /// Why a stream didn't bring the answer. For the debug log, which never
 /// gets addresses, audio or text.
@@ -82,6 +84,8 @@ pub struct HostedStream {
     answer: Receiver<Result<HostedAnswer, StreamError>>,
     cancelled: Arc<AtomicBool>,
     base_timeout: Duration,
+    /// The client's "no network" flag, looked at while waiting.
+    network_down: &'static AtomicBool,
 }
 
 impl HostedStream {
@@ -103,10 +107,21 @@ impl HostedStream {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Cmd::End { context: request.json(), deadline });
         }
-        match self.answer.recv_timeout(timeout + DEADLINE_GRACE) {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => Err(StreamError::Timeout),
-            Err(RecvTimeoutError::Disconnected) => Err(StreamError::Dropped),
+        // In short waits, so a network that goes meanwhile ends it at once.
+        let give_up = deadline + DEADLINE_GRACE;
+        loop {
+            if self.network_down.load(Ordering::SeqCst) {
+                return Err(StreamError::Hosted(HostedError::Offline));
+            }
+            let left = give_up.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(StreamError::Timeout);
+            }
+            match self.answer.recv_timeout(left.min(NETWORK_LOOK)) {
+                Ok(answer) => return answer,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(StreamError::Dropped),
+            }
         }
     }
 }
@@ -136,7 +151,7 @@ impl HostedSpeech {
         let _ = std::thread::Builder::new().name("fnspeak-cloud-stream".into()).spawn(move || {
             let _ = answer_tx.send(me.run_stream(&context, &rx, &flag));
         });
-        HostedStream { tx: Some(tx), answer, cancelled, base_timeout: self.inner.base_timeout }
+        HostedStream { tx: Some(tx), answer, cancelled, base_timeout: self.inner.base_timeout, network_down: self.inner.network_down }
     }
 
     /// The host's answer for a dictation streamed with `stream`, or, if the
@@ -144,6 +159,11 @@ impl HostedSpeech {
     pub fn dictate_streamed(&self, stream: HostedStream, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
         let seconds = audio.len() as f32 / SAMPLE_RATE as f32;
         let released = Instant::now();
+        // Gone while talking: no waiting for a stream that can't connect.
+        if self.network_down() {
+            drop(stream);
+            return self.dictate(audio, request);
+        }
         match stream.finish(request, seconds) {
             Ok(answer) => {
                 log::debug!("cloud: streamed {seconds:.1} s, answer {} ms after release", released.elapsed().as_millis());
@@ -159,6 +179,9 @@ impl HostedSpeech {
 
     /// The sender: everything on the network for one stream.
     fn run_stream(&self, context: &str, rx: &Receiver<Cmd>, cancelled: &AtomicBool) -> Result<HostedAnswer, StreamError> {
+        if self.network_down() {
+            return Err(StreamError::Hosted(HostedError::Offline));
+        }
         let pass = self.pass().map_err(StreamError::Hosted)?;
         if !pass.stream {
             return Err(StreamError::NotOffered);
@@ -417,6 +440,80 @@ mod tests {
 
     fn text(answer: Result<HostedAnswer, HostedError>) -> String {
         answer.unwrap().text
+    }
+
+    #[test]
+    fn without_a_network_nothing_is_tried_or_waited_for() {
+        static DOWN: AtomicBool = AtomicBool::new(true);
+        let host = host(Play::Answer(vec![STREAMED.into()]));
+        let c = client(&host).with_network_flag(&DOWN);
+        let audio = speech();
+        let started = Instant::now();
+        let stream = record(&c, &audio);
+        assert_eq!(c.dictate_streamed(stream, &audio, &request()), Err(HostedError::Offline));
+        assert!(started.elapsed() < Duration::from_millis(200), "took {:?}", started.elapsed());
+        assert_eq!(host.hits("/v1/dictate/pass"), 0);
+        assert_eq!(host.hits("/v1/dictate"), 0);
+        assert!(host.streams().is_empty());
+    }
+
+    #[test]
+    fn a_network_lost_while_talking_is_not_waited_for() {
+        static DOWN: AtomicBool = AtomicBool::new(false);
+        // The stream would hang until the deadline.
+        let host = host(Play::Hang);
+        let c = client(&host).with_network_flag(&DOWN);
+        let audio = speech();
+        let stream = record(&c, &audio);
+        DOWN.store(true, Ordering::SeqCst);
+        let released = Instant::now();
+        assert_eq!(c.dictate_streamed(stream, &audio, &request()), Err(HostedError::Offline));
+        assert!(released.elapsed() < Duration::from_millis(200), "took {:?}", released.elapsed());
+        assert_eq!(host.hits("/v1/dictate"), 0, "no upload tried");
+    }
+
+    #[test]
+    fn a_network_lost_after_release_ends_the_wait() {
+        static DOWN: AtomicBool = AtomicBool::new(false);
+        let host = host(Play::Hang);
+        let c = client(&host).with_network_flag(&DOWN);
+        let audio = speech();
+        let stream = record(&c, &audio);
+        let lose = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            DOWN.store(true, Ordering::SeqCst);
+        });
+        let released = Instant::now();
+        assert_eq!(c.dictate_streamed(stream, &audio, &request()), Err(HostedError::Offline));
+        lose.join().unwrap();
+        // The test client would otherwise wait 800 ms and more for the hung stream.
+        assert!(released.elapsed() < Duration::from_millis(600), "took {:?}", released.elapsed());
+        assert_eq!(host.hits("/v1/dictate"), 0, "no upload tried");
+    }
+
+    #[test]
+    fn a_network_back_is_used_again() {
+        static DOWN: AtomicBool = AtomicBool::new(true);
+        let host = host(Play::Answer(vec![STREAMED.into()]));
+        let c = client(&host).with_network_flag(&DOWN);
+        let audio = speech();
+        assert_eq!(c.dictate_streamed(record(&c, &audio), &audio, &request()), Err(HostedError::Offline));
+        super::super::set_network_flag(&DOWN, false);
+        assert_eq!(text(c.dictate_streamed(record(&c, &audio), &audio, &request())), "From the stream.");
+        assert_eq!(c.last_failure(), None, "the offline failure is cleared");
+    }
+
+    #[test]
+    fn a_stream_marked_private_tells_the_host() {
+        let host = host(Play::Answer(vec![STREAMED.into()]));
+        let c = client(&host);
+        let audio = speech();
+        let stream = record(&c, &audio);
+        let private = HostedRequest { private: true, ..request() };
+        assert_eq!(text(c.dictate_streamed(stream, &audio, &private)), "From the stream.");
+        let streams = host.streams();
+        assert_eq!(streams[0].end.as_ref().unwrap()["private"], true, "in the end frame");
+        assert!(streams[0].texts[0]["context"].get("private").is_none(), "not private when it began");
     }
 
     #[test]

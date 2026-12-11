@@ -53,6 +53,10 @@ pub struct CaptureDetails {
 #[derive(Default)]
 struct Tap {
     armed: bool,
+    /// Bumped by each `capture_reset`. A part cleaned while talking notes
+    /// its turn under the dictation it was forked in, so a job still running
+    /// from an earlier (or cancelled) dictation never lands in a later one.
+    epoch: u64,
     passes: Vec<CapturePass>,
     turns: Vec<CaptureCleanupTurn>,
     last: Option<CaptureDetails>,
@@ -67,7 +71,8 @@ fn tap() -> MutexGuard<'static, Tap> {
 #[uniffi::export]
 pub fn capture_reset() {
     let mut t = tap();
-    *t = Tap { armed: true, ..Tap::default() };
+    let epoch = t.epoch.wrapping_add(1);
+    *t = Tap { armed: true, epoch, ..Tap::default() };
 }
 
 /// What was noted for the dictation that finished last, once.
@@ -115,9 +120,9 @@ fn note_pass(kind: &str, samples: usize, result: &Result<String, SttError>) {
     t.passes.push(CapturePass { kind: kind.into(), samples: samples as u64, text, error });
 }
 
-fn note_turn(cleaner: String, input: &str, result: &Result<String, CleanupError>, ms: u64) {
+fn note_turn(epoch: Option<u64>, cleaner: String, input: &str, result: &Result<String, CleanupError>, ms: u64) {
     let mut t = tap();
-    if !t.armed {
+    if !t.armed || epoch.is_some_and(|e| e != t.epoch) {
         return;
     }
     let (answer, error) = match result {
@@ -134,7 +139,7 @@ pub(crate) fn tap_stt(inner: Box<dyn SttEngine>) -> Box<dyn SttEngine> {
 
 /// Wrap a cleanup model so its answers are noted.
 pub(crate) fn tap_cleaner(inner: Option<Box<dyn Cleaner>>) -> Option<Box<dyn Cleaner>> {
-    inner.map(|inner| Box::new(TapCleaner { inner }) as Box<dyn Cleaner>)
+    inner.map(|inner| Box::new(TapCleaner { inner, epoch: None }) as Box<dyn Cleaner>)
 }
 
 struct TapStt {
@@ -174,6 +179,9 @@ impl SttEngine for TapStt {
 
 struct TapCleaner {
     inner: Box<dyn Cleaner>,
+    /// For a fork: the dictation it was made for. The shared cleaner notes
+    /// under whichever dictation is current.
+    epoch: Option<u64>,
 }
 
 impl Cleaner for TapCleaner {
@@ -184,7 +192,7 @@ impl Cleaner for TapCleaner {
     fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
         let started = Instant::now();
         let result = self.inner.clean(req);
-        note_turn(self.inner.name(), req.transcript, &result, started.elapsed().as_millis() as u64);
+        note_turn(self.epoch, self.inner.name(), req.transcript, &result, started.elapsed().as_millis() as u64);
         result
     }
 
@@ -194,13 +202,14 @@ impl Cleaner for TapCleaner {
 
     // Parts cleaned while the speaker talks are noted too.
     fn fork(&self) -> Option<Box<dyn Cleaner>> {
-        self.inner.fork().map(|inner| Box::new(TapCleaner { inner }) as Box<dyn Cleaner>)
+        let epoch = tap().epoch;
+        self.inner.fork().map(|inner| Box::new(TapCleaner { inner, epoch: Some(epoch) }) as Box<dyn Cleaner>)
     }
 }
 
 /// The tap is one per process: these tests take turns with it.
 #[cfg(test)]
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -251,6 +260,38 @@ mod tests {
         assert_eq!(details.cleanup_turns[0].input, "hello there");
         // Taken once.
         assert!(capture_take_details().is_none());
+    }
+
+    #[derive(Clone)]
+    struct Forkable;
+    impl Cleaner for Forkable {
+        fn name(&self) -> String {
+            "forkable".into()
+        }
+        fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+            Ok(req.transcript.to_uppercase())
+        }
+        fn fork(&self) -> Option<Box<dyn Cleaner>> {
+            Some(Box::new(Forkable))
+        }
+    }
+
+    #[test]
+    fn a_part_cleaned_for_an_earlier_dictation_is_not_noted_in_a_later_one() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = DictationContext::default();
+        let req = |t| CleanupRequest { transcript: t, context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
+        let cleaner = tap_cleaner(Some(Box::new(Forkable))).unwrap();
+        capture_reset();
+        // Forked while the first (private, never captured) dictation talked.
+        let mut stale = cleaner.fork().unwrap();
+        capture_reset();
+        let mut current = cleaner.fork().unwrap();
+        stale.clean(&req("the secret")).unwrap();
+        current.clean(&req("see you soon")).unwrap();
+        note_result(&result("see you soon"));
+        let turns = capture_take_details().unwrap().cleanup_turns;
+        assert_eq!(turns.iter().map(|t| t.input.as_str()).collect::<Vec<_>>(), ["see you soon"]);
     }
 
     #[test]

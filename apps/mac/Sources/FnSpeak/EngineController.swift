@@ -290,7 +290,7 @@ final class EngineController: ObservableObject {
         queue.async {
             engine.setSendCommand(enabled: send)
             let result = Result { try engine.dictate(audio: audio, context: context) }
-            self.deliver(result, completion)
+            self.deliver(result, secure: context.secure, completion)
         }
     }
 
@@ -424,8 +424,10 @@ final class EngineController: ObservableObject {
             engine.setSendCommand(enabled: send)
             let live = self.sessionRunning
             self.sessionRunning = false
+            // Found near a password only at the end: the session began without knowing.
+            if live, context.secure { engine.keepDictationPrivate() }
             let result = Result { try live ? engine.finishDictation() : engine.dictate(audio: audio, context: context) }
-            self.deliver(result, completion)
+            self.deliver(result, secure: context.secure, completion)
         }
     }
 
@@ -471,9 +473,13 @@ final class EngineController: ObservableObject {
         }
     }
 
-    private func deliver(_ result: Result<Dictation, Error>, viaCloud: Bool = true, _ completion: @escaping (Result<Dictation, Error>) -> Void) {
+    /// `secure`: near a password, so not kept as the last dictation.
+    private func deliver(_ result: Result<Dictation, Error>, viaCloud: Bool = true, secure: Bool = false,
+                         _ completion: @escaping (Result<Dictation, Error>) -> Void) {
         DispatchQueue.main.async {
             switch result {
+            case .success where secure:
+                break
             case .success(let d):
                 self.lastDictation = d
                 self.historyRevision += 1

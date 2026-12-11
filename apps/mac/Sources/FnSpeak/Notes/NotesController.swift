@@ -49,8 +49,8 @@ final class NotesController: NSObject {
     }
 
     /// Dictated text goes into the bar when it has focus. Returns false otherwise.
-    func insertDictation(_ text: String) -> Bool {
-        bar.insertDictation(text)
+    func insertDictation(_ text: String, mayFinish: Bool = true) -> Bool {
+        bar.insertDictation(text, mayFinish: mayFinish)
     }
 
     /// The dictation hotkey and the notes shortcut can't be the same key.
