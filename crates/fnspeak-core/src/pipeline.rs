@@ -25,7 +25,7 @@ use crate::stt::{
 use crate::style_rules;
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -233,6 +233,8 @@ pub struct Pipeline {
     /// host's merged text is the one to type. A command is still typed as
     /// the rules wrote it. Set only for the length of one `clean`.
     pub always_model: bool,
+    /// The cleaner is the host's answer for a dictation already sent: see `clean`.
+    host_answering: bool,
     /// The cleanup model on this computer, loaded alongside FnSpeak Cloud as
     /// its offline backup. A dictation the host can't take is cleaned with
     /// it; without one it gets the rule-based filter.
@@ -259,6 +261,7 @@ impl Pipeline {
             clean_while_talking: false,
             show_while_talking: false,
             always_model: false,
+            host_answering: false,
             offline_cleaner: None,
             model_users: Arc::default(),
         }
@@ -331,6 +334,7 @@ impl Pipeline {
             clean_while_talking: self.clean_while_talking,
             show_while_talking: self.show_while_talking,
             always_model: self.always_model,
+            host_answering: false,
             offline_cleaner: self.offline_cleaner.clone(),
             model_users: self.model_user(),
         })
@@ -458,7 +462,9 @@ impl Pipeline {
                 // A stitched stream's raw text can read as clean; what the
                 // host cleaned is still the text to type.
                 let always = std::mem::replace(&mut self.always_model, answer.cleaned);
+                self.host_answering = true;
                 let result = self.clean(&raw, ctx);
+                self.host_answering = false;
                 self.always_model = always;
                 self.cleaner = previous;
                 let mut result = result?;
@@ -494,16 +500,7 @@ impl Pipeline {
         let (heard, no_speech) = self.transcribe(audio, hints);
         let raw = sanitize(&heard?, sound);
         let stt_ms = started.elapsed().as_millis() as u64;
-        let offline = self.offline_cleaner.take();
-        let fallback = if offline.is_some() { CleanupMode::Local } else { CleanupMode::FilterOnly };
-        let mode = std::mem::replace(&mut self.mode, fallback);
-        let cloud_cleaner = offline.map(|local| self.cleaner.replace(local));
-        let result = self.clean(&raw, ctx);
-        self.mode = mode;
-        if let Some(cloud_cleaner) = cloud_cleaner {
-            self.offline_cleaner = std::mem::replace(&mut self.cleaner, cloud_cleaner);
-        }
-        let mut result = result?;
+        let mut result = self.clean_here(&raw, ctx)?;
         result.no_speech = no_speech;
         result.timings.stt_ms = stt_ms;
         Ok(result)
@@ -665,7 +662,28 @@ impl Pipeline {
     /// Everything after speech-to-text. Also used by the benchmark to score
     /// transcripts that came from elsewhere.
     pub fn clean(&mut self, raw: &str, ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
+        // A password's words never go to a cleanup model elsewhere (FnSpeak
+        // Cloud's or the user's own): the offline model or the rules only.
+        // The host's own answer, already back, is the exception.
+        if ctx.secure && self.mode == CleanupMode::Cloud && !self.host_answering {
+            return self.clean_here(raw, ctx);
+        }
         self.clean_capturing(raw, ctx, None)
+    }
+
+    /// `clean` with only what runs on this computer: the offline cleanup
+    /// model if one is loaded, else the filter.
+    fn clean_here(&mut self, raw: &str, ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
+        let offline = self.offline_cleaner.take();
+        let fallback = if offline.is_some() { CleanupMode::Local } else { CleanupMode::FilterOnly };
+        let mode = std::mem::replace(&mut self.mode, fallback);
+        let remote = offline.map(|local| self.cleaner.replace(local));
+        let result = self.clean_capturing(raw, ctx, None);
+        self.mode = mode;
+        if let Some(remote) = remote {
+            self.offline_cleaner = std::mem::replace(&mut self.cleaner, remote);
+        }
+        result
     }
 
     fn clean_capturing(
@@ -1069,9 +1087,41 @@ pub struct SpeechWatch {
     peak: AtomicU32,
     /// The key came up: the recording is over.
     let_go: AtomicBool,
+    /// What the shell last said about passwords (`Privacy`, as a number):
+    /// it can come at any time, without waiting for the session.
+    privacy: AtomicU8,
+}
+
+/// What the shell decided about a running dictation and passwords, after it
+/// began (see `SpeechWatch::set_privacy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Privacy {
+    /// Not near a password after all: kept as usual.
+    Ordinary = 1,
+    /// Kept nowhere, but may still go to the host (marked private): only
+    /// suspected, and nothing here can transcribe it.
+    PrivateMayUseHost = 2,
+    /// Kept nowhere and never sent anywhere.
+    Private = 3,
 }
 
 impl SpeechWatch {
+    /// Say what the dictation is, privacy-wise. Cheap, from any thread; the
+    /// session acts on it at its next piece of audio, or at the end. A
+    /// stream to the host is dropped as soon as it's private.
+    pub fn set_privacy(&self, privacy: Privacy) {
+        self.privacy.store(privacy as u8, Ordering::SeqCst);
+    }
+
+    pub fn privacy(&self) -> Option<Privacy> {
+        match self.privacy.load(Ordering::SeqCst) {
+            1 => Some(Privacy::Ordinary),
+            2 => Some(Privacy::PrivateMayUseHost),
+            3 => Some(Privacy::Private),
+            _ => None,
+        }
+    }
+
     /// Listen to a piece of the recording that starts `at` samples in.
     /// Cheap; call it from any thread, before the piece goes to `push`. A
     /// piece it never hears only means a pass that isn't stopped early.
@@ -1119,12 +1169,40 @@ impl DictationSession {
     /// Keep nothing of this dictation (see `DictationContext::secure`),
     /// once it turns out to be near a password after it started.
     pub fn keep_private(&mut self) {
-        self.ctx.secure = true;
+        self.watch.set_privacy(Privacy::Private);
+        self.apply_privacy();
+    }
+
+    /// Act on what the shell last said: the context that decides history
+    /// and where it goes, and no more audio to the host once it's private.
+    pub fn apply_privacy(&mut self) {
+        match self.watch.privacy() {
+            None => return,
+            Some(Privacy::Ordinary) => {
+                self.ctx.secure = false;
+                self.ctx.secure_may_use_host = false;
+            }
+            Some(Privacy::PrivateMayUseHost) => {
+                // Known private earlier stays known.
+                self.ctx.secure_may_use_host = !self.ctx.secure || self.ctx.secure_may_use_host;
+                self.ctx.secure = true;
+            }
+            Some(Privacy::Private) => {
+                self.ctx.secure = true;
+                self.ctx.secure_may_use_host = false;
+            }
+        }
+        if self.ctx.secure {
+            // Dropped unfinished, it's cancelled on the host. Whatever may
+            // still go there goes whole at the end, marked private.
+            self.stream = None;
+        }
     }
 
     /// Add 16 kHz mono samples. Transcribes the audio since the last cut when
     /// they complete a pause, so call it off the main thread.
     pub fn push(&mut self, pipeline: &mut Pipeline, audio: &[f32]) -> Result<(), PipelineError> {
+        self.apply_privacy();
         self.audio.extend_from_slice(audio);
         if self.hosted {
             if let Some(stream) = &self.stream {
@@ -1381,6 +1459,7 @@ impl DictationSession {
     /// Transcribe what's left and run the result through the rest of the
     /// pipeline, exactly as `Pipeline::dictate` does.
     pub fn finish(mut self, pipeline: &mut Pipeline) -> Result<DictationResult, PipelineError> {
+        self.apply_privacy();
         if self.hosted {
             // Nothing was transcribed along the way. Goes through the host
             // if the pipeline still uses one, otherwise here (and the
@@ -3808,15 +3887,15 @@ mod tests {
     }
 
     #[test]
-    fn a_dictation_found_private_late_tells_the_host() {
+    fn a_dictation_found_private_late_is_done_here() {
         let host = host_answering(r#"{"text":"Hi.","raw":"hi","cleaned":true}"#);
-        let (mut p, _) = cloud("", &host);
+        let (mut p, local) = cloud("hi", &host);
         let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
         s.push(&mut p, &speech()).unwrap();
         s.keep_private();
         s.finish(&mut p).unwrap();
-        let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
-        assert!(body.contains(r#""private":true"#), "{body}");
+        assert_eq!(calls(&local), 1);
+        assert_eq!(host.hits("/v1/dictate"), 0);
     }
 
     #[test]
@@ -4021,6 +4100,76 @@ mod tests {
         host.route("/v1/dictate", &[(200, r#"{"text":"From the upload.","raw":"from the upload","cleaned":true}"#)]);
         host.stream_route(Play::Answer(vec![answer.into()]));
         host
+    }
+
+    #[test]
+    fn a_latch_while_streaming_drops_the_stream_and_finishes_here() {
+        let host = host_streaming(r#"{"text":"From the stream.","raw":"from the stream","cleaned":true}"#);
+        let (mut p, local) = cloud("hunter two", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(1.0));
+        let _ = host.wait_for_streams(|st| !st.is_empty());
+        s.watch().set_privacy(Privacy::Private);
+        feed(&mut p, &mut s, &tone(1.0));
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.insert.to_lowercase(), "hunter two", "done here, rules only");
+        assert_eq!(calls(&local), 1);
+        assert_eq!(host.hits("/v1/dictate"), 0, "nothing uploaded");
+        assert!(host.streams()[0].end.is_none(), "the stream never got its end");
+    }
+
+    #[test]
+    fn a_latch_unsure_with_nothing_here_uploads_marked_private() {
+        let host = host_streaming(r#"{"text":"From the stream.","raw":"from the stream","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        feed(&mut p, &mut s, &tone(1.0));
+        s.watch().set_privacy(Privacy::PrivateMayUseHost);
+        let r = s.finish(&mut p).unwrap();
+        assert_eq!(r.insert, "From the upload.");
+        let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
+        assert!(body.contains(r#""private":true"#), "{body}");
+    }
+
+    #[test]
+    fn an_unsure_start_found_ordinary_at_the_end_is_kept() {
+        let host = host_answering(r#"{"text":"Hi.","raw":"hi","cleaned":true}"#);
+        let (p, _) = cloud("", &host);
+        let mut p = p.with_history(History::in_memory().unwrap());
+        let unsure = DictationContext { secure: true, secure_may_use_host: true, ..Default::default() };
+        let mut s = p.begin_dictation(&unsure).unwrap();
+        feed(&mut p, &mut s, &tone(1.0));
+        s.watch().set_privacy(Privacy::Ordinary);
+        s.finish(&mut p).unwrap();
+        assert!(p.history().unwrap().last().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_private_dictation_skips_the_users_own_cleanup_model() {
+        struct Remote(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl Cleaner for Remote {
+            fn name(&self) -> String {
+                "remote".into()
+            }
+            fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(req.transcript.to_string())
+            }
+        }
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Own Model: cloud mode, no speech host, the user's API cleaner.
+        let mut p = pipeline("um hunter two", CleanupMode::Cloud).with_cleaner(Box::new(Remote(asked.clone())));
+        p.always_model = true;
+        let secure = DictationContext { secure: true, ..Default::default() };
+        assert_eq!(p.dictate(&speech(), &secure).unwrap().insert, "Hunter two");
+        let mut s = p.begin_dictation(&secure).unwrap();
+        s.push(&mut p, &speech()).unwrap();
+        assert_eq!(s.finish(&mut p).unwrap().insert, "Hunter two");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(p.mode, CleanupMode::Cloud);
+        // An ordinary one still goes to it.
+        p.dictate(&speech(), &DictationContext::default()).unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 use fnspeak_core::cleanup::{Cleaner, CleanupError, CleanupRequest, Llm};
 use fnspeak_core::stt::{Abort, SttEngine, SttError, SttHints, TimedWord};
 use fnspeak_core::DictationResult;
+use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -53,9 +54,10 @@ pub struct CaptureDetails {
 #[derive(Default)]
 struct Tap {
     armed: bool,
-    /// Bumped by each `capture_reset`. A part cleaned while talking notes
-    /// its turn under the dictation it was forked in, so a job still running
-    /// from an earlier (or cancelled) dictation never lands in a later one.
+    /// Bumped by each `capture_reset` and `capture_skip`. Everything is
+    /// noted under the dictation it was made for (see `with_epoch`), so a
+    /// pass or a part still running from an earlier, cancelled or private
+    /// dictation never lands in a later one.
     epoch: u64,
     passes: Vec<CapturePass>,
     turns: Vec<CaptureCleanupTurn>,
@@ -73,6 +75,42 @@ pub fn capture_reset() {
     let mut t = tap();
     let epoch = t.epoch.wrapping_add(1);
     *t = Tap { armed: true, epoch, ..Tap::default() };
+}
+
+/// A dictation is starting that isn't captured (a password field, an
+/// excluded app): nothing is noted until the next `capture_reset`, and
+/// whatever an earlier dictation still had coming is dropped.
+#[uniffi::export]
+pub fn capture_skip() {
+    let mut t = tap();
+    let epoch = t.epoch.wrapping_add(1);
+    *t = Tap { armed: false, epoch, ..Tap::default() };
+}
+
+thread_local! {
+    /// The dictation the engine is working on, on this thread.
+    static WORKING_ON: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// The tap's dictation number now: the one a dictation starting now is.
+pub(crate) fn current_epoch() -> u64 {
+    tap().epoch
+}
+
+/// Run `work` with whatever it notes filed under dictation `epoch`.
+pub(crate) fn with_epoch<T>(epoch: u64, work: impl FnOnce() -> T) -> T {
+    let before = WORKING_ON.with(|w| w.replace(Some(epoch)));
+    let result = work();
+    WORKING_ON.with(|w| w.set(before));
+    result
+}
+
+/// Whether something made for dictation `epoch` (or, with none, for the one
+/// this thread is working on) belongs in what's being noted now.
+fn belongs(t: &Tap, epoch: Option<u64>) -> bool {
+    let epoch = epoch.or_else(|| WORKING_ON.with(Cell::get));
+    // Made outside any dictation call: only while one is being captured.
+    t.armed && epoch.is_none_or(|e| e == t.epoch)
 }
 
 /// What was noted for the dictation that finished last, once.
@@ -93,7 +131,7 @@ pub fn capture_style_for(app_id: String, url: Option<String>) -> String {
 /// Called as each dictation result leaves the core.
 pub(crate) fn note_result(r: &DictationResult) {
     let mut t = tap();
-    if !t.armed {
+    if !belongs(&t, None) {
         return;
     }
     t.armed = false;
@@ -110,7 +148,7 @@ pub(crate) fn note_result(r: &DictationResult) {
 
 fn note_pass(kind: &str, samples: usize, result: &Result<String, SttError>) {
     let mut t = tap();
-    if !t.armed {
+    if !belongs(&t, None) {
         return;
     }
     let (text, error) = match result {
@@ -122,7 +160,7 @@ fn note_pass(kind: &str, samples: usize, result: &Result<String, SttError>) {
 
 fn note_turn(epoch: Option<u64>, cleaner: String, input: &str, result: &Result<String, CleanupError>, ms: u64) {
     let mut t = tap();
-    if !t.armed || epoch.is_some_and(|e| e != t.epoch) {
+    if !belongs(&t, epoch) {
         return;
     }
     let (answer, error) = match result {
@@ -202,7 +240,7 @@ impl Cleaner for TapCleaner {
 
     // Parts cleaned while the speaker talks are noted too.
     fn fork(&self) -> Option<Box<dyn Cleaner>> {
-        let epoch = tap().epoch;
+        let epoch = WORKING_ON.with(Cell::get).unwrap_or_else(current_epoch);
         self.inner.fork().map(|inner| Box::new(TapCleaner { inner, epoch: Some(epoch) }) as Box<dyn Cleaner>)
     }
 }
@@ -292,6 +330,42 @@ mod tests {
         note_result(&result("see you soon"));
         let turns = capture_take_details().unwrap().cleanup_turns;
         assert_eq!(turns.iter().map(|t| t.input.as_str()).collect::<Vec<_>>(), ["see you soon"]);
+    }
+
+    #[test]
+    fn a_pass_from_an_earlier_dictation_is_dropped() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stt = tap_stt(Box::new(FixedTranscript("the secret".into())));
+        capture_reset();
+        let first = current_epoch();
+        capture_reset();
+        let second = current_epoch();
+        with_epoch(first, || stt.transcribe(&[0.0; 160], &SttHints::default()).unwrap());
+        with_epoch(second, || stt.transcribe(&[0.0; 320], &SttHints::default()).unwrap());
+        with_epoch(second, || note_result(&result("the secret")));
+        let passes = capture_take_details().unwrap().passes;
+        assert_eq!(passes.iter().map(|p| p.samples).collect::<Vec<_>>(), [320]);
+    }
+
+    #[test]
+    fn nothing_is_noted_while_a_private_dictation_runs() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stt = tap_stt(Box::new(FixedTranscript("the secret".into())));
+        let mut cleaner = tap_cleaner(Some(Box::new(Echo))).unwrap();
+        capture_reset();
+        // A private one starts while the last one's tap was still armed.
+        capture_skip();
+        let private = current_epoch();
+        let ctx = DictationContext::default();
+        let req = CleanupRequest { transcript: "the secret", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
+        with_epoch(private, || {
+            stt.transcribe(&[0.0; 160], &SttHints::default()).unwrap();
+            cleaner.clean(&req).unwrap();
+            note_result(&result("the secret"));
+        });
+        // Nor outside a dictation call.
+        cleaner.clean(&req).unwrap();
+        assert!(capture_take_details().is_none());
     }
 
     #[test]

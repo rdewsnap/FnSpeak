@@ -425,7 +425,9 @@ final class EngineController: ObservableObject {
             let live = self.sessionRunning
             self.sessionRunning = false
             // Found near a password only at the end: the session began without knowing.
-            if live, context.secure { engine.keepDictationPrivate() }
+            // As decided at the end: a password stays private, and a
+            // suspicion the app answered goes back to ordinary.
+            if live { engine.setDictationPrivacy(privacy: PrivateDictation.engine(PrivateDictation.of(context))) }
             let result = Result { try live ? engine.finishDictation() : engine.dictate(audio: audio, context: context) }
             self.deliver(result, secure: context.secure, completion)
         }
@@ -461,6 +463,17 @@ final class EngineController: ObservableObject {
         DispatchQueue.global(qos: .utility).async {
             guard wanted(), let token = read(), !token.isEmpty else { return }
             DispatchQueue.main.async { if wanted() { use(token) } }
+        }
+    }
+
+    /// The running dictation turned out near a password (or not): the engine
+    /// stops any stream to FnSpeak Cloud at once. After the session began,
+    /// in order.
+    func setDictationPrivacy(_ privacy: PrivateDictation.Privacy) {
+        guard let engine else { return }
+        queue.async {
+            guard self.sessionRunning else { return }
+            engine.setDictationPrivacy(privacy: PrivateDictation.engine(privacy))
         }
     }
 

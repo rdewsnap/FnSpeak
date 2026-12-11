@@ -45,4 +45,41 @@ final class PrivateDictationTests: XCTestCase {
         XCTAssertTrue(OfflineModels.message(for: OfflineModels.secureFieldCode).contains("Password fields"))
         XCTAssertFalse(PrivateDictation.notTyped.isEmpty)
     }
+
+    func testUnsureBecomesKnownOncePasswordsAreSeen() {
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .known, atRelease: false, sawSecureInput: false), .known)
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .unsure, atRelease: false, sawSecureInput: true), .known)
+        XCTAssertEqual(PrivateDictation.combine(.none, .known, atRelease: true, sawSecureInput: false), .known)
+        // Known never goes back.
+        XCTAssertEqual(PrivateDictation.combine(.known, .none, atRelease: true, sawSecureInput: false), .known)
+    }
+
+    func testAnUnsureStartIsOrdinaryWhenTheAppSaysNoAtRelease() {
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .none, atRelease: true, sawSecureInput: false), .none)
+        // Not before release, and not once the lock was seen.
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .none, atRelease: false, sawSecureInput: false), .unsure)
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .none, atRelease: true, sawSecureInput: true), .known)
+        XCTAssertEqual(PrivateDictation.combine(.unsure, .unsure, atRelease: true, sawSecureInput: false), .unsure)
+    }
+
+    func testTheContextSaysWhichKindAndTheEngineIsToldTheSame() {
+        var context = Context(appId: "", appName: "", windowTitle: "", url: nil, textBefore: "")
+        XCTAssertEqual(PrivateDictation.of(context), .none)
+        PrivateDictation.apply(.unsure, to: &context)
+        XCTAssertEqual(PrivateDictation.of(context), .unsure)
+        XCTAssertEqual(PrivateDictation.engine(.unsure), .unsure)
+        PrivateDictation.apply(.known, to: &context)
+        XCTAssertEqual(PrivateDictation.of(context), .known)
+        XCTAssertEqual(PrivateDictation.engine(.known), .known)
+        XCTAssertEqual(PrivateDictation.engine(.none), .ordinary)
+    }
+
+    func testARoleReadThatTimesOutIsUnsure() {
+        let ok = AXError.success, slow = AXError.cannotComplete
+        XCTAssertEqual(ContextReader.passwordAnswer(role: ("AXTextField" as CFString, ok), subrole: (nil, ok)), false)
+        XCTAssertNil(ContextReader.passwordAnswer(role: (nil, slow), subrole: (nil, ok)))
+        XCTAssertNil(ContextReader.passwordAnswer(role: ("AXTextField" as CFString, ok), subrole: (nil, slow)))
+        // Either read saying password is enough.
+        XCTAssertEqual(ContextReader.passwordAnswer(role: (nil, slow), subrole: ("AXSecureTextField" as CFString, ok)), true)
+    }
 }

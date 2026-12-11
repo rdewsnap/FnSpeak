@@ -414,7 +414,7 @@ impl HostedSpeech {
 
     /// Transcribe and clean 16 kHz mono audio on the host.
     pub fn dictate(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
-        let result = if self.network_down() { Err(HostedError::Offline) } else { self.upload(audio, request) };
+        let result = if self.network_down() { Err(HostedError::Offline) } else { self.upload_watching(audio, request) };
         self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed = result.as_ref().err().cloned();
         result
     }
@@ -425,6 +425,29 @@ impl HostedSpeech {
     /// has to say why a dictation was lost.
     pub fn last_failure(&self) -> Option<HostedError> {
         self.inner.cache.lock().unwrap_or_else(|e| e.into_inner()).failed.clone()
+    }
+
+    /// `upload`, given up on at once if the network goes meanwhile: it runs
+    /// on a thread of its own, looked at in short waits.
+    fn upload_watching(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (me, clip, req) = (self.clone(), audio.to_vec(), request.clone());
+        let spawned = std::thread::Builder::new().name("fnspeak-cloud-upload".into()).spawn(move || {
+            let _ = tx.send(me.upload(&clip, &req));
+        });
+        if spawned.is_err() {
+            return self.upload(audio, request);
+        }
+        loop {
+            if self.network_down() {
+                return Err(HostedError::Offline);
+            }
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(HostedError::Offline),
+            }
+        }
     }
 
     fn upload(&self, audio: &[f32], request: &HostedRequest) -> Result<HostedAnswer, HostedError> {
@@ -1091,6 +1114,25 @@ mod tests {
         let started = Instant::now();
         assert_eq!(client(&host).dictate(&speech(), &request()), Err(HostedError::Timeout));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_network_lost_during_an_upload_ends_it_at_once() {
+        static DOWN: AtomicBool = AtomicBool::new(false);
+        let host = StandIn::start();
+        host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
+        host.route("/v1/dictate", &[(200, "HANG")]);
+        let c = client(&host).with_network_flag(&DOWN);
+        let lose = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            DOWN.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        assert_eq!(c.dictate(&speech(), &request()), Err(HostedError::Offline));
+        lose.join().unwrap();
+        // Otherwise it waits out the 800 ms test timeout and more.
+        assert!(started.elapsed() < Duration::from_millis(600), "took {:?}", started.elapsed());
+        assert_eq!(c.last_failure(), Some(HostedError::Offline));
     }
 
     #[test]

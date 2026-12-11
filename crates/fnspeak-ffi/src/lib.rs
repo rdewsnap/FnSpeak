@@ -12,7 +12,7 @@ use fnspeak_core::history::History;
 use fnspeak_core::hosted::{HostedConfig, HostedSpeech};
 use fnspeak_core::meeting::{self as live, MeetingSession, PipelineTranscriber, SegmentListener, VadConfig};
 use fnspeak_core::notes::{self, NotesStore};
-use fnspeak_core::pipeline::{DictationSession, SpeechWatch};
+use fnspeak_core::pipeline::{DictationSession, Privacy, SpeechWatch};
 use fnspeak_core::snippets::{self, SnippetError, SnippetSource, SnippetStore};
 use fnspeak_core::stt::{FixedTranscript, SttEngine};
 use fnspeak_core::summary;
@@ -300,6 +300,38 @@ pub struct LastInsert {
 /// last dictation's. They stay on this computer: a dictation whose speech
 /// or cleanup goes to a server (FnSpeak Cloud, the user's own key) gets
 /// none, since the vocabulary goes with the request.
+/// What a running dictation turned out to be, said after it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum DictationPrivacy {
+    /// Not near a password after all.
+    Ordinary,
+    /// The app didn't say whether it's a password field.
+    Unsure,
+    /// Secure input, or the app said it's a password field.
+    Known,
+}
+
+#[cfg(feature = "capture")]
+fn capture_epoch() -> u64 {
+    capture::current_epoch()
+}
+
+#[cfg(not(feature = "capture"))]
+fn capture_epoch() -> u64 {
+    0
+}
+
+/// Run `work` with what the capture tap notes filed under `epoch`.
+fn with_capture_epoch<T>(epoch: u64, work: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "capture")]
+    return capture::with_epoch(epoch, work);
+    #[cfg(not(feature = "capture"))]
+    {
+        let _ = epoch;
+        work()
+    }
+}
+
 /// The core's context for a dictation, and whether it's known private and so
 /// only ever done here. One only suspected private (`secure_unsure`) may go
 /// to FnSpeak Cloud, marked private, when there's no speech model here.
@@ -774,11 +806,11 @@ pub fn check_snippet_trigger(trigger: String) -> Option<String> {
 struct Recording {
     watch: Arc<SpeechWatch>,
     work: Mutex<Option<(DictationSession, Pipeline, bool)>>,
-    /// Private from the start (`Context::secure`), or set by
-    /// `keep_dictation_private` while audio may still be pushing.
-    private: AtomicBool,
     /// Known private when it began: only ever done on this computer.
     local_only: bool,
+    /// The capture tap's dictation number at the start: what this one
+    /// notes is filed under it (developer builds; 0 otherwise).
+    epoch: u64,
 }
 
 #[derive(uniffi::Object)]
@@ -925,7 +957,9 @@ impl FnSpeakEngine {
         let (mut p, local_speech) = snapshot;
         note_screen_names(&mut p, &context);
         let (ctx, local_only) = dictation_context(context, local_speech);
-        p.dictate(&audio, &ctx).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
+        with_capture_epoch(capture_epoch(), || {
+            p.dictate(&audio, &ctx).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
+        })
     }
 
     /// Whether a speech model is loaded on this computer.
@@ -941,15 +975,10 @@ impl FnSpeakEngine {
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
         let (mut p, local_speech) = self.dictation_pipeline()?;
         note_screen_names(&mut p, &context);
-        let secure = context.secure;
         let (ctx, local_only) = dictation_context(context, local_speech);
-        let session = p.begin_dictation(&ctx).map_err(dictation_err)?;
-        let recording = Arc::new(Recording {
-            watch: session.watch(),
-            work: Mutex::new(Some((session, p, local_speech))),
-            private: AtomicBool::new(secure),
-            local_only,
-        });
+        let epoch = capture_epoch();
+        let session = with_capture_epoch(epoch, || p.begin_dictation(&ctx)).map_err(dictation_err)?;
+        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))), local_only, epoch });
         let previous = {
             let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
             if self.shutting_down.load(Ordering::SeqCst) {
@@ -1002,16 +1031,30 @@ impl FnSpeakEngine {
         let Some(recording) = recording else { return Ok(()) };
         let mut work = recording.work.lock().unwrap_or_else(|e| e.into_inner());
         let Some((session, p, _)) = work.as_mut() else { return Ok(()) };
-        session.push(p, &samples).map_err(dictation_err)
+        with_capture_epoch(recording.epoch, || session.push(p, &samples)).map_err(dictation_err)
     }
 
-    /// Keep nothing of the running dictation, typed or not: it turned out
-    /// to be near a password after it began. Never blocks; call it before
-    /// `finish_dictation`.
-    pub fn keep_dictation_private(&self) {
-        if let Some(recording) = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            recording.private.store(true, Ordering::SeqCst);
-        }
+    /// What the running dictation turned out to be, privacy-wise, after it
+    /// began: say it as soon as it's known, and again before
+    /// `finish_dictation`. Private stops any stream to FnSpeak Cloud at once
+    /// and keeps nothing; only one merely suspected (`Unsure`) with no
+    /// speech model here may still go to Cloud, whole and marked private.
+    /// `Ordinary` undoes a suspicion from the start. Never waits on
+    /// transcription.
+    pub fn set_dictation_privacy(&self, privacy: DictationPrivacy) {
+        let recording = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(recording) = recording else { return };
+        recording.watch.set_privacy(match privacy {
+            DictationPrivacy::Ordinary => Privacy::Ordinary,
+            DictationPrivacy::Unsure if !self.has_local_speech() => Privacy::PrivateMayUseHost,
+            DictationPrivacy::Unsure | DictationPrivacy::Known => Privacy::Private,
+        });
+        // Dropped now if the session is free; otherwise at its next piece.
+        if let Ok(mut work) = recording.work.try_lock() {
+            if let Some((session, _, _)) = work.as_mut() {
+                session.apply_privacy();
+            }
+        };
     }
 
     /// Transcribe the rest of the running dictation and clean it up.
@@ -1025,12 +1068,15 @@ impl FnSpeakEngine {
         if let Some(previous) = previous {
             let _ = previous.recv();
         }
-        let (mut session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
-        if recording.private.load(Ordering::SeqCst) {
-            session.keep_private();
-        }
-        let local_only = recording.local_only;
-        session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
+        let (session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
+        let local_only = match recording.watch.privacy() {
+            Some(Privacy::Private) => true,
+            Some(_) => false,
+            None => recording.local_only,
+        };
+        with_capture_epoch(recording.epoch, || {
+            session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, local_only, &p, e))
+        })
     }
 
     /// Throw away the running dictation, if any.
@@ -2426,6 +2472,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unsure_dictation_found_ordinary_is_kept_and_a_known_one_is_not() {
+        let _tap = tap_turn();
+        let (engine, dir) = cloud_only("privacy-later", Mode::FilterOnly);
+        engine.pipeline.lock().unwrap().set_stt(Box::new(FixedTranscript("Ship the build.".into())));
+        engine.local_speech.store(true, Ordering::SeqCst);
+        let audio: Vec<_> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect();
+        let mut unsure = context();
+        unsure.secure = true;
+        unsure.secure_unsure = true;
+        engine.begin_dictation(unsure.clone()).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+        engine.set_dictation_privacy(DictationPrivacy::Ordinary);
+        engine.finish_dictation().unwrap();
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1, "the app answered: not a password");
+        engine.begin_dictation(unsure).unwrap();
+        engine.push_audio(audio).unwrap();
+        engine.set_dictation_privacy(DictationPrivacy::Known);
+        engine.finish_dictation().unwrap();
+        assert_eq!(engine.history(None, 10).unwrap().len(), 1, "known: kept nowhere");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_dictation_kept_private_is_typed_but_not_in_history() {
         let _tap = tap_turn();
         let (engine, dir) = cloud_only("private", Mode::FilterOnly);
@@ -2441,7 +2510,7 @@ mod tests {
         // Found out at the end.
         engine.begin_dictation(context()).unwrap();
         engine.push_audio(audio.clone()).unwrap();
-        engine.keep_dictation_private();
+        engine.set_dictation_privacy(DictationPrivacy::Known);
         assert_eq!(engine.finish_dictation().unwrap().raw, "Ship the build.");
         // Known at the start, whole clip.
         let mut secure = context();

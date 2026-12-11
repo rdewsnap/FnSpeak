@@ -24,7 +24,20 @@ final class NewestRecordingTests: XCTestCase {
         XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: app, nowElement: other), "another field")
         XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 2, startElement: app, nowElement: app), "another app")
         XCTAssertFalse(NewestRecording.sameField(startPid: nil, nowPid: 1, startElement: nil, nowElement: nil), "no app known")
-        // The app answers for neither field: the same app is all there is to go on.
-        XCTAssertTrue(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: nil, nowElement: other))
+        // A field that can't be told isn't taken for the same one.
+        XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: nil, nowElement: other))
+        XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: app, nowElement: nil))
+    }
+
+    func testOnlyTheNewestWaitingCardIsShown() {
+        var cards = NewestCard()
+        cards.wait("older")
+        cards.wait("newer")
+        XCTAssertEqual(cards.take(), "newer")
+        // The second queued show finds nothing.
+        XCTAssertNil(cards.take())
+        cards.wait("older")
+        cards.shownNewer()
+        XCTAssertNil(cards.take())
     }
 }

@@ -230,6 +230,26 @@ enum TextInserter {
     /// The clipboard as it was before FnSpeak's pastes. Main thread only.
     private static var restores = RestoreChain<[NSPasteboardItem]>()
 
+    /// Run `work` once no paste is waiting to put the clipboard back, so
+    /// something written meanwhile isn't overwritten or snapshotted as the
+    /// user's. Main thread.
+    static func whenClipboardFree(_ work: @escaping () -> Void) {
+        guard restores.isIdle else {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { whenClipboardFree(work) }
+        }
+        work()
+    }
+
+    /// Quitting: put the user's clipboard back now if a paste hasn't yet,
+    /// so FnSpeak's text (a password, say) isn't left on it. Main thread.
+    static func restoreClipboardNow() {
+        let pb = NSPasteboard.general
+        guard let saved = restores.restoreNow(now: pb.changeCount) else { return }
+        pb.clearContents()
+        let restorable = saved.filter(filesAnswer)
+        if !restorable.isEmpty { pb.writeObjects(restorable) }
+    }
+
     private static func paste(_ text: String) {
         let pb = NSPasteboard.general
         // Still holding the text of a paste not yet put back: what goes back
@@ -377,6 +397,16 @@ struct RestoreChain<Saved> {
     /// The paste wrote its text, leaving the clipboard at `changeCount`.
     mutating func didPaste(saved: Saved, changeCount: Int) {
         pending = (saved, changeCount)
+    }
+
+    /// No paste is waiting to put the clipboard back.
+    var isIdle: Bool { pending == nil }
+
+    /// Quitting: what to put back now for the paste still waiting, if the
+    /// clipboard still holds its text.
+    mutating func restoreNow(now: Int) -> Saved? {
+        guard let pending else { return nil }
+        return restore(for: pending.changeCount, now: now)
     }
 
     /// Time to put back what the paste at `changeCount` saved, the clipboard
