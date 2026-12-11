@@ -73,6 +73,10 @@ enum ElectronAccessibility {
 
     private static let lock = NSLock()
     private static var tried = Set<pid_t>()
+    /// How many times each process has refused the switch.
+    private static var refusals: [pid_t: Int] = [:]
+    /// An app that refuses the switch this often always will.
+    static let maxTries = 3
     private static var observers: [NSObjectProtocol] = []
 
     /// Marks a process as tried; false when it already was.
@@ -87,16 +91,22 @@ enum ElectronAccessibility {
     static func forget(pid: pid_t) {
         lock.lock()
         tried.remove(pid)
+        refusals[pid] = nil
         lock.unlock()
     }
 
     /// Records how a switch-on went. A failure (likely an app still
     /// launching) releases the process id so the next activation or
-    /// dictation tries once more; a success keeps it claimed.
+    /// dictation tries once more, up to `maxTries`; a success, or the last
+    /// try, keeps it claimed.
     @discardableResult
     static func settle(pid: pid_t, code: AXError) -> Bool {
-        if code != .success { forget(pid: pid) }
-        return code == .success
+        guard code != .success else { return true }
+        lock.lock()
+        defer { lock.unlock() }
+        refusals[pid, default: 0] += 1
+        if refusals[pid, default: 0] < maxTries { tried.remove(pid) }
+        return false
     }
 
     static func hasTried(pid: pid_t) -> Bool {
@@ -136,9 +146,9 @@ enum ElectronAccessibility {
     }
 
     private static func switchOn(_ appElement: AXUIElement) -> (code: AXError, enhanced: Bool) {
-        var code = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        var code = AXCalls.set(appElement, "AXManualAccessibility", kCFBooleanTrue)
         guard needsEnhancedFallback(code: code) else { return (code, false) }
-        code = AXUIElementSetAttributeValue(appElement, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        code = AXCalls.set(appElement, "AXEnhancedUserInterface", kCFBooleanTrue)
         return (code, true)
     }
 
@@ -185,17 +195,14 @@ enum ElectronAccessibility {
     }
 
     private static func query(_ source: AXUIElement) -> (element: AXUIElement?, code: AXError) {
-        var raw: CFTypeRef?
-        let code = AXUIElementCopyAttributeValue(source, kAXFocusedUIElementAttribute as CFString, &raw)
+        let (raw, code) = AXCalls.copy(source, kAXFocusedUIElementAttribute)
         guard code == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return (nil, code) }
         // swiftlint:disable:next force_cast
         return (raw as! AXUIElement, code)
     }
 
     private static func role(_ element: AXUIElement) -> String? {
-        var raw: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &raw) == .success else { return nil }
-        return raw as? String
+        AXCalls.copy(element, kAXRoleAttribute).value as? String
     }
 
     private static func frameworkNames(_ bundleURL: URL?) -> [String] {

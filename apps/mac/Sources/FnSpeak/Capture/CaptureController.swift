@@ -91,14 +91,18 @@ final class CaptureController {
 
     /// A dictation is starting with `context`. Decides whether it's captured.
     func dictationStarting(context: Context) {
+        let skip = skipNow(appId: context.appId)
+        let before = watched?.id
         // The user moved on from the last one: look at it one more time.
-        watcher.finish()
+        watcher.finish { [weak self] in
+            // Skipping this one: no more field looks land on an older dictation.
+            if let self, skip != nil, self.watched?.id == before { self.watched = nil }
+        }
         pending = nil
-        if let skip = skipNow(appId: context.appId) {
+        if let skip {
             if skip != .paused { Log.debug("Capture: skipped (\(skip.rawValue))") }
-            // Flags, notes and field looks mustn't land on an older dictation.
+            // Nor do flags and notes.
             last = nil
-            watched = nil
             return
         }
         captureReset()

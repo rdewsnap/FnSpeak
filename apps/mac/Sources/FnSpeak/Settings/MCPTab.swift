@@ -104,18 +104,44 @@ enum MCPSetup {
 
     /// `isConnected`, read again at most every 30 seconds. The setup
     /// checklist asks every 2 seconds on the main thread, and one of the
-    /// files it reads (~/.claude.json) can run to megabytes. Main thread only.
+    /// files it reads (~/.claude.json) can run to megabytes, so the reading
+    /// is done in the background and the last answer stands meanwhile. Main
+    /// thread only.
     static var isConnectedLately: Bool {
-        if let cached = connectedCache, Date().timeIntervalSince(cached.at) < 30 { return cached.value }
-        let value = isConnected
-        connectedCache = (Date(), value)
-        return value
+        guard let cached = connectedCache else {
+            let value = isConnected
+            connectedCache = (Date(), value)
+            return value
+        }
+        if Date().timeIntervalSince(cached.at) >= 30 { primeConnected() }
+        return cached.value
     }
 
     private static var connectedCache: (at: Date, value: Bool)?
+    private static var readingConnected = false
+    /// Bumped when a config is written, so a read begun before isn't kept.
+    private static var connectedReads = 0
+
+    /// Read it again in the background. Called at launch too, so the first
+    /// to ask doesn't wait.
+    static func primeConnected() {
+        guard !readingConnected else { return }
+        readingConnected = true
+        let read = connectedReads
+        DispatchQueue.global(qos: .utility).async {
+            let value = isConnected
+            DispatchQueue.main.async {
+                readingConnected = false
+                if read == connectedReads { connectedCache = (Date(), value) }
+            }
+        }
+    }
 
     /// A config was just written: look again next time.
-    static func forgetConnected() { connectedCache = nil }
+    static func forgetConnected() {
+        connectedCache = nil
+        connectedReads += 1
+    }
 
     /// The apps the page has steps for. The server is the same for all of
     /// them; only where its command goes differs.

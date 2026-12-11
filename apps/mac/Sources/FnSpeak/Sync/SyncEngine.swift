@@ -341,12 +341,13 @@ final class SyncEngine: ObservableObject {
             guard local.notes[entry.localId] != nil else { return false }
             _ = try await onWorker { try core.deleteNote(id: entry.localId) }
             local.notes[entry.localId] = nil
-            NoteExporter.remove(id: entry.localId)
+            NotesStore.shared.removeExport(id: entry.localId)
             return true
         }
         if let entry, !force, remote.updatedAt <= entry.updatedAt { return false }
         if let entry, !force, entry.owner == state.userId, let note = local.notes[entry.localId],
-           Fingerprint.note(note) != entry.fingerprint, note.updatedAt * 1000 > remote.updatedAt {
+           note.updatedAt * 1000 > remote.updatedAt,
+           try await onWorker({ Fingerprint.note(note) }) != entry.fingerprint {
             // Edited here since the last sync, and more recently: ours wins and goes up next.
             return false
         }
@@ -363,14 +364,15 @@ final class SyncEngine: ObservableObject {
             tags: (try? JSONDecoder().decode([String].self, from: Data(remote.tagsJson.utf8))) ?? [],
             pinned: remote.pinned)
         let localId = entry.flatMap { local.notes[$0.localId] != nil ? $0.localId : nil }
-        let note = try await onWorker {
-            try core.putSyncedNote(id: localId, note: input, createdAt: remote.createdAt / 1000, updatedAt: remote.updatedAt / 1000)
+        let (note, fingerprint) = try await onWorker {
+            let note = try core.putSyncedNote(id: localId, note: input, createdAt: remote.createdAt / 1000, updatedAt: remote.updatedAt / 1000)
+            return (note, Fingerprint.note(note))
         }
         local.notes[note.id] = note
         state.notes[remote.id] = SyncState.Item(
-            localId: note.id, fingerprint: Fingerprint.note(note), updatedAt: remote.updatedAt, owner: remote.userId,
+            localId: note.id, fingerprint: fingerprint, updatedAt: remote.updatedAt, owner: remote.userId,
             teamId: remote.visibility == "team" ? remote.sharedWithTeamId : nil)
-        if let folder = NoteExporter.folder { try? NoteExporter.write(note, to: folder) }
+        NotesStore.shared.updateExport(note)
         return true
     }
 
@@ -387,7 +389,7 @@ final class SyncEngine: ObservableObject {
         }
         if let entry, !force, remote.updatedAt <= entry.updatedAt { return false }
         if let entry, !force, entry.owner == state.userId, let meeting = local.meetings[entry.localId],
-           fingerprint(meeting) != entry.fingerprint {
+           try await onWorker({ Fingerprint.meeting(meeting) }) != entry.fingerprint {
             // Changed here since the last sync; ours goes up next with a newer time.
             return false
         }
@@ -419,10 +421,13 @@ final class SyncEngine: ObservableObject {
                 SyncedSegment(startedMs: $0.startedMs, endedMs: $0.endedMs, speaker: $0.speaker, text: $0.text)
             })
         let localId = entry.flatMap { local.meetings[$0.localId] != nil ? $0.localId : nil }
-        let meeting = try await onWorker { try core.putSyncedMeeting(id: localId, meeting: synced) }
+        let (meeting, fingerprint, transcript) = try await onWorker {
+            let meeting = try core.putSyncedMeeting(id: localId, meeting: synced)
+            return (meeting, Fingerprint.meeting(meeting), Fingerprint.transcript(meeting))
+        }
         local.meetings[meeting.id] = meeting
         state.meetings[remote.id] = SyncState.Item(
-            localId: meeting.id, fingerprint: fingerprint(meeting), transcript: Fingerprint.transcript(meeting),
+            localId: meeting.id, fingerprint: fingerprint, transcript: transcript,
             updatedAt: remote.updatedAt, owner: remote.userId,
             teamId: remote.visibility == "team" ? remote.sharedWithTeamId : nil, startedAt: remote.startedAt)
         return true
@@ -436,8 +441,12 @@ final class SyncEngine: ObservableObject {
         var uploads: [(upload: ServerClient.NoteUpload, fingerprint: String)] = []
         var byLocal = Dictionary(state.notes.map { ($0.value.localId, $0.key) }, uniquingKeysWith: { a, _ in a })
 
-        for note in local.notes.values.sorted(by: { $0.updatedAt < $1.updatedAt }) {
-            let fp = Fingerprint.note(note)
+        let all = Array(local.notes.values)
+        let (notes, fingerprints) = try await onWorker {
+            (all.sorted { $0.updatedAt < $1.updatedAt }, Fingerprint.notes(all))
+        }
+        for note in notes {
+            guard let fp = fingerprints[note.id] else { continue }
             let id = byLocal[note.id] ?? UUID().uuidString.lowercased()
             let item = state.notes[id] ?? SyncState.Item(localId: note.id, fingerprint: "", updatedAt: 0, owner: state.userId)
             guard item.owner == state.userId, fp != item.fingerprint else { continue }
@@ -492,13 +501,16 @@ final class SyncEngine: ObservableObject {
         let byLocal = Dictionary(state.meetings.map { ($0.value.localId, $0.key) }, uniquingKeysWith: { a, _ in a })
         let recording = meetings?.current?.id
 
-        for summary in local.meetings.values.sorted(by: { $0.startedAt < $1.startedAt }) {
-            guard summary.status != .recording, summary.id != recording else { continue }
-            let fp = fingerprint(summary)
+        let all = Array(local.meetings.values)
+        let (summaries, fingerprints) = try await onWorker {
+            (all.sorted { $0.startedAt < $1.startedAt }, Fingerprint.meetings(all))
+        }
+        for summary in summaries {
+            guard summary.status != .recording, summary.id != recording, let fp = fingerprints[summary.id] else { continue }
             let id = byLocal[summary.id] ?? UUID().uuidString.lowercased()
             let item = state.meetings[id] ?? SyncState.Item(localId: summary.id, fingerprint: "", updatedAt: 0, owner: state.userId)
             guard item.owner == state.userId, fp != item.fingerprint else { continue }
-            let transcript = Fingerprint.transcript(summary)
+            let transcript = try await onWorker { Fingerprint.transcript(summary) }
             var segments: [ServerClient.RemoteSegment]?
             if item.updatedAt == 0 || item.transcript != transcript {
                 guard let full = try await onWorker({ try core.meeting(id: summary.id) }) else { continue }
@@ -550,10 +562,6 @@ final class SyncEngine: ObservableObject {
     }
 
     // MARK: - Helpers
-
-    private func fingerprint(_ meeting: Meeting) -> String {
-        Fingerprint.meeting(meeting)
-    }
 
     private func client() throws -> ServerClient {
         guard let client = account.client else { throw ServerError.signedOut }

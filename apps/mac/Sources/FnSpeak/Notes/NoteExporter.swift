@@ -46,8 +46,7 @@ enum NoteExporter {
     }
 
     /// Delete a note's file, e.g. after the note was deleted.
-    static func remove(id: Int64) {
-        guard let folder = connectedFolder else { return }
+    static func remove(id: Int64, from folder: URL) {
         for url in files(for: id, in: folder) { try? FileManager.default.removeItem(at: url) }
     }
 

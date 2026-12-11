@@ -161,6 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] on in self?.meetingsSwitched(on: on) }
         ModelDownloader.shared.onReady = { [weak self] item in self?.modelArrived(item) }
 
+        MCPSetup.primeConnected()
+        ConnectorsModel.shared.refresh()
         if prefs.onboarded {
             begin()
             // Opened by hand, show the window; started at login, stay out of the way.
@@ -605,13 +607,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// way just comes back into view, and a start that can't go ahead (model
     /// still loading, no mic) says why without asking.
     private func meetingFromPill() {
-        guard meetings.canStart, meetings.readyToRecord, MeetingDetector.shouldConfirmStartNow() else {
-            return meetings.requestStart()
-        }
-        overlay.confirm(.init(heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe")) { [weak self] in
-            self?.meetings.requestStart()
+        guard meetings.canStart, meetings.readyToRecord else { return meetings.requestStart() }
+        // The look is already on its way: a second click adds nothing.
+        guard !lookingForCall else { return }
+        lookingForCall = true
+        MeetingDetector.shouldConfirmStartNow { [weak self] confirm in
+            guard let self else { return }
+            self.lookingForCall = false
+            guard confirm, self.meetings.canStart else { return self.meetings.requestStart() }
+            self.overlay.confirm(.init(heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe")) { [weak self] in
+                self?.meetings.requestStart()
+            }
         }
     }
+
+    /// The Meeting button was pressed and what's on screen is being looked at.
+    private var lookingForCall = false
 
     /// The notes bar's mic button: start a dictation, or finish the running one.
     private func toggleNoteDictation() {
@@ -686,6 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
         PhoneLink.shared.shutdown()
+        SyncState.flush()
         engine.shutdown()
     }
 

@@ -143,6 +143,23 @@ final class TextTargetTests: XCTestCase {
         ElectronAccessibility.forget(pid: pid)
     }
 
+    /// An app that always refuses isn't asked on every focus read.
+    func testAnAppThatKeepsRefusingIsLeftAloneAfterThreeTries() {
+        let pid: pid_t = 987_655
+        ElectronAccessibility.forget(pid: pid)
+        for attempt in 1...ElectronAccessibility.maxTries {
+            XCTAssertTrue(ElectronAccessibility.claim(pid: pid), "try \(attempt)")
+            ElectronAccessibility.settle(pid: pid, code: .attributeUnsupported)
+        }
+        XCTAssertEqual(ElectronAccessibility.maxTries, 3)
+        XCTAssertTrue(ElectronAccessibility.hasTried(pid: pid))
+        XCTAssertFalse(ElectronAccessibility.claim(pid: pid))
+        // A new process with the same id starts again.
+        ElectronAccessibility.forget(pid: pid)
+        XCTAssertTrue(ElectronAccessibility.claim(pid: pid))
+        ElectronAccessibility.forget(pid: pid)
+    }
+
     func testAccessibilityIsSwitchedOnForASilentElectronApp() {
         XCTAssertTrue(ElectronAccessibility.shouldSwitchOn(bundleId: "com.example.chat", frameworks: electronFrameworks, answering: false, alreadyTried: false))
         // Known by id when the bundle can't be read.

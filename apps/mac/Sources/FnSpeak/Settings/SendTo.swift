@@ -37,6 +37,44 @@ enum FolderHealth: Equatable {
     }
 }
 
+/// `FolderHealth` for views, which ask on every redraw: the last answer, with
+/// the folder looked at again in the background. One on a network share that
+/// has gone away can take half a minute to say so. Main thread only.
+final class FolderHealthMonitor {
+    /// A redraw this soon after a look doesn't look again.
+    static let fresh: TimeInterval = 1
+
+    private var seen: [String: (health: FolderHealth, at: Date)] = [:]
+    private var looking: Set<String> = []
+    private let check: (String) -> FolderHealth
+    private let changed: () -> Void
+
+    init(check: @escaping (String) -> FolderHealth = { FolderHealth.check($0) }, changed: @escaping () -> Void) {
+        self.check = check
+        self.changed = changed
+    }
+
+    /// Taken to be fine until it's been looked at once.
+    func health(of path: String, now: Date = Date()) -> FolderHealth {
+        guard !path.isEmpty else { return .notChosen }
+        let last = seen[path]
+        if last.map({ now.timeIntervalSince($0.at) >= Self.fresh }) ?? true, looking.insert(path).inserted {
+            let check = check
+            DispatchQueue.global(qos: .userInitiated).async {
+                let health = check(path)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let before = self.seen[path]?.health ?? .ok
+                    self.looking.remove(path)
+                    self.seen[path] = (health, Date())
+                    if health != before { self.changed() }
+                }
+            }
+        }
+        return last?.health ?? .ok
+    }
+}
+
 /// Files are only ever written straight inside the folder the user chose.
 enum SafePath {
     /// `name` inside `folder`, or nil if the name would land anywhere else
@@ -308,9 +346,10 @@ struct FolderRow: View {
 /// A warning under a folder that can't be written to right now.
 struct FolderHealthNote: View {
     let path: String
+    @ObservedObject private var connectors = ConnectorsModel.shared
 
     var body: some View {
-        if let message = FolderHealth.check(path).message {
+        if let message = connectors.health(of: path).message {
             Label(message, systemImage: "exclamationmark.triangle.fill")
                 .font(.callout).foregroundStyle(Theme.warning)
                 .fixedSize(horizontal: false, vertical: true)
