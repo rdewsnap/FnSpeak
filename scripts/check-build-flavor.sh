@@ -31,7 +31,9 @@ swift_hits="$(nm -U "$BIN" | grep -cE '7FnSpeak[0-9]+[Cc]apture' || true)"
 rust_hits="$(nm -U "$LIB" | grep -cE 'fnspeak_ffi7capture|func_capture_' || true)"
 # Strings only the capture code uses, in case some of it were inlined into a
 # caller and left no symbol of its own.
-MARKERS='capture\.paused|capture\.excludedApps|com\.fnspeak\.capture|metadata_never_index|index\.jsonl'
+# (Not .metadata_never_index: the folder of dictations waiting to be tried
+# again uses it too, in every build.)
+MARKERS='capture\.paused|capture\.excludedApps|com\.fnspeak\.capture|index\.jsonl'
 string_hits="$(strings -a "$BIN" | grep -cE "$MARKERS" || true)"
 # The tester build's problem report: its types, and the heading of the
 # README it writes into every report.
