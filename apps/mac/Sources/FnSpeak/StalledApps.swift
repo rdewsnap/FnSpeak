@@ -82,6 +82,12 @@ enum AXCalls {
         return (code == .success ? value : nil, code)
     }
 
+    static func copy(_ element: AXUIElement, _ name: String, for parameter: CFTypeRef) -> CFTypeRef? {
+        var value: CFTypeRef?
+        let code = watched(element) { AXUIElementCopyParameterizedAttributeValue(element, name as CFString, parameter, &value) }
+        return code == .success ? value : nil
+    }
+
     static func set(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> AXError {
         watched(element) { AXUIElementSetAttributeValue(element, name as CFString, value) }
     }

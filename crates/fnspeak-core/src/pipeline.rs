@@ -750,7 +750,8 @@ impl Pipeline {
             return Ok(result);
         }
 
-        let plain = filter(&spoken);
+        // "$345" for "three forty-five": Whisper's, not the speaker's.
+        let plain = crate::filter::clock_times(&filter(&spoken));
         // What this app expects: its misheard terms put right, then its
         // commands and symbols written the way it reads them. Done by rule,
         // so it holds with the cleanup model off.

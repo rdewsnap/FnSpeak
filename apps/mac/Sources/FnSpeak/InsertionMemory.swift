@@ -16,6 +16,10 @@ enum InsertionMemory {
         /// The focused field it was typed into.
         let field: AXUIElement
         let at: Date
+        /// Where in the field it ended, in UTF-16 units: the caret when the
+        /// key went down, less what was deleted, plus what was typed. Nil
+        /// when that caret wasn't known for sure; then it is never carried on.
+        let end: Int?
     }
 
     /// The core won't carry on anything older; neither is it sent.
@@ -23,20 +27,36 @@ enum InsertionMemory {
 
     private(set) static var last: Entry?
 
-    /// Remember a dictation just typed. Without a field to tie it to there's
-    /// no telling where it went, so nothing is kept.
-    static func remember(_ text: String, appId: String, field: AXUIElement?, at: Date = Date()) {
+    /// The caret read when the key went down, and its field.
+    private static var keyDown: (field: AXUIElement, caret: Int)?
+
+    /// Note where the caret was when the key went down: nil when unsure.
+    static func noteKeyDown(field: AXUIElement, caret: Int?) {
+        keyDown = caret.map { (field, $0) }
+    }
+
+    /// Remember a dictation just typed, after deleting `deleteBefore`
+    /// characters. Without a field to tie it to there's no telling where it
+    /// went, so nothing is kept.
+    static func remember(_ text: String, appId: String, field: AXUIElement?, deleteBefore: Int = 0, at: Date = Date()) {
         guard let field, !text.isEmpty, !appId.isEmpty else { return forget() }
-        last = Entry(text: text, appId: appId, field: field, at: at)
+        let start = keyDown.flatMap { CFEqual($0.field, field) ? $0.caret : nil }
+        last = Entry(text: text, appId: appId, field: field, at: at, end: start.map { max(0, $0 - deleteBefore) + text.utf16.count })
+        keyDown = nil
     }
 
     static func forget() {
         last = nil
+        keyDown = nil
     }
 
-    /// The last dictation, if the cursor is in the field it was typed into.
-    static func lastInsert(appId: String, field: AXUIElement?, now: Date = Date()) -> LastInsert? {
-        guard let last, let field, matches(last, appId: appId, now: now), CFEqual(last.field, field) else { return nil }
+    /// The last dictation, if the cursor is in the field it was typed into
+    /// and exactly where it ended: an earlier copy of the same words
+    /// elsewhere in the field doesn't count.
+    static func lastInsert(appId: String, field: AXUIElement?, caret: Int?, now: Date = Date()) -> LastInsert? {
+        guard let last, let field, let caret, last.end == caret, matches(last, appId: appId, now: now), CFEqual(last.field, field) else {
+            return nil
+        }
         return LastInsert(text: last.text, ageMs: UInt64(max(0, now.timeIntervalSince(last.at)) * 1000))
     }
 
@@ -48,8 +68,9 @@ enum InsertionMemory {
         guard let last, matches(last, appId: appId, now: Date()),
               let field = ContextReader.focusedTextElement(), CFEqual(last.field, field),
               let value = ContextReader.value(of: field),
-              let selection = ContextReader.selection(in: field), selection.length == 0 else { return false }
-        return ContextReader.around(value as NSString, selection: selection).0.hasSuffix(last.text)
+              let caret = ContextReader.caretReading(in: field, text: value as NSString), caret.sure, caret.range.length == 0,
+              caret.range.location == last.end else { return false }
+        return ContextReader.around(value as NSString, selection: caret.range).0.hasSuffix(last.text)
     }
 
     /// Same app, recent, and not FnSpeak's own windows (the notes bar

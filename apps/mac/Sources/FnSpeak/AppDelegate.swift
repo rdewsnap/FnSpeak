@@ -700,7 +700,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     InsertionMemory.forget()
                     self.lastInsert = nil
                 } else {
-                    InsertionMemory.remember(typed, appId: context.appId, field: ContextReader.focusedTextElement())
+                    InsertionMemory.remember(typed, appId: context.appId, field: ContextReader.focusedTextElement(),
+                                             deleteBefore: carriesOn ? Int(dictation.deleteBefore) : 0)
                     // The raw swap puts back the full stop the comma replaced.
                     self.lastInsert = (typed, context.appId, carriesOn ? ". " + dictation.raw : dictation.raw)
                     // Snippet text isn't something the user dictated; edits to it teach nothing.
