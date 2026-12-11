@@ -365,6 +365,32 @@ final class EngineController: ObservableObject {
         }
     }
 
+    /// After the Mac wakes: get the next dictation's slow parts ready. The
+    /// core's own timers stop while the Mac sleeps, so it doesn't know its
+    /// cleanup model has gone cold or its connections have dropped.
+    func warmAfterWake() {
+        guard let engine, isReady else { return }
+        if prefs.usesCloud {
+            // A fresh client: the old one's connections died in the sleep,
+            // and the next key press wakes the host on a new one. Not woken
+            // here, as that starts a machine whether or not anyone dictates.
+            guard let cloud = cloudDictation() else { return }
+            queue.async { Self.setCloud(cloud, on: engine) }
+        } else if prefs.mode == "local", cleanupProblem == nil {
+            queue.async {
+                // A filler, so the rules don't settle it without the model.
+                // Nothing is kept: not in history, not in vocabulary.
+                let nowhere = Context(appId: "", appName: "", windowTitle: "", url: nil, textBefore: "", style: nil)
+                let result = try? engine.cleanText(raw: "Um, so can you, uh, send me the notes today?", context: nowhere)
+                Log.debug("Cleanup warmed up after sleep: \(result.map { "\($0.cleanupMs) ms" } ?? "failed")")
+                #if FNSPEAK_CAPTURE
+                // A dictation may have started meanwhile: this isn't part of it.
+                captureReset()
+                #endif
+            }
+        }
+    }
+
     /// Drop the dictation started with `beginDictation`, if any.
     func cancelDictation() {
         guard let engine else { return }

@@ -42,6 +42,9 @@ final class AudioRecorder {
     private var announcedSession: Int?
     /// The recording in progress, if any. Audio from any other is dropped.
     private var liveSession: Int?
+    /// While `stop` waits for the last words: when the key came up, in host
+    /// seconds, and what to signal once audio from then has arrived.
+    private var tail: (released: TimeInterval, arrived: DispatchSemaphore)?
     /// When this recording's microphone came up, for the log.
     private var timings = MicTimings()
 
@@ -134,6 +137,16 @@ final class AudioRecorder {
         }
     }
 
+    /// Build the spare engine again, after something (the Mac sleeping) that
+    /// may have left the one waiting unusable.
+    func renewSpare() {
+        work.async {
+            guard self.engine == nil, self.lock.withLock({ self.liveSession == nil }) else { return }
+            self.spare = nil
+            self.prepareSpare()
+        }
+    }
+
     /// Build the engine for the next recording: on the microphone picked in
     /// settings, or the system's.
     private func prepareSpare() {
@@ -207,10 +220,29 @@ final class AudioRecorder {
         work.async { self.open(session, attempt: 1) }
     }
 
-    /// Stop and return everything recorded since `start()`.
+    /// Send the running recording's audio to `handler`: all of it so far, in
+    /// one piece, then the rest as `start(onChunk:)` would. For a handler
+    /// that takes a while to make, so the microphone needn't wait for it.
+    func feed(_ handler: @escaping ([Float]) -> Void) {
+        lock.withLock {
+            guard liveSession != nil else { return }
+            onChunk = handler
+            emitted = 0
+            emitChunk(force: false)
+        }
+    }
+
+    /// Longest `stop(keepingTail:)` waits for the last words. The system
+    /// hands audio over about 100 ms at a time whatever the tap asks for.
+    static let tailWait: TimeInterval = 0.12
+
+    /// Stop and return everything recorded since `start()`. `keepingTail`:
+    /// first wait, up to `tailWait`, for what was said just before the call
+    /// and is still inside the audio system.
     @discardableResult
-    func stop() -> [Float] {
+    func stop(keepingTail: Bool = false) -> [Float] {
         guard isRecording else { return [] }
+        if keepingTail { awaitTail() }
         isRecording = false
         let (audio, loudest): ([Float], Float) = lock.withLock {
             liveSession = nil
@@ -235,6 +267,30 @@ final class AudioRecorder {
             }
         }
         return audio
+    }
+
+    /// Wait for the audio up to now. The recording carries on meanwhile, so
+    /// what arrives is added the usual way. Nothing to wait for if the
+    /// microphone never came up, or the meeting lending it has ended.
+    private func awaitTail() {
+        if borrowing, Self.lender == nil { return }
+        let arrived = DispatchSemaphore(value: 0)
+        let waiting: Bool = lock.withLock {
+            guard timings.firstBufferMs != nil else { return false }
+            tail = (AVAudioTime.seconds(forHostTime: mach_absolute_time()), arrived)
+            return true
+        }
+        guard waiting else { return }
+        let from = Date()
+        let inTime = arrived.wait(timeout: .now() + Self.tailWait) == .success
+        lock.withLock { tail = nil }
+        Log.debug("Waited \(Int(Date().timeIntervalSince(from) * 1000)) ms for the last words\(inTime ? "" : ", and they didn't come")")
+    }
+
+    /// Whether a buffer just delivered reaches the moment the key came up.
+    /// One with no time on it (a meeting's) counts: it was delivered after.
+    static func reachesRelease(bufferEnd: TimeInterval?, released: TimeInterval) -> Bool {
+        bufferEnd.map { $0 >= released } ?? true
     }
 
     private func isLive(_ session: Int) -> Bool {
@@ -417,8 +473,11 @@ final class AudioRecorder {
                 return
             }
             rate = Int(format.sampleRate)
-            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                self?.append(buffer, tap)
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
+                // `when` is the buffer's first frame.
+                let end = when.isHostTimeValid
+                    ? AVAudioTime.seconds(forHostTime: when.hostTime) + Double(buffer.frameLength) / buffer.format.sampleRate : nil
+                self?.append(buffer, tap, end: end)
             }
             engine.prepare()
             do { try engine.start() } catch { failure = error }
@@ -454,7 +513,8 @@ final class AudioRecorder {
         emitted = samples.count
     }
 
-    private func append(_ buffer: AVAudioPCMBuffer, _ tap: Tap) {
+    /// `end`: when the buffer's last frame was recorded, in host seconds.
+    private func append(_ buffer: AVAudioPCMBuffer, _ tap: Tap, end: TimeInterval? = nil) {
         guard isLive(tap.session) else { return }
         // Built from the audio that actually arrives, so a format that
         // changed under the tap still converts.
@@ -493,6 +553,10 @@ final class AudioRecorder {
             samples.append(contentsOf: chunk)
             emitChunk(force: false)
             peak = max(peak, level)
+            if let tail, Self.reachesRelease(bufferEnd: end, released: tail.released) {
+                self.tail = nil
+                tail.arrived.signal()
+            }
             return true
         }
         guard kept else { return }
