@@ -11,15 +11,24 @@
 use super::CleanupError;
 use std::ops::Range;
 
+/// The most numbers a text can have and still be compared. Nobody dictates
+/// more, and comparing them takes time that grows with the square of it.
+const MOST: usize = 256;
+
 /// One number in a text.
 #[derive(Debug)]
 struct Number {
-    /// Its value in digits: "25" for "twenty five". "half" and "quarter"
-    /// stand for themselves.
+    /// Its value in digits: "25" for "twenty five", "5000" for "5K", "2/3"
+    /// for "two thirds". "half" and "quarter" stand for themselves.
     digits: String,
-    /// The other thing it may mean: 5000 for "5K", 20 in "a twenty second
-    /// timer".
+    /// Zeros it was written with in front: two for "005".
+    pad: usize,
+    /// The other thing it may mean: 20 in "a twenty second timer".
     or: Option<String>,
+    /// Whether it's below zero, where that's clear.
+    below_zero: Option<bool>,
+    /// The cents that go with the dollars before it.
+    cents: bool,
     at: Range<usize>,
     /// Numbers said in one breath share this, and may be written as one:
     /// "two thirty" → "2:30", "five five five" → "555".
@@ -34,12 +43,79 @@ struct Number {
 
 impl Number {
     fn is(&self, other: &Number) -> bool {
-        self.digits == other.digits || self.or.as_ref() == Some(&other.digits) || other.or.as_ref() == Some(&self.digits)
+        same_sign(self, other)
+            && (self.digits == other.digits
+                || self.or.as_ref() == Some(&other.digits)
+                || other.or.as_ref() == Some(&self.digits)
+                || ((self.is_fraction() || other.is_fraction()) && ratio(&self.digits).is_some_and(|r| Some(r) == ratio(&other.digits))))
+    }
+
+    fn is_fraction(&self) -> bool {
+        self.lone_fraction() || self.digits.contains('/')
+    }
+
+    fn whole(&self) -> bool {
+        self.digits.bytes().all(|b| b.is_ascii_digit())
     }
 
     fn lone_fraction(&self) -> bool {
         matches!(self.digits.as_str(), "half" | "quarter")
     }
+}
+
+/// Neither says it's below zero while the other says it isn't.
+fn same_sign(a: &Number, b: &Number) -> bool {
+    a.below_zero.is_none() || b.below_zero.is_none() || a.below_zero == b.below_zero
+}
+
+/// "half", "2/4" and "0.5" as the same fraction, in lowest terms.
+fn ratio(digits: &str) -> Option<(u64, u64)> {
+    let (top, bottom) = match digits {
+        "half" => (1, 2),
+        "quarter" => (1, 4),
+        _ => match (digits.split_once('/'), digits.split_once('.')) {
+            (Some((top, bottom)), _) => (top.parse().ok()?, bottom.parse().ok()?),
+            (None, Some((whole, part))) if whole.len() < 9 && part.len() < 9 => {
+                (format!("{whole}{part}").parse().ok()?, 10u64.pow(part.len() as u32))
+            }
+            _ => return None,
+        },
+    };
+    let (mut a, mut b): (u64, u64) = (top, bottom);
+    while b > 0 {
+        (a, b) = (b, a % b);
+    }
+    (bottom > 0 && a > 0).then(|| (top / a, bottom / a))
+}
+
+/// What the fraction word says the bottom number is: 3 for "thirds".
+fn bottom_number(word: &str) -> Option<u32> {
+    const WORDS: &[(&str, u32)] = &[
+        ("half", 2),
+        ("halves", 2),
+        ("third", 3),
+        ("thirds", 3),
+        ("quarter", 4),
+        ("quarters", 4),
+        ("fourth", 4),
+        ("fourths", 4),
+        ("fifth", 5),
+        ("fifths", 5),
+        ("sixth", 6),
+        ("sixths", 6),
+        ("seventh", 7),
+        ("sevenths", 7),
+        ("eighth", 8),
+        ("eighths", 8),
+        ("ninth", 9),
+        ("ninths", 9),
+        ("tenth", 10),
+        ("tenths", 10),
+        ("twelfths", 12),
+        ("sixteenths", 16),
+        ("hundredths", 100),
+    ];
+    WORDS.iter().find(|(w, _)| word.eq_ignore_ascii_case(w)).map(|(_, n)| *n)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +201,12 @@ fn scaled(number: &str, zeros: usize) -> String {
 /// and forty", "twenty-fifth". Returns its value, where it ends, whether
 /// it's an ordinal, and the other thing it may mean.
 fn in_words(text: &str, first: Range<usize>) -> (u64, usize, bool, Option<String>) {
+    words_to_number(text, first, true)
+}
+
+/// [`in_words`], stopping at an "and" unless `joined`. Looking past an "and"
+/// never looks past the next one, so the time taken doesn't multiply.
+fn words_to_number(text: &str, first: Range<usize>, joined: bool) -> (u64, usize, bool, Option<String>) {
     let (mut total, mut group, mut end) = (0u64, 0u64, first.end);
     let (mut last, mut smallest) = (None, u64::MAX);
     let mut or = None;
@@ -158,10 +240,13 @@ fn in_words(text: &str, first: Range<usize>) -> (u64, usize, bool, Option<String
         word = next_word(text, end);
         // "two hundred and forty", but not "one hundred and two hundred".
         if let Some(and) = word.clone().filter(|w| text[w.clone()].eq_ignore_ascii_case("and")) {
-            word = next_word(text, and.end).filter(|w| match (last, in_words(text, w.clone()).0) {
-                (Some(Kind::Hundred), more) => (1..100).contains(&more) || more >= 1000,
-                (Some(Kind::Scale), more) => (1..1000).contains(&more),
-                _ => false,
+            let big = joined && matches!(last, Some(Kind::Hundred | Kind::Scale));
+            word = next_word(text, and.end).filter(|_| big).filter(|w| {
+                let more = words_to_number(text, w.clone(), false).0;
+                match last {
+                    Some(Kind::Hundred) => (1..100).contains(&more) || more >= 1000,
+                    _ => (1..1000).contains(&more),
+                }
             });
         }
     }
@@ -246,6 +331,83 @@ fn carry_on(text: &str, number: &mut String, mut end: usize) -> usize {
     end
 }
 
+/// Is the number at `at` below zero? Not known where it may only be a dash
+/// that was said.
+fn below_zero(text: &str, at: usize, before: &str, last: Option<&Number>) -> Option<bool> {
+    let lead = text[..at].trim_end_matches('$');
+    if let Some(front) = lead.strip_suffix(['-', '–', '−']).filter(|_| text[at..].starts_with(|c: char| c.is_ascii_digit())) {
+        // Not "5-10" or "v-2".
+        return Some(front.is_empty() || front.ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '“')));
+    }
+    // "10 - 5" and "- 5 eggs".
+    if lead.ends_with("- ") || lead.ends_with("− ") {
+        return None;
+    }
+    let close = lead.ends_with(' ') && lead.trim_end().ends_with(before);
+    match before.to_ascii_lowercase().as_str() {
+        // "ten minus five" is a sum.
+        "minus" if close => {
+            let sum = last.is_some_and(|n| text[n.at.end..at].trim().eq_ignore_ascii_case("minus"));
+            (!sum).then_some(true)
+        }
+        "negative" if close => Some(true),
+        "dash" | "hyphen" | "flag" => None,
+        _ => Some(false),
+    }
+}
+
+/// Could this be the year as the filter leaves it, "in twenty five" for "in
+/// twenty twenty five"? It takes one "twenty" for a stutter before the model
+/// or the check sees it.
+fn short_year(text: &str, value: u64, before: &str, end: usize) -> bool {
+    const BEFORE: &[&str] = &[
+        "in",
+        "by",
+        "since",
+        "until",
+        "till",
+        "before",
+        "after",
+        "from",
+        "of",
+        "to",
+        "for",
+        "through",
+        "during",
+        "early",
+        "mid",
+        "late",
+        "year",
+        "and",
+        "or",
+        "q",
+        "spring",
+        "summer",
+        "fall",
+        "autumn",
+        "winter",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    const COUNTED: &[&str] = &[
+        "second", "seconds", "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "years", "percent",
+        "dollars", "people", "of", "more", "or",
+    ];
+    (20..30).contains(&value)
+        && (BEFORE.iter().any(|w| before.eq_ignore_ascii_case(w)) || before.ends_with(|c: char| c.is_ascii_digit()))
+        && !next_word(text, end).is_some_and(|w| COUNTED.iter().any(|c| text[w.clone()].eq_ignore_ascii_case(c)))
+}
+
 /// Is this "one" a pronoun ("this one", "one of them"), not a count?
 fn pronoun_one(before: &str, text: &str, end: usize) -> bool {
     const BEFORE: &[&str] = &[
@@ -257,12 +419,13 @@ fn pronoun_one(before: &str, text: &str, end: usize) -> bool {
         || next_word(text, end).is_none_or(|w| AFTER.iter().any(|a| text[w.clone()].eq_ignore_ascii_case(a)))
 }
 
-/// Every number in a text, in order.
+/// Every number in a text, in order, up to one more than [`MOST`].
 fn numbers(text: &str) -> Vec<Number> {
     let mut out: Vec<Number> = Vec::new();
     let (mut run, mut pos, mut before) = (0, 0, "");
-    while let Some(c) = text[pos..].chars().next() {
+    while let Some(c) = text[pos..].chars().next().filter(|_| out.len() <= MOST) {
         let at = pos;
+        let mut pad = 0;
         let is_before = |words: &[&str]| words.iter().any(|w| before.eq_ignore_ascii_case(w));
         let (mut digits, mut or, mut weak, mut order, mut marker) = (String::new(), None, false, false, false);
         if c.is_ascii_digit() {
@@ -273,16 +436,27 @@ fn numbers(text: &str) -> Vec<Number> {
                 digits.insert_str(0, "0.");
             } else if !digits.contains('.') {
                 let zeros = digits.len() - digits.trim_start_matches('0').len();
-                digits.drain(..zeros.min(digits.len() - 1));
+                pad = zeros.min(digits.len() - 1);
+                digits.drain(..pad);
+                // "2/3" is one thing, whether a fraction or a date.
+                let count = |from: usize| text[from..].bytes().take_while(u8::is_ascii_digit).count();
+                let bottom = pos + 1;
+                if digits.len() <= 2 && text[pos..].starts_with('/') && !text[..at].ends_with('/') {
+                    let n = count(bottom);
+                    let ends =
+                        !text[bottom + n..].starts_with(['/', '.']) || !text[bottom + n + 1..].starts_with(|c: char| c.is_ascii_digit());
+                    if (1..=2).contains(&n) && ends {
+                        digits = format!("{digits}/{}", text[bottom..bottom + n].trim_start_matches('0'));
+                        pos = bottom + n;
+                    }
+                }
             }
             let rest = &text[pos..];
             order = ["st", "nd", "rd", "th"].iter().any(|s| rest.starts_with(s));
-            let line = text[..at].rsplit('\n').next().unwrap_or_default();
-            marker = line.trim().is_empty() && (rest.starts_with(". ") || rest.starts_with(") "));
-            pos = carry_on(text, &mut digits, pos);
-            if text[pos..].starts_with(['½']) {
-                digits.push_str(".5");
-                pos += '½'.len_utf8();
+            let line = text[..at].trim_end_matches([' ', '\t', '\r']);
+            marker = (rest.starts_with(". ") || rest.starts_with(") ")) && (line.is_empty() || line.ends_with('\n'));
+            if !digits.contains('/') {
+                pos = carry_on(text, &mut digits, pos);
             }
         } else if c.is_alphabetic() {
             let end = pos + text[pos..].find(|c: char| !c.is_alphabetic()).unwrap_or(text.len() - pos);
@@ -296,11 +470,32 @@ fn numbers(text: &str) -> Vec<Number> {
                 (digits, or, order) = (value.to_string(), other, ordinal);
                 pos = if ordinal { to } else { carry_on(text, &mut digits, to) };
                 let alone = to == end && pos == end;
+                if alone && ordinal && is_before(&["a"]) && value > 2 {
+                    or = Some(format!("1/{value}"));
+                } else if !ordinal && pos == to && short_year(text, value, before, to) {
+                    or = Some(format!("20{value}"));
+                }
                 weak =
                     alone && (word.eq_ignore_ascii_case("second") || (word.eq_ignore_ascii_case("one") && pronoun_one(before, text, end)));
             } else if word.eq_ignore_ascii_case("half") || word.eq_ignore_ascii_case("quarter") {
                 (digits, weak) = (word.to_ascii_lowercase(), true);
-            } else if word.eq_ignore_ascii_case("dollar") && before.eq_ignore_ascii_case("a") {
+            }
+            // "two thirds", "three quarters", "one half".
+            let bottom = bottom_number(word).filter(|_| !glued).filter(|_| {
+                out.last().is_some_and(|n: &Number| {
+                    let close = matches!(&text[n.at.end..at], " " | "-");
+                    let top = n.digits.len() <= 2 && !n.order && n.digits.bytes().all(|b| b.is_ascii_digit());
+                    let half_or_quarter = matches!(digits.as_str(), "half" | "quarter") && matches!(n.digits.as_str(), "1" | "3");
+                    close && top && (word.ends_with(['s', 'S']) || half_or_quarter)
+                })
+            });
+            if let Some((bottom, top)) = bottom.zip(out.last_mut()) {
+                top.digits = format!("{}/{bottom}", top.digits);
+                (top.or, top.weak, top.at.end) = (None, false, end);
+                before = word;
+                continue;
+            }
+            if word.eq_ignore_ascii_case("dollar") && before.eq_ignore_ascii_case("a") {
                 // "a dollar fifty"
                 if next_word(text, end).is_some_and(|w| spoken(&text[w]).is_some()) {
                     digits.push('1');
@@ -328,14 +523,34 @@ fn numbers(text: &str) -> Vec<Number> {
                 before = word;
                 continue;
             }
-        } else if c == '½' {
+        } else if let Some((fraction, part)) =
+            [('½', ("half", ".5")), ('¼', ("quarter", ".25")), ('¾', ("3/4", ".75")), ('⅓', ("1/3", "")), ('⅔', ("2/3", ""))]
+                .iter()
+                .find(|(sign, _)| *sign == c)
+                .map(|(_, f)| *f)
+        {
             pos += c.len_utf8();
-            (digits, weak) = ("half".into(), true);
+            let whole = out.last_mut().filter(|n| !part.is_empty() && matches!(&text[n.at.end..at], "" | " ") && n.whole());
+            if let Some(whole) = whole {
+                whole.digits.push_str(part);
+                whole.at.end = pos;
+                continue;
+            }
+            (digits, weak) = (fraction.into(), fraction.len() > 3);
         } else {
             pos += c.len_utf8();
             continue;
         }
-        // "fifteen cents" is $0.15, as well as "5K", "five k" and "$2M".
+        // "2 1/2" is 2.5.
+        if let Some(part) = [("1/2", ".5"), ("1/4", ".25"), ("3/4", ".75")].iter().find(|(f, _)| *f == digits).map(|(_, part)| part) {
+            if let Some(whole) = out.last_mut().filter(|n| c.is_ascii_digit() && &text[n.at.end..at] == " " && n.whole() && !n.order) {
+                whole.digits.push_str(part);
+                whole.at.end = pos;
+                continue;
+            }
+        }
+        // "fifteen cents" is $0.15, as well as 15. "5K", "five k" and "$2M"
+        // are what they stand for, but "5 b 2" is a name, and "one m" a stutter.
         let letter = text[pos..].trim_start_matches(' ');
         let zeros = match letter.as_bytes().first().map(u8::to_ascii_lowercase) {
             Some(b'k') => 3,
@@ -343,16 +558,35 @@ fn numbers(text: &str) -> Vec<Number> {
             Some(b'b') => 9,
             _ => 0,
         };
-        if zeros > 0 && !letter[1..].starts_with(char::is_alphanumeric) && digits.as_bytes()[0].is_ascii_digit() {
-            or = Some(scaled(&digits, zeros));
+        let suffix = zeros > 0
+            && !weak
+            && !letter[1..].starts_with(char::is_alphanumeric)
+            && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if suffix {
+            let after = letter[1..].trim_start_matches(' ');
+            let name = after.starts_with(|c: char| c.is_ascii_digit())
+                || next_word(letter, 1)
+                    .is_some_and(|w| matches!(&letter[w.clone()], "b" | "B" | "x" | "X") || spoken(&letter[w.clone()]).is_some());
+            // "m-122" is a road, and "four oh one k" a pension.
+            let hyphened = zeros > 3 && letter[1..].starts_with(['-', '\'']);
+            let pension = matches!(digits.as_str(), "401" | "403" | "457")
+                || (matches!(digits.as_str(), "1" | "3") && out.last().is_some_and(|n| n.digits == "0" && n.run == run));
+            if !name && !hyphened && !pension {
+                digits = scaled(&digits, zeros);
+            }
         } else if digits.len() < 3 && letter.starts_with("cent") && !digits.contains('.') {
             or = Some(format!("0.{digits:0>2}"));
         } else if is_before(&["point"]) && or.is_none() {
             or = Some(format!("0.{digits}"));
         }
+        let below_zero = below_zero(text, at, before, out.last());
+        let cents = out.last().is_some_and(|n| {
+            let between = text[n.at.start..at].to_ascii_lowercase();
+            n.run == run && n.whole() && between.len() < 200 && between.contains("dollar")
+        });
         order |= marker || is_before(&["number", "bullet", "item", "step"]);
         before = &text[at..pos];
-        out.push(Number { digits, or, at: at..pos, run, weak, order, marker });
+        out.push(Number { digits, pad, or, below_zero, cents, at: at..pos, run, weak, order, marker });
     }
     // "five to ten thousand" may be 5,000 to 10,000.
     for i in 1..out.len() {
@@ -372,9 +606,26 @@ fn same(said: &[Number], written: &[Number]) -> bool {
     if let ([a], [b]) = (said, written) {
         return a.is(b);
     }
+    for (one, several) in [(said, written), (written, said)] {
+        let [one] = one else { continue };
+        // "1/3" for "one third", "9/11" for "nine eleven".
+        if one.digits.contains('/') && one.digits.split('/').eq(several.iter().map(|n| n.digits.as_str())) {
+            return true;
+        }
+        // "two dollars and fifty" is $2.50, never $250.
+        if let Some(at) = several.iter().position(|n| n.cents) {
+            let joined = |list: &[Number]| list.iter().map(|n| n.digits.as_str()).collect::<String>();
+            let (whole, part) = one.digits.split_once('.').unwrap_or((&one.digits, ""));
+            return whole == joined(&several[..at]) && format!("{part:0<2}") == format!("{:0>2}", joined(&several[at..]));
+        }
+    }
+    if !same_sign(&said[0], &written[0]) {
+        return false;
+    }
     let one_run = |list: &[Number]| list.iter().all(|n| n.run == list[0].run);
     fn bytes(list: &[Number]) -> impl Iterator<Item = u8> + '_ {
-        list.iter().flat_map(|n| n.digits.bytes()).filter(|b| *b != b'.').skip_while(|b| *b == b'0')
+        let digits = list.iter().flat_map(|n| std::iter::repeat_n(b'0', n.pad).chain(n.digits.bytes()));
+        digits.filter(u8::is_ascii_digit).skip_while(|b| *b == b'0')
     }
     one_run(said) && one_run(written) && bytes(said).eq(bytes(written))
 }
@@ -391,14 +642,14 @@ fn unpaired<'a>(mut said: &'a [Number], mut written: &'a [Number]) -> (Vec<&'a N
     let (n, m) = (said.len(), written.len());
     let (mut lost, mut gained): (Vec<&Number>, Vec<&Number>) = (Vec::new(), Vec::new());
     // The most numbers that pair up in order, one with one or several with
-    // one. Far more numbers than anyone dictates are only compared as a set.
+    // one.
     let blocks = |i: usize, j: usize| {
         (1..=12.min(n - i))
             .map(|a| (a, 1))
             .chain((2..=6.min(m - j)).map(|b| (1, b)))
             .filter(move |&(a, b)| same(&said[i..i + a], &written[j..j + b]))
     };
-    if n * m > 0 && n * m <= 4096 {
+    if n * m > 0 {
         let mut best = vec![0usize; (n + 1) * (m + 1)];
         let cell = |i: usize, j: usize| i * (m + 1) + j;
         for i in (0..n).rev() {
@@ -426,23 +677,15 @@ fn unpaired<'a>(mut said: &'a [Number], mut written: &'a [Number]) -> (Vec<&'a N
         lost.extend(said);
         gained.extend(written);
     }
-    // Said in one place and written in another.
-    gained.retain(|g| match lost.iter().position(|l| l.is(g)) {
-        Some(at) => {
-            lost.remove(at);
-            false
-        }
-        None => true,
-    });
     (lost, gained)
 }
 
-/// What "half" and "quarter" may be written as: "1/2", "0.5", "half past
-/// two" as "2:30".
+/// What else "half" and "quarter" may be written as: "50%", "half past two"
+/// as "2:30".
 fn written_fraction(fraction: &str, digits: &str) -> bool {
     match fraction {
-        "half" => matches!(digits, "1" | "2" | "0.5" | "5" | "50" | "30"),
-        _ => matches!(digits, "1" | "4" | "0.25" | "25" | "15" | "45"),
+        "half" => matches!(digits, "50" | "30"),
+        _ => matches!(digits, "25" | "15" | "45"),
     }
 }
 
@@ -478,9 +721,9 @@ fn said_again(text: &str, at: &Range<usize>) -> bool {
 
 /// Reject an answer that changes, drops or adds a number.
 ///
-/// A number may go when the speaker took it back, which takes a correction
-/// cue nearby: one at the other end of a long dictation, or a mere pause, is
-/// no reason to lose an amount. It may also go with words broken off at a
+/// A number may go, or move, when the speaker took it back, which takes a
+/// correction cue right after it: one in another sentence, or a mere pause,
+/// is no reason to lose an amount. It may also go with words broken off at a
 /// dash, or when it only numbered the items of what is now a list.
 pub(super) fn check_numbers(
     input: &str,
@@ -490,7 +733,7 @@ pub(super) fn check_numbers(
     alike: &dyn Fn(&str, &str) -> bool,
 ) -> Result<(), CleanupError> {
     let (said, written) = (numbers(input), numbers(output));
-    if said.is_empty() && written.is_empty() {
+    if (said.is_empty() && written.is_empty()) || said.len().max(written.len()) > MOST {
         return Ok(());
     }
     let listed = written.iter().any(|n| n.marker) || output.lines().filter(|l| l.trim_start().starts_with(['-', '•', '*'])).count() > 1;
@@ -513,7 +756,9 @@ pub(super) fn check_numbers(
         let word = number.weak && !lost.iter().any(|l| l.weak && !l.lone_fraction());
         let fraction = lost.iter().any(|l| l.lone_fraction() && written_fraction(&l.digits, &number.digits));
         let term = || terms().any(|t| numbers(t).iter().any(|n| n.is(number)));
-        if !word && !fraction && !term() && !misheard(number, input, output, alike) {
+        // The same numbers the other way around, as a correction can leave them.
+        let moved = || lost.iter().filter(|l| l.is(number)).any(|l| super::taken_back_near(input, l.at.clone(), output));
+        if !word && !fraction && !moved() && !term() && !misheard(number, input, output, alike) {
             return Err(CleanupError::Rejected(format!("added or changed a number: {}", &output[number.at.clone()])));
         }
     }
@@ -522,7 +767,7 @@ pub(super) fn check_numbers(
     }
     let kept = numbers(&crate::filter::without_abandoned_openers(input));
     let times = |list: &[Number], n: &Number| list.iter().filter(|x| x.is(n)).count();
-    for number in lost.iter().filter(|n| !n.weak) {
+    for number in lost.iter().filter(|n| !n.weak && !gained.iter().any(|g| g.is(n))) {
         let twice = || {
             let mut run = said.iter().filter(|n| n.run == number.run);
             matches!((run.next(), run.next(), run.next()), (Some(a), Some(b), None) if a.is(b))
@@ -570,5 +815,20 @@ mod tests {
             values("one million million billion trillion ninety nine"),
             ["1000000", "1000000", "1000000000", "1000000000099"].map(String::from).to_vec()
         );
+    }
+
+    #[test]
+    fn a_very_long_run_of_numbers_neither_crashes_nor_stalls() {
+        // Beyond MOST nothing is compared, and nothing scanned.
+        let same = |a: &str, b: &str| a == b;
+        for unit in ["five and ", "5 and ", "two hundred and ", "point five ", "two hundred and five thousand and ", "oh five ", "3/4 "] {
+            let text = format!("{}five.", unit.repeat(50_000));
+            let started = std::time::Instant::now();
+            assert!(check_numbers(&text, "", &[], &[], &same).is_ok(), "{unit}");
+            assert!(started.elapsed().as_secs() < 20, "{unit}: {:?}", started.elapsed());
+        }
+        // Up to it, they are.
+        let text = "five and ".repeat(MOST - 1);
+        assert!(check_numbers(&format!("{text} six"), &format!("{text} seven"), &[], &[], &same).is_err());
     }
 }

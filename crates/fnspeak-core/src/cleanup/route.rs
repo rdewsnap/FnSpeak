@@ -43,14 +43,28 @@ static I_MEANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[,.;:!?]\s*i
 /// for me" asks someone to.
 static OH_WAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\boh[,.]*\s+wait\b(?:\s+(\w+))?").unwrap());
 
+const STAY: &[&str] = &["for", "until", "till", "to", "here", "there", "on"];
+
 /// Does this dictation need whole-utterance repair?
 pub fn needs_repair(text: &str) -> bool {
-    const STAY: &[&str] = &["for", "until", "till", "to", "here", "there", "on"];
     REPAIR_CUES.is_match(text)
         || CLAUSE_REPAIR_CUES.is_match(text)
         || I_MEANT.captures_iter(text).any(|c| !c.get(1).is_some_and(|w| w.as_str().eq_ignore_ascii_case("to")))
         || OH_WAIT.captures_iter(text).any(|c| !c.get(1).is_some_and(|w| STAY.contains(&w.as_str().to_lowercase().as_str())))
         || has_repeated_sentence(text)
+}
+
+/// Where a text's correction cues are.
+pub(super) fn correction_cues(text: &str) -> Vec<std::ops::Range<usize>> {
+    let plain = REPAIR_CUES.find_iter(text).chain(CLAUSE_REPAIR_CUES.find_iter(text)).map(|m| m.range());
+    // These two have the word after them in the match.
+    let cut = |c: regex::Captures<'_>| {
+        let all = c.get(0)?.range();
+        Some((all.start..c.get(1).map_or(all.end, |w| w.start()), c.get(1).map_or(String::new(), |w| w.as_str().to_lowercase())))
+    };
+    let meant = I_MEANT.captures_iter(text).filter_map(cut).filter(|(_, next)| next != "to").map(|(at, _)| at);
+    let oh_wait = OH_WAIT.captures_iter(text).filter_map(cut).filter(|(_, next)| !STAY.contains(&next.as_str())).map(|(at, _)| at);
+    plain.chain(meant).chain(oh_wait).collect()
 }
 
 /// "The build is failing because. The build is failing because the cache…"

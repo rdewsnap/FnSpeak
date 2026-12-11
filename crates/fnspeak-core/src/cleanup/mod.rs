@@ -220,6 +220,16 @@ const NUMBER_WORDS: &[&str] = &[
     "thirtieth",
     "half",
     "quarter",
+    "halves",
+    "thirds",
+    "quarters",
+    "fourths",
+    "fifths",
+    "sixths",
+    "sevenths",
+    "eighths",
+    "ninths",
+    "tenths",
 ];
 
 /// Words the speaker said that are missing from the output, leaving out the
@@ -231,7 +241,8 @@ fn dropped_words(input_words: &[String], output_words: &[String], alike: &dyn Fn
     let output: HashSet<&str> = output_words.iter().map(String::as_str).collect();
     let said: HashSet<&str> = input_words.iter().map(String::as_str).collect();
     let joined: String = output_words.concat();
-    let has_digits = joined.chars().any(|c| c.is_ascii_digit());
+    // "½" as well as "1/2".
+    let has_digits = joined.chars().any(char::is_numeric);
     let mut dropped: Vec<String> = Vec::new();
     for word in input_words {
         let w = word.as_str();
@@ -285,30 +296,48 @@ fn marked(text: &str) -> Vec<(&'static str, &str)> {
         .collect()
 }
 
-/// Was "slash" said in the middle of a sentence, and `word` not said as a
-/// command anywhere?
+/// Was "slash" said in the middle of a sentence, and did the model make
+/// `word` a command because of it?
 ///
 /// A command is the first thing said, and the rules have made those by the
 /// time the model sees them (see `apps::rules`). Later in a sentence "slash"
 /// is a word, but a model turns that into a command too: "Grok build slash
 /// cursor" → "Grok build /cursor". So only a "slash" that opens a sentence,
-/// with at most a lead-in before it ("okay, slash clear"), may become one.
-fn slash_mid_sentence(input: &str, word: &str) -> bool {
-    let mut mid = false;
+/// with at most a lead-in before it ("okay, slash clear"), may become one,
+/// and only as often as it was said that way.
+fn slash_mid_sentence(input: &str, output: &str, word: &str) -> bool {
+    let (mut opened, mut mid, mut mid_other) = (0, 0, 0);
     for sentence in input.split_inclusive(['.', '!', '?', '\n']) {
         let said = words(sentence);
         let mut opening = true;
         for (i, w) in said.iter().enumerate() {
             if w == "slash" {
-                if opening && said.get(i + 1).is_some_and(|next| next == word) {
-                    return false;
+                let named = said.get(i + 1).is_some_and(|next| next == word);
+                match (opening, named) {
+                    (true, true) => opened += 1,
+                    (false, true) => mid += 1,
+                    (false, false) => mid_other += 1,
+                    (true, false) => {}
                 }
-                mid |= !opening;
             }
             opening &= w == "forward" || DROPPABLE_WORDS.contains(&w.as_str());
         }
     }
-    mid
+    let is_word = |token: &str| words(token).first().is_some_and(|w| w == word);
+    let commands = |text: &str| marked(text).iter().filter(|(mark, token)| *mark == "/" && is_word(token)).count();
+    let typed = commands(input);
+    if opened + typed == 0 {
+        return mid + mid_other > 0;
+    }
+    // Written where it was said as a word, not where it opens.
+    let misplaced = || {
+        output.split_inclusive(['.', '!', '?', '\n']).any(|sentence| {
+            let mut tokens = sentence.split_whitespace().skip_while(|t| words(t).iter().all(|w| DROPPABLE_WORDS.contains(&w.as_str())));
+            tokens.next();
+            tokens.any(|t| commands(t) > 0)
+        })
+    };
+    mid > 0 && (commands(output) > opened + typed || (typed == 0 && misplaced()))
 }
 
 /// Commands and symbols have to come through cleanup as they went in.
@@ -334,7 +363,7 @@ fn check_marks(input: &str, output: &str, input_words: &[String], output_words: 
         });
         // "/etc/hosts" and "/index.html" are paths.
         let command = *mark == "/" && !token[1..].contains(['/', '.']);
-        if command && !kept && marked_words.first().is_some_and(|first| slash_mid_sentence(input, first)) {
+        if command && marked_words.first().is_some_and(|first| slash_mid_sentence(input, output, first)) {
             return Err(CleanupError::Rejected(format!("made a command from the middle of a sentence: {token}")));
         }
         if !kept && !spoken {
@@ -377,14 +406,15 @@ fn counted_words(text: &str) -> Vec<(String, usize)> {
         end += piece.len();
     }
     for n in 1..=4 {
-        let mut i = 0;
-        while i + 2 * n <= said.len() {
-            if said[i..i + n].iter().map(|(w, _)| w).eq(said[i + n..i + 2 * n].iter().map(|(w, _)| w)) {
-                said.drain(i..i + n);
-            } else {
-                i += 1;
+        let mut once: Vec<(String, usize)> = Vec::with_capacity(said.len());
+        for word in said {
+            once.push(word);
+            let len = once.len();
+            if len >= 2 * n && (len - 2 * n..len - n).all(|i| once[i].0 == once[i + n].0) {
+                once.drain(len - 2 * n..len - n);
             }
         }
+        said = once;
     }
     said
 }
@@ -432,20 +462,38 @@ fn no_negates(text: &str, said: &[(String, usize)], i: usize) -> bool {
         "it's", "its", "that", "that's", "thats", "this", "there's", "let's", "the", "yeah", "don't", "can't", "what", "send", "just",
         "who", "when", "where", "which", "why", "how", "well", "a", "an",
     ];
+    // What's had or not had, so that the "no" belongs to what follows it
+    // ("there was no wait").
+    const HAVE: &[&str] = &[
+        "have", "has", "had", "having", "got", "there", "there's", "is", "isn't", "are", "was", "were", "be", "been", "with", "almost",
+        "virtually", "practically", "see", "saw", "found", "expect",
+    ];
+    const AFTER: &[&str] =
+        &["at", "for", "in", "on", "to", "time", "times", "list", "when", "there", "here", "this", "today", "of", "and", "or"];
+    const NOUNS: &[&str] = &["wait", "hold", "hang", "make", "correction", "scratch"];
     const STATES: &[&str] = &["said", "say", "says", "saying", "is", "was", "or", "a"];
     let next = said.get(i + 1).map(|(w, _)| w.as_str());
+    let end = said[i].1;
+    let previous = i.checked_sub(1).map_or("", |i| said[i].0.as_str());
+    let paused_before = text[..end - said[i].0.len()].trim_end().ends_with(|c: char| !c.is_alphanumeric());
+    if next.is_some_and(|w| NOUNS.contains(&w)) && HAVE.contains(&previous) && !paused_before {
+        let noun = said[i + 1].1;
+        // "It is no wait, it was" and "what was no wait what is": then it
+        // does correct.
+        let goes_on = text[noun..].starts_with(['.', '!', '?']) || said.get(i + 2).is_none_or(|(w, _)| AFTER.contains(&w.as_str()));
+        return text[end..noun].chars().all(|c| c.is_alphanumeric() || c == ' ') && !text[noun..].starts_with(',') && goes_on;
+    }
     if next.is_some_and(|w| CORRECTS.contains(&w)) || (i > 0 && said[i - 1].0 == "oh") {
         return false;
     }
-    let end = said[i].1;
     if text[end..].trim_start().chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '-') {
         // "The answer is no."
-        let pause_before = text[..end - said[i].0.len()].trim_end().ends_with(|c: char| !c.is_alphanumeric());
-        return !pause_before && i > 0 && STATES.contains(&said[i - 1].0.as_str());
+        return !paused_before && i > 0 && STATES.contains(&said[i - 1].0.as_str());
     }
-    !next.is_some_and(|w| {
-        ANSWERS.contains(&w) || w.starts_with(|c: char| c.is_ascii_digit()) || NUMBER_WORDS[1..].contains(&w) && w != "one"
-    })
+    let number = |w: &str| w.starts_with(|c: char| c.is_ascii_digit()) || NUMBER_WORDS[1..].contains(&w);
+    // "three no four" corrects; "no 5-star reviews" doesn't.
+    let another = paused_before || number(previous);
+    !next.is_some_and(|w| ANSWERS.contains(&w) || (another && number(w) && w != "one"))
 }
 
 /// Does the "no" at `i` take back the word before it ("Iceland no Norway")?
@@ -459,27 +507,156 @@ fn no_takes_back(said: &[(String, usize)], i: usize, output: &str) -> bool {
     !small && !words(output).contains(before)
 }
 
-/// Did the speaker correct themselves within a few words of here? Cleanup
-/// may take out what was taken back, and a correction reaches no further
-/// than the sentence or so around it.
+/// Where each sentence of a text ends.
+fn sentence_ends(text: &str) -> impl Iterator<Item = usize> + '_ {
+    text.char_indices().filter_map(|(i, c)| {
+        let end = i + c.len_utf8();
+        let ends = c == '\n' || (matches!(c, '.' | '!' | '?' | '…') && text[end..].chars().next().is_none_or(char::is_whitespace));
+        ends.then_some(end)
+    })
+}
+
+/// Did the speaker take back what's at `at`? Cleanup may take out what was
+/// taken back, and nothing else, so a correction cue only counts where it
+/// follows within a few words, in the same sentence or opening the next. An
+/// empty range stands for the negation that ends there.
 ///
 /// Besides the cues that send a whole dictation to repair, a "no" that is
-/// no negation counts here ("three, no, four"), and "wait not three".
+/// no negation counts ("three, no, four"), and "wait not three".
 fn taken_back_near(text: &str, at: std::ops::Range<usize>, output: &str) -> bool {
-    const WORDS: usize = 15;
-    let from = text[..at.start].rmatch_indices(char::is_whitespace).nth(WORDS).map_or(0, |(i, _)| i);
-    let to = text[at.end..].match_indices(char::is_whitespace).nth(WORDS).map_or(text.len(), |(i, _)| at.end + i);
-    let near = &text[from..to];
-    if needs_repair(near) {
+    const WORDS: usize = 8;
+    const LEAD_INS: &[&str] = &["oh", "so", "and", "but", "well", "okay", "ok", "yeah", "um", "uh", "no", "wait"];
+    let said = counted_words(text);
+    let start = |i: usize| said[i].1 - said[i].0.len();
+    let mut cues = route::correction_cues(text);
+    // "There was no wait": not a correction at all.
+    cues.retain(|cue| !(0..said.len()).any(|i| said[i].0 == "no" && cue.contains(&start(i)) && no_negates(text, &said, i)));
+    for i in 1..said.len() {
+        match said[i].0.as_str() {
+            "no" if !no_negates(text, &said, i) || no_takes_back(&said, i, output) => cues.push(start(i)..said[i].1),
+            "er" => cues.push(start(i)..said[i].1),
+            "not" | "it's" if said[i - 1].0 == "wait" => cues.push(start(i - 1)..said[i - 1].1),
+            _ => {}
+        }
+    }
+    let follows = |cue: &std::ops::Range<usize>| {
+        if at.end <= cue.start {
+            let between = &text[at.end..cue.start];
+            let opens = match sentence_ends(between).collect::<Vec<_>>()[..] {
+                [] => true,
+                // "Order 12 chairs. Oh, no wait, 14."
+                [end] => words(&between[end..]).iter().all(|w| LEAD_INS.contains(&w.as_str())),
+                _ => false,
+            };
+            return opens && words(between).len() <= WORDS;
+        }
+        // "not 3 but 4", "wait, not 3" and "sorry, I meant south, not north":
+        // a "not" in the correction itself, about something that's gone.
+        let after = text.get(cue.end..at.start).unwrap_or_default();
+        let said = words(after);
+        let gone = || !at.is_empty() || words(&text[at.end..]).first().is_some_and(|w| !words(output).contains(w));
+        let straight = said.len() == 1;
+        let corrects = said.len() <= 5 && said.last().is_some_and(|w| w == "not") && sentence_ends(after).next().is_none();
+        at.start < cue.end || (corrects && (straight || gone()))
+    };
+    if cues.iter().any(follows) {
         return true;
     }
-    let said = counted_words(near);
-    (1..said.len()).any(|i| match said[i].0.as_str() {
-        "no" => !no_negates(near, &said, i) || no_takes_back(&said, i, output),
-        "er" => true,
-        "not" | "it's" => said[i - 1].0 == "wait",
-        _ => false,
-    })
+    // Said over, with or without it.
+    let from = sentence_ends(&text[..at.start]).last().unwrap_or(0);
+    let to = sentence_ends(&text[at.end..]).nth(1).map_or(text.len(), |end| at.end + end);
+    has_repeated_sentence(&text[from..to])
+}
+
+/// The most words of two texts compared against each other, one's count
+/// times the other's.
+const MOST_PAIRS: usize = 4_000_000;
+
+/// The words two texts have in common, in order: where each is in one and in
+/// the other. None if they're too long to compare.
+fn common_words<T: PartialEq>(a: &[T], b: &[T]) -> Option<Vec<(usize, usize)>> {
+    let front = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (rest_a, rest_b) = (&a[front..], &b[front..]);
+    let back = rest_a.iter().rev().zip(rest_b.iter().rev()).take_while(|(a, b)| a == b).count();
+    let (n, m) = (rest_a.len() - back, rest_b.len() - back);
+    if n * m > MOST_PAIRS {
+        return None;
+    }
+    let mut common = vec![0u32; (n + 1) * (m + 1)];
+    let cell = |i: usize, j: usize| i * (m + 1) + j;
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[cell(i, j)] =
+                if rest_a[i] == rest_b[j] { common[cell(i + 1, j + 1)] + 1 } else { common[cell(i + 1, j)].max(common[cell(i, j + 1)]) };
+        }
+    }
+    let mut out: Vec<(usize, usize)> = (0..front).map(|i| (i, i)).collect();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if rest_a[i] == rest_b[j] {
+            out.push((front + i, front + j));
+            (i, j) = (i + 1, j + 1);
+        } else if common[cell(i + 1, j)] >= common[cell(i, j + 1)] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out.extend((0..back).map(|k| (front + n + k, front + m + k)));
+    Some(out)
+}
+
+/// Is every negation in the answer about what it was about when it was
+/// said? "Do not ship the Mac build. Ship the Windows build." has as many
+/// as it does the other way around. A negation may move within its clause
+/// ("don't think we should", "think we shouldn't"), and `spare` of them may
+/// come from somewhere else.
+fn negations_in_place(input: &str, said: &[(String, usize)], output: &str, written: &[(String, usize)], spare: usize) -> bool {
+    /// The furthest one may move, in words.
+    const FURTHEST: usize = 6;
+    let (no_said, no_written) = (negations(input, said), negations(output, written));
+    if no_written.is_empty() {
+        return true;
+    }
+    let others = |list: &[(String, usize)], no: &[usize]| -> Vec<usize> {
+        let no: HashSet<&usize> = no.iter().collect();
+        (0..list.len()).filter(|i| !no.contains(i)).collect()
+    };
+    let (from, to) = (others(said, &no_said), others(written, &no_written));
+    let word = |list: &[(String, usize)], at: &[usize]| at.iter().map(|&i| list[i].0.clone()).collect::<Vec<_>>();
+    let Some(common) = common_words(&word(said, &from), &word(written, &to)) else { return true };
+    let (from, to): (Vec<usize>, Vec<usize>) = common.iter().map(|&(a, b)| (from[a], to[b])).unzip();
+    // Is there the end of a clause between the word at `a` and the one at `b`?
+    let parted = |text: &str, list: &[(String, usize)], a: usize, b: usize| {
+        let between = text.get(list[a].1..list[b].1.saturating_sub(list[b].0.len())).unwrap_or_default();
+        between.contains(['.', ',', ';', ':', '!', '?', '\n'])
+            || words(between).iter().any(|w| matches!(w.as_str(), "and" | "but" | "then" | "so" | "because"))
+    };
+    // Its place is how many of the words in common come before it.
+    let same = |&a: &usize, &b: &usize| {
+        let (x, y) = (from.partition_point(|&i| i < a), to.partition_point(|&i| i < b));
+        let (low, high) = (x.min(y), x.max(y));
+        if x == y {
+            return true;
+        }
+        // In the text where it comes first, up to the word it's after in
+        // the other; and there, back to the word it came before.
+        let word = |list: &[usize], i: usize, or: usize| list.get(i).copied().unwrap_or(or);
+        let (in_said, in_written) = if x < y {
+            (parted(input, said, a, word(&from, high, said.len() - 1)), parted(output, written, to[low], b))
+        } else {
+            (parted(input, said, from[low], a), parted(output, written, b, word(&to, high, written.len() - 1)))
+        };
+        high - low <= FURTHEST && !(in_said && in_written)
+    };
+    let (mut next, mut strays) = (0, 0);
+    for b in &no_written {
+        match no_said[next..].iter().position(|a| same(a, b)) {
+            Some(at) => next += at + 1,
+            None => strays += 1,
+        }
+    }
+    strays <= spare
 }
 
 /// Small words that turn a sentence around when they go ("recheck, then
@@ -527,6 +704,9 @@ fn check_small_words(
         if negation && wrote > count(&input, &said) + extra(&said, &written) {
             return Err(CleanupError::Rejected("added a negation".into()));
         }
+        if negation && !negations_in_place(&input, &said, &output, &written, extra(&said, &written)) {
+            return Err(CleanupError::Rejected("moved a negation".into()));
+        }
         if if negation { restarted } else { taken_back || (symbols && matches!(small, "then" | "also")) } {
             continue;
         }
@@ -543,7 +723,10 @@ fn check_small_words(
             needed = needed.saturating_sub(negations(&input, &said).iter().filter(|i| near(i)).count());
         }
         if wrote + extra(&written, &said) < needed {
-            return Err(CleanupError::Rejected(format!("dropped words nothing asked it to: {small}")));
+            return Err(CleanupError::Rejected(match negation {
+                true => "dropped a negation".into(),
+                false => format!("dropped words nothing asked it to: {small}"),
+            }));
         }
     }
     Ok(())
@@ -561,33 +744,16 @@ fn replaced_words(input: &str, output_words: &[String]) -> Vec<(std::ops::Range<
         }
     }
     let said: Vec<String> = spans.iter().map(|s| input[s.clone()].to_lowercase()).collect();
-    // Longest common run of words, from the end.
-    let (n, m) = (said.len(), output_words.len());
-    let mut common = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            common[i][j] = if said[i] == output_words[j] { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
-        }
-    }
+    let Some(common) = common_words(&said, output_words) else { return Vec::new() };
     let mut out = Vec::new();
-    let (mut i, mut j, mut from) = (0, 0, (0, 0));
-    loop {
-        let same = i < n && j < m && said[i] == output_words[j];
-        if same || (i == n && j == m) {
-            if i - from.0 == j - from.1 {
-                out.extend((from.0..i).zip(from.1..j).map(|(a, b)| (spans[a].clone(), output_words[b].clone())));
-            }
-            if !same {
-                return out;
-            }
-            (i, j) = (i + 1, j + 1);
-            from = (i, j);
-        } else if j == m || (i < n && common[i + 1][j] >= common[i][j + 1]) {
-            i += 1;
-        } else {
-            j += 1;
+    let mut from = (0, 0);
+    for (i, j) in common.into_iter().chain([(said.len(), output_words.len())]) {
+        if i - from.0 == j - from.1 {
+            out.extend((from.0..i).zip(from.1..j).map(|(a, b)| (spans[a].clone(), output_words[b].clone())));
         }
+        from = (i + 1, j + 1);
     }
+    out
 }
 
 /// "B2" from "b two", "v2" from "v two": letters that were said, joined to
@@ -658,7 +824,12 @@ pub fn guardrail_after_breaks(
     broken_off: &[String],
 ) -> Result<(), CleanupError> {
     let alike = |a: &str, b: &str| alike::listed(a, b) || sound_alikes.iter().any(|(x, y)| (x == a && y == b) || (x == b && y == a));
-    let output = output.trim();
+    // Extra spaces say nothing.
+    let spaced = |text: &str| {
+        static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{a0}]{2,}").unwrap());
+        GAP.replace_all(text.trim(), " ").into_owned()
+    };
+    let (input, output) = (&*spaced(input), &*spaced(output));
     let input_words = words(input);
     let output_words = words(output);
 
