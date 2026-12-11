@@ -92,7 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.overlay.show(.error("Couldn't start the microphone"))
         }
         hotkeys.onStart = { [weak self] in self?.startRecording() ?? false }
-        hotkeys.onFinish = { [weak self] in self?.finishRecording() }
+        hotkeys.onFinish = { [weak self] in self?.finishRecording(releasedAt: $0) }
+        hotkeys.onEndSeen = { [recorder] in recorder.hold(from: $0) }
         hotkeys.onCancel = { [weak self] in self?.cancelRecording() }
         hotkeys.onHandsFree = { [weak self] in self?.overlay.show(.listening(handsFree: true)) }
         hotkeys.onSwapToRaw = { [weak self] in self?.swapToRaw() }
@@ -282,11 +283,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         started = true
         engine.load()
         hotkeys.start()
-        wakeWarmUp = WakeWarmUp { [weak self] in
+        wakeWarmUp = WakeWarmUp { [weak self] wanted in
             // In use already, so warm already.
             guard let self, self.phase == .idle, !self.meetings.isRecording else { return }
             self.recorder.renewSpare()
-            self.engine.warmAfterWake()
+            self.engine.warmAfterWake(wanted: wanted)
         }
         // Purges old transcripts; the call detector waits for meetings to be on.
         meetings.begin()
@@ -399,8 +400,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // The microphone before anything that waits on another app: what's
         // said until it opens is lost.
+        wakeWarmUp?.dictationBegan()
         do {
             try recorder.start()
+            // The key may have come up before there was a recording to say it of.
+            hotkeys.reportEndSeen()
         } catch {
             Log.error("Couldn't start recording: \(error.localizedDescription)")
             startRefusal = "the microphone didn't start"
@@ -429,7 +433,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.phase == .listening else { return }
             self.overlay.setLive(.init(settled: live.settled, pending: live.pending))
         } : nil
-        let sink = engine.beginDictation(context: context, onLive: onLive)
+        // Unless the key is up already: what was said is dictated whole, up
+        // to then, once that's handled.
+        let sink = recorder.isHeld ? nil : engine.beginDictation(context: context, onLive: onLive)
         liveDictation = sink != nil
         if let sink { recorder.feed(sink) }
         // Words only come with the setting on, a live session, and not on Cloud.
@@ -461,10 +467,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         liveDictation = false
     }
 
-    /// `keepTail`: wait a moment for the last word, when the user ended it.
-    private func finishRecording(keepTail: Bool = true) {
+    /// `releasedAt`: when the key that ended it went, if one did (see
+    /// `AudioRecorder.stop`).
+    private func finishRecording(releasedAt: TimeInterval? = nil) {
         let released = Date()
-        let audio = recorder.stop(keepingTail: keepTail)
+        let audio = recorder.stop(releasedAt: releasedAt)
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop(mic: recorder.lastTimings)
         let soundMs = Int(Date().timeIntervalSince(released) * 1000) - stopMs
@@ -573,6 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.overlay.show(.error(Overlay.reason(for: error)))
             }
         }
+        if recorder.heardPastRelease { endLiveDictation() }
         if liveDictation {
             liveDictation = false
             engine.finishDictation(audio, context: context, completion: done)
@@ -595,8 +603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         silentSince = since
         if Date().timeIntervalSince(since) >= prefs.autoStopSeconds {
             hotkeys.recordingEnded()
-            // Ended by going quiet, so there is no last word to wait for.
-            finishRecording(keepTail: false)
+            finishRecording()
         }
     }
 

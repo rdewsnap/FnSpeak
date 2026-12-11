@@ -45,6 +45,10 @@ final class AudioRecorder {
     /// While `stop` waits for the last words: when the key came up, in host
     /// seconds, and what to signal once audio from then has arrived.
     private var tail: (released: TimeInterval, arrived: DispatchSemaphore)?
+    /// Where in `samples` each buffer that said when it was recorded ends.
+    private var marks: [(end: TimeInterval, count: Int)] = []
+    /// When the key that ends this recording came up, once that's known.
+    private var heldFrom: TimeInterval?
     /// When this recording's microphone came up, for the log.
     private var timings = MicTimings()
 
@@ -63,6 +67,9 @@ final class AudioRecorder {
 
     /// The last recording's, set by `stop()`. Main thread.
     private(set) var lastTimings = MicTimings()
+    /// The live session was given words from after the key came up in the
+    /// last recording, so its text isn't to be used. Set by `stop()`. Main thread.
+    private(set) var heardPastRelease = false
 
     // Written as audio arrives, read for the log and the silence check.
     private var startedAt = Date()
@@ -205,6 +212,8 @@ final class AudioRecorder {
         lock.withLock {
             peak = 0
             samples.removeAll()
+            marks.removeAll()
+            heldFrom = nil
             emitted = 0
             self.onChunk = onChunk
             liveSession = session
@@ -213,7 +222,7 @@ final class AudioRecorder {
         isRecording = true
         if let lender = Self.lender {
             let tap = Tap(session: session)
-            lender.lend { [weak self] in self?.append($0, tap) }
+            lender.lend { [weak self] in self?.append($0, tap, end: $1) }
             borrowing = true
             return
         }
@@ -232,21 +241,38 @@ final class AudioRecorder {
         }
     }
 
-    /// Longest `stop(keepingTail:)` waits for the last words. The system
-    /// hands audio over about 100 ms at a time whatever the tap asks for.
+    /// Keep what was recorded after `moment` (host seconds) from the live
+    /// session: the key has come up, though `stop` is yet to be called. Nil
+    /// when it turns out the recording goes on. Any thread.
+    func hold(from moment: TimeInterval?) {
+        lock.withLock { heldFrom = liveSession == nil ? nil : moment }
+    }
+
+    /// The key that ends this recording has come up already.
+    var isHeld: Bool { lock.withLock { heldFrom != nil } }
+
+    /// Longest `stop(releasedAt:)` waits for the last words, counted from
+    /// the release. The system hands audio over about 100 ms at a time
+    /// whatever the tap asks for.
     static let tailWait: TimeInterval = 0.12
 
-    /// Stop and return everything recorded since `start()`. `keepingTail`:
-    /// first wait, up to `tailWait`, for what was said just before the call
-    /// and is still inside the audio system.
+    /// Stop and return what was recorded since `start()`. `releasedAt`: when
+    /// the key that ended it went, in host seconds. The recording is then
+    /// cut there, after waiting, up to `tailWait`, for what was said just
+    /// before and is still inside the audio system. Without one it ends now.
     @discardableResult
-    func stop(keepingTail: Bool = false) -> [Float] {
+    func stop(releasedAt: TimeInterval? = nil) -> [Float] {
         guard isRecording else { return [] }
-        if keepingTail { awaitTail() }
+        let released = releasedAt.map(Self.plausible)
+        if let released { awaitTail(released) }
         isRecording = false
         let (audio, loudest): ([Float], Float) = lock.withLock {
             liveSession = nil
             lastTimings = timings
+            if let released { heldFrom = released }
+            samples.removeLast(samples.count - keptCount())
+            // Buffers come 100 ms at a time, so a little over is ordinary.
+            heardPastRelease = emitted > samples.count + 1_600
             emitChunk(force: true)
             onChunk = nil
             // Hand the recording over rather than keep a copy until the next one.
@@ -269,26 +295,49 @@ final class AudioRecorder {
         return audio
     }
 
-    /// Wait for the audio up to now. The recording carries on meanwhile, so
-    /// what arrives is added the usual way. Nothing to wait for if the
-    /// microphone never came up, or the meeting lending it has ended.
-    private func awaitTail() {
-        if borrowing, Self.lender == nil { return }
+    /// `time`, unless it can't be when a key was let go: then now.
+    private static func plausible(_ time: TimeInterval) -> TimeInterval {
+        let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
+        return time <= now && time > now - 60 ? time : now
+    }
+
+    /// Wait for the audio up to `released`. The recording carries on
+    /// meanwhile, so what arrives is added the usual way. Nothing to wait
+    /// for if it's here, if the microphone never came up, or if the meeting
+    /// lending it has ended.
+    private func awaitTail(_ released: TimeInterval) {
+        let left = released + Self.tailWait - AVAudioTime.seconds(forHostTime: mach_absolute_time())
         let arrived = DispatchSemaphore(value: 0)
         let waiting: Bool = lock.withLock {
-            guard timings.firstBufferMs != nil else { return false }
-            tail = (AVAudioTime.seconds(forHostTime: mach_absolute_time()), arrived)
+            heldFrom = released
+            guard timings.firstBufferMs != nil, marks.last.map({ $0.end < released }) ?? true else { return false }
+            tail = (released, arrived)
             return true
         }
-        guard waiting else { return }
+        guard waiting, left > 0, !(borrowing && Self.lender == nil) else { return lock.withLock { tail = nil } }
         let from = Date()
-        let inTime = arrived.wait(timeout: .now() + Self.tailWait) == .success
+        let inTime = arrived.wait(timeout: .now() + left) == .success
         lock.withLock { tail = nil }
         Log.debug("Waited \(Int(Date().timeIntervalSince(from) * 1000)) ms for the last words\(inTime ? "" : ", and they didn't come")")
     }
 
+    /// How many samples are from before the key came up: all, if it hasn't.
+    /// Called with `lock` held.
+    private func keptCount() -> Int {
+        guard let heldFrom, let at = marks.firstIndex(where: { $0.end > heldFrom }) else { return samples.count }
+        let after = Int(((marks[at].end - heldFrom) * target.sampleRate).rounded())
+        return max(marks[at].count - after, at > 0 ? marks[at - 1].count : 0)
+    }
+
+    /// When a tapped buffer's last frame was recorded, in host seconds;
+    /// `when` is its first. Nil if the system didn't say.
+    static func end(of buffer: AVAudioPCMBuffer, at when: AVAudioTime) -> TimeInterval? {
+        guard when.isHostTimeValid else { return nil }
+        return AVAudioTime.seconds(forHostTime: when.hostTime) + Double(buffer.frameLength) / buffer.format.sampleRate
+    }
+
     /// Whether a buffer just delivered reaches the moment the key came up.
-    /// One with no time on it (a meeting's) counts: it was delivered after.
+    /// One with no time on it counts: it was delivered after.
     static func reachesRelease(bufferEnd: TimeInterval?, released: TimeInterval) -> Bool {
         bufferEnd.map { $0 >= released } ?? true
     }
@@ -474,10 +523,7 @@ final class AudioRecorder {
             }
             rate = Int(format.sampleRate)
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
-                // `when` is the buffer's first frame.
-                let end = when.isHostTimeValid
-                    ? AVAudioTime.seconds(forHostTime: when.hostTime) + Double(buffer.frameLength) / buffer.format.sampleRate : nil
-                self?.append(buffer, tap, end: end)
+                self?.append(buffer, tap, end: Self.end(of: buffer, at: when))
             }
             engine.prepare()
             do { try engine.start() } catch { failure = error }
@@ -508,9 +554,10 @@ final class AudioRecorder {
     /// Hand new audio to `onChunk`. Called with `lock` held, which keeps the
     /// chunks in order.
     private func emitChunk(force: Bool) {
-        guard let onChunk, samples.count > emitted, force || samples.count - emitted >= Self.chunkSamples else { return }
-        onChunk(Array(samples[emitted...]))
-        emitted = samples.count
+        let upTo = keptCount()
+        guard let onChunk, upTo > emitted, force || upTo - emitted >= Self.chunkSamples else { return }
+        onChunk(Array(samples[emitted..<upTo]))
+        emitted = upTo
     }
 
     /// `end`: when the buffer's last frame was recorded, in host seconds.
@@ -551,6 +598,7 @@ final class AudioRecorder {
             // The recording may have ended while this buffer was converting.
             guard liveSession == tap.session else { return false }
             samples.append(contentsOf: chunk)
+            if let end { marks.append((end, samples.count)) }
             emitChunk(force: false)
             peak = max(peak, level)
             if let tail, Self.reachesRelease(bufferEnd: end, released: tail.released) {
