@@ -21,7 +21,13 @@ final class NotesStore: ObservableObject {
 
     enum NotesError: LocalizedError {
         case notReady
-        var errorDescription: String? { "FnSpeak is still starting up" }
+        case noExportFolder
+        var errorDescription: String? {
+            switch self {
+            case .notReady: return "FnSpeak is still starting up"
+            case .noExportFolder: return "No export folder is set"
+            }
+        }
     }
 
     var isReady: Bool { engine?.core != nil }
@@ -115,12 +121,12 @@ final class NotesStore: ObservableObject {
     }
 
     /// Write one note's file now, e.g. before revealing it in Finder.
-    func export(_ note: Note, completion: @escaping (URL?) -> Void) {
-        guard let folder = NoteExporter.folder else { return completion(nil) }
+    func export(_ note: Note, completion: @escaping (Result<URL, Error>) -> Void) {
+        guard let folder = NoteExporter.folder else { return completion(.failure(NotesError.noExportFolder)) }
         run({ _ -> URL in
             try NoteExporter.write(note, to: folder)
             return folder.appendingPathComponent(NoteExporter.fileName(for: note))
-        }, completion: { completion(try? $0.get()) })
+        }, completion: completion)
     }
 
     /// Notes changed outside this store (a sync pulled some); reload views.

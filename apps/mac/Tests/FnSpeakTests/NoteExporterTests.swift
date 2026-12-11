@@ -40,6 +40,19 @@ final class NoteExporterTests: XCTestCase {
         XCTAssertEqual(names, ["Seventeen-17.md"])
     }
 
+    func testAnUntitledNoteThatGetsATitleKeepsOneFile() throws {
+        // A dictated note is saved untitled, then a title is written for it.
+        try NoteExporter.write(note(3, ""), to: folder)
+        XCTAssertEqual(names, ["Untitled-3.md"])
+        try NoteExporter.write(note(3, "Groceries"), to: folder)
+        XCTAssertEqual(names, ["Groceries-3.md"])
+    }
+
+    func testASavedCopyIsNamedForItsTitle() {
+        XCTAssertEqual(NoteExporter.saveName(for: note(3, "Plans: 2027/Q1")), "Plans 2027 Q1.md")
+        XCTAssertEqual(NoteExporter.saveName(for: note(3, "")), "Untitled.md")
+    }
+
     func testANoteLeavesAMeetingWithItsIdAlone() throws {
         let saved = try NoteExporter.write(meeting(7, "Planning"), markdown: "Plinth", to: folder).lastPathComponent
         try NoteExporter.write(note(7, "Old"), to: folder)

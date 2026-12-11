@@ -3,6 +3,7 @@
 
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One note: title, tags, and the Markdown body as plain text, with a
 /// rendered preview. Edits save on their own a moment after you stop typing.
@@ -16,6 +17,9 @@ struct NoteEditorView: View {
     @State private var dirty = false
     @State private var saveToken = 0
     @AppStorage("notesPreview") private var preview = false
+    /// "Sent to Apple Notes" and the like, shown for a moment under the
+    /// buttons so every click visibly lands.
+    @State private var flash: Flash?
 
     private let store = NotesStore.shared
 
@@ -38,6 +42,16 @@ struct NoteEditorView: View {
             .buttonStyle(KitButtonStyle(kind: .quiet, size: .small))
             .padding(.horizontal, Theme.Space.m)
             .padding(.top, Theme.Space.s)
+            .overlay(alignment: .bottomTrailing) {
+                if let flash {
+                    FlashLabel(flash: flash)
+                        .padding(.trailing, Theme.Space.m)
+                        .offset(y: 30)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
+            }
+            .zIndex(1)
 
             TextField("Title (leave empty to have one written)", text: $title)
                 .textFieldStyle(.plain)
@@ -93,26 +107,31 @@ struct NoteEditorView: View {
                 Label(note.pinned ? "Unpin" : "Pin", systemImage: note.pinned ? "pin.slash" : "pin")
             }
             .help(note.pinned ? "Unpin" : "Pin to the top")
-            Button { saveNow(); Pasteboard.copy(currentNote.markdown) } label: {
+            Button { saveNow(); Pasteboard.copy(currentNote.markdown); show(.done("Copied as Markdown")) } label: {
                 Label("Copy as Markdown", systemImage: "doc.on.doc")
             }
             .help("Copy as Markdown")
-            Button {
-                saveNow()
-                let note = currentNote
-                AppleNotes.sendShowingErrors(title: note.title, markdown: note.bodyMd)
-            } label: {
-                Label("Send to Apple Notes", systemImage: "square.and.arrow.up")
-            }
-            .help("Send to Apple Notes")
-            if NoteExporter.folder != nil {
-                Button { revealInFinder() } label: { Label("Reveal in Finder", systemImage: "folder") }
-                    .help("Show the exported Markdown file in Finder")
-            }
+            exportMenu
             ShareWithTeamMenu(kind: .note, localId: note.id)
             Button(role: .destructive) { model.delete(note) } label: { Label("Delete", systemImage: "trash") }
                 .help("Delete note")
         }
+    }
+
+    /// Everything that takes the note out of the app, as on a meeting's page.
+    private var exportMenu: some View {
+        Menu {
+            Button("Save Markdown…", action: saveMarkdown)
+            if NoteExporter.folder != nil {
+                Button("Show in Export Folder", action: revealInFinder)
+            }
+            Button("Send to Apple Notes", action: sendToAppleNotes)
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Save, show or send this note")
     }
 
     private var meta: String {
@@ -185,9 +204,52 @@ struct NoteEditorView: View {
 
     private func revealInFinder() {
         saveNow()
-        store.export(currentNote) { url in
-            guard let url else { return }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+        store.export(currentNote) { result in
+            switch result {
+            case .success(let url):
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                show(.done("Exported to \(url.deletingLastPathComponent().lastPathComponent)"))
+            case .failure:
+                show(.failed("Couldn't write the file. Check the export folder in Settings → Notes."))
+            }
+        }
+    }
+
+    private func saveMarkdown() {
+        saveNow()
+        let note = currentNote
+        let panel = NSSavePanel()
+        panel.directoryURL = NoteExporter.connectedFolder
+            ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        panel.nameFieldStringValue = NoteExporter.saveName(for: note)
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try NoteExporter.document(for: note).write(to: url, atomically: true, encoding: .utf8)
+            show(.done("Saved \(url.lastPathComponent)"))
+        } catch {
+            Log.error("Couldn't save note \(note.id): \(error.localizedDescription)")
+            show(.failed("Couldn't save there. Try another folder."))
+        }
+    }
+
+    private func sendToAppleNotes() {
+        saveNow()
+        let note = currentNote
+        show(.working("Sending to Apple Notes…"))
+        // Failures still get the alert with what to do about them.
+        AppleNotes.sendShowingErrors(title: note.title, markdown: note.bodyMd) { ok in
+            if ok { show(.done("Sent to Apple Notes")) } else { withAnimation { flash = nil } }
+        }
+    }
+
+    private func show(_ message: Flash) {
+        withAnimation { flash = message }
+        guard !message.isWorking else { return }
+        let seconds: Double = message.isError ? 5 : 2.5
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            withAnimation { if flash == message { flash = nil } }
         }
     }
 
@@ -327,5 +389,42 @@ struct MarkdownPreview: View {
         let hashes = line.prefix { $0 == "#" }.count
         guard (1...6).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") else { return nil }
         return hashes
+    }
+}
+
+/// A short word on how an action went.
+enum Flash: Equatable {
+    case working(String)
+    case done(String)
+    case failed(String)
+
+    var text: String {
+        switch self {
+        case .working(let text), .done(let text), .failed(let text): return text
+        }
+    }
+    var isWorking: Bool { if case .working = self { return true } else { return false } }
+    var isError: Bool { if case .failed = self { return true } else { return false } }
+}
+
+private struct FlashLabel: View {
+    let flash: Flash
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch flash {
+            case .working: ProgressView().controlSize(.mini)
+            case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.good)
+            case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            }
+            Text(flash.text).lineLimit(2)
+        }
+        .font(.callout)
+        .frame(maxWidth: 360, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.25), lineWidth: 1))
     }
 }

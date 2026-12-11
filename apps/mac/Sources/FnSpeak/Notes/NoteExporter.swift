@@ -28,6 +28,12 @@ enum NoteExporter {
         "\(safeTitle(note.title))-\(note.id).md"
     }
 
+    /// A name for a copy saved somewhere by hand: just the title, since no
+    /// later export will look for it by id.
+    static func saveName(for note: Note) -> String {
+        "\(safeTitle(note.title)).md"
+    }
+
     /// Where this note's file is (or would be) in the export folder.
     static func fileURL(for note: Note) -> URL? {
         folder?.appendingPathComponent(fileName(for: note))
