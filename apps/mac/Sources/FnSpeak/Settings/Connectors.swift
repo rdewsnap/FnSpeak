@@ -169,8 +169,8 @@ final class ConnectorsModel: ObservableObject {
     static let shared = ConnectorsModel()
 
     @Published private(set) var contactsAccess = ContactsAccess.current
-    @Published private(set) var appleNotesAccess = AppleNotes.access
-    @Published private(set) var assistantConnected = MCPSetup.isConnected
+    @Published private(set) var appleNotesAccess = AppleNotes.Access.unknown
+    @Published private(set) var assistantConnected = false
     /// The calendar row whose Connect was just pressed, to say what to do next.
     @Published var guiding: CalendarAccount.Service?
 
@@ -178,6 +178,11 @@ final class ConnectorsModel: ObservableObject {
     private let prefs = Preferences.shared
     private let contacts = CNContactStore()
     private var observer: NSObjectProtocol?
+    private var reads = 0
+    private lazy var folders = FolderHealthMonitor { [weak self] in self?.objectWillChange.send() }
+
+    /// The folder's state as last seen, looked at again in the background.
+    func health(of path: String) -> FolderHealth { folders.health(of: path) }
 
     /// Read everything again, and keep reading whenever FnSpeak comes back
     /// to the front, which is when a change in System Settings shows up.
@@ -192,9 +197,22 @@ final class ConnectorsModel: ObservableObject {
 
     func refresh() {
         contactsAccess = ContactsAccess.current
-        appleNotesAccess = AppleNotes.access
-        assistantConnected = MCPSetup.isConnected
         calendars.refresh()
+        // Both can keep the caller waiting, so neither is read here. Only the
+        // newest answer counts.
+        reads += 1
+        let read = reads
+        AppleNotes.readAccess { [weak self] access in
+            guard let self, self.reads == read else { return }
+            if self.appleNotesAccess != access { self.appleNotesAccess = access }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let connected = MCPSetup.isConnected
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.reads == read else { return }
+                if self.assistantConnected != connected { self.assistantConnected = connected }
+            }
+        }
     }
 
     func state(_ kind: ConnectorKind) -> ConnectorState {
@@ -204,7 +222,7 @@ final class ConnectorsModel: ObservableObject {
         case .googleCalendar: return ConnectorStates.calendarService(.google, access: calendars.access, accounts: calendars.accounts, ignored: ignored)
         case .outlookCalendar: return ConnectorStates.calendarService(.outlook, access: calendars.access, accounts: calendars.accounts, ignored: ignored)
         case .contacts: return ConnectorStates.contacts(contactsAccess, indexing: prefs.indexContacts)
-        case .markdownFolder: return ConnectorStates.folder(.current) { FolderHealth.check($0) }
+        case .markdownFolder: return ConnectorStates.folder(.current) { health(of: $0) }
         case .appleNotes: return ConnectorStates.appleNotes(appleNotesAccess, folder: prefs.appleNotesFolder)
         case .aiAssistants: return ConnectorStates.aiAssistants(connected: assistantConnected)
         }
@@ -287,7 +305,11 @@ final class ConnectorsModel: ObservableObject {
 
     func connectAppleNotes() {
         if appleNotesAccess == .refused { return AppleNotes.openAutomationSettings() }
-        AppleNotes.requestAccess { [weak self] in self?.appleNotesAccess = $0 }
+        AppleNotes.requestAccess { [weak self] access in
+            // A look begun while macOS was asking is out of date.
+            self?.reads += 1
+            self?.appleNotesAccess = access
+        }
     }
 
     /// Ask for the folder. Notes go there straight away, as they did when the

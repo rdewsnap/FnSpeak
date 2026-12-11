@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import Combine
 import SwiftUI
 
 /// The rules for the "Your words" box on onboarding's connectors step. A
@@ -34,6 +35,25 @@ enum OnboardingWords {
     private(set) static var added = Set<String>()
 
     static func noteAdded(_ word: String) { added.insert(word.lowercased()) }
+
+    /// The words that were waiting are being saved, over `vocabulary` as it
+    /// was before them: the new ones among them can still be taken back.
+    static func noteSaved(_ waiting: [String], over vocabulary: Set<String>) {
+        for word in waiting where !vocabulary.contains(word.lowercased()) { noteAdded(word) }
+    }
+
+    private static var saving: AnyCancellable?
+
+    /// Call before a word may have to wait for `engine`. As it becomes ready
+    /// it saves what's waiting; its status is published just before that,
+    /// so a read asked for here sees the vocabulary without those words.
+    static func follow(_ engine: EngineController) {
+        saving = engine.$status.sink { [weak engine] status in
+            guard status == .ready, let engine, !engine.pendingTerms.isEmpty else { return }
+            let waiting = engine.pendingTerms.filter { $0.source == .user }.map(\.text)
+            engine.terms { noteSaved(waiting, over: Set($0.map { $0.text.lowercased() })) }
+        }
+    }
 
     /// Words typed before the engine loaded and still waiting to be saved
     /// (`EngineController.pendingTerms`). They can't be in the saved
@@ -105,7 +125,10 @@ struct YourWordsSection: View {
                     .padding(.leading, 2)
             }
         }
-        .onAppear(perform: readVocabulary)
+        .onAppear {
+            if !isPreview { OnboardingWords.follow(engine) }
+            readVocabulary()
+        }
         .onChange(of: engine.isReady) { _, _ in readVocabulary() }
         .onChange(of: text) { _, _ in notice = nil }
     }

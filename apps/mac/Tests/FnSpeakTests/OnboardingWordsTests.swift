@@ -31,6 +31,16 @@ final class OnboardingWordsTests: XCTestCase {
         XCTAssertEqual(check("Zorbex", known: ["zorbex"]), .alreadyKnown)
     }
 
+    /// Typed before the engine loaded, then saved: still removable, unless
+    /// the word was in the vocabulary already.
+    func testWaitingWordsCanStillBeRemovedOnceSaved() {
+        OnboardingWords.resetAdded()
+        OnboardingWords.noteSaved(["Zorbex", "Plinth"], over: ["plinth"])
+        XCTAssertTrue(OnboardingWords.canRemove("Zorbex"))
+        XCTAssertFalse(OnboardingWords.canRemove("Plinth"))
+        OnboardingWords.resetAdded()
+    }
+
     func testOnlyWordsKnownToBeNewThisRunCanBeRemoved() {
         OnboardingWords.resetAdded()
         XCTAssertFalse(OnboardingWords.canRemove("Zorbex"), "a word that was there before, or couldn't be checked")

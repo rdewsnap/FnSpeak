@@ -58,6 +58,13 @@ final class MeetingDetector: NSObject {
     private var offeredUnscheduled = false
     /// The call off the calendar last offered, and when it was last seen.
     private var lastUnscheduled: (name: String, seen: Date)?
+    /// Where the calendar and the apps' windows are read: either can take
+    /// seconds, so never on the main thread.
+    private static let looks = DispatchQueue(label: "com.fnspeak.call-detector", qos: .utility)
+    /// A look is out, so this check leaves it to that one.
+    private var looking = false
+    /// Bumped by `stop`, so a look already out lands nowhere.
+    private var generation = 0
 
     init(controller: MeetingController) {
         self.controller = controller
@@ -76,6 +83,8 @@ final class MeetingDetector: NSObject {
     func stop() {
         timer?.invalidate()
         timer = nil
+        generation += 1
+        looking = false
         unscheduledChecks = 0
         lastUnscheduled = nil
         if offeredUnscheduled {
@@ -93,10 +102,53 @@ final class MeetingDetector: NSObject {
             if lastUnscheduled != nil { lastUnscheduled?.seen = Date() }
             return
         }
-        if let event = MeetingCalendar.hasAccess ? MeetingCalendar.current() : nil {
+        guard !looking else { return }
+        looking = true
+        let current = generation
+        let front = NSWorkspace.shared.frontmostApplication.flatMap(Self.app)
+        let running = Self.appsThatCanShowACall().compactMap(Self.app)
+        let suggested = suggested
+        let dictating = controller.isDictating?() == true
+        Self.looks.async {
+            let sight = Self.look(
+                event: { MeetingCalendar.hasAccess ? MeetingCalendar.current() : nil },
+                suggested: suggested, dictating: dictating,
+                micInUse: { MeetingAudio.micInUseSomewhere }, front: front, running: running)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == current else { return }
+                self.looking = false
+                self.saw(sight)
+            }
+        }
+    }
+
+    /// What one look found.
+    enum Sight: Equatable {
+        /// Something on the calendar now, and the call app in use, if it was
+        /// looked for: not once the event has been suggested.
+        case event(MeetingCalendar.Event, app: String?)
+        /// Nothing on the calendar, and the app that's plainly in a call.
+        case unscheduled(app: String?)
+    }
+
+    /// Reads the calendar and then only as many windows as it has to.
+    /// Blocks on busy apps, so keep it off the main thread.
+    static func look(event: () -> MeetingCalendar.Event?, suggested: Set<String>, dictating: Bool,
+                     micInUse: () -> Bool, front: App?, running: [App]) -> Sight {
+        if let event = event() {
+            let occurrence = MeetingPromptDismissals.occurrenceKey(eventId: event.id, start: event.start)
+            return .event(event, app: suggested.contains(occurrence) ? nil : callAppInUse(front: front, running: running, micInUse: micInUse))
+        }
+        return .unscheduled(app: !dictating && micInUse() ? appInCall(running) : nil)
+    }
+
+    /// Act on a look, unless things have moved on since it began.
+    private func saw(_ sight: Sight) {
+        guard prefs.meetingAutoDetect, let controller, controller.offersRecording, controller.phase == .idle else { return }
+        if case .event(let event, let app) = sight {
             endUnscheduled()
             let occurrence = MeetingPromptDismissals.occurrenceKey(eventId: event.id, start: event.start)
-            guard !suggested.contains(occurrence), let app = callAppInUse() else { return }
+            guard !suggested.contains(occurrence), let app else { return }
             suggested.insert(occurrence)
             // The pill offers it either way; the notification needs permission.
             controller.onCallDetected?(event)
@@ -105,14 +157,14 @@ final class MeetingDetector: NSObject {
             }
             return
         }
-        checkUnscheduled(controller)
+        if case .unscheduled(let app) = sight { checkUnscheduled(controller, app: app) }
     }
 
     /// With nothing on the calendar there's less to go on, so a call has to
     /// look like one for two checks running: the microphone in use by
     /// something other than FnSpeak, and a call app that is actually in a call.
-    private func checkUnscheduled(_ controller: MeetingController) {
-        guard controller.isDictating?() != true, MeetingAudio.micInUseSomewhere, let app = appInCall() else {
+    private func checkUnscheduled(_ controller: MeetingController, app: String?) {
+        guard controller.isDictating?() != true, let app else {
             return endUnscheduled()
         }
         unscheduledChecks += 1
@@ -208,13 +260,36 @@ final class MeetingDetector: NSObject {
         return true
     }
 
-    /// `shouldConfirmStart` with what's on this Mac right now.
-    static func shouldConfirmStartNow() -> Bool {
-        let workspace = NSWorkspace.shared
-        let calendarNow = MeetingCalendar.hasAccess && MeetingCalendar.current() != nil
-        return shouldConfirmStart(calendarMeetingNow: calendarNow, front: workspace.frontmostApplication.flatMap(app),
-                                  running: workspace.runningApplications.compactMap(app),
-                                  micInUse: MeetingAudio.micInUseSomewhere)
+    /// How long a press of the Meeting button waits to hear if there's a call.
+    static let answerWithin: TimeInterval = 2
+
+    /// `shouldConfirmStart` with what's on this Mac right now. Looks off the
+    /// main thread and answers on it, once, within `answerWithin`. Call on
+    /// the main thread.
+    static func shouldConfirmStartNow(_ completion: @escaping (Bool) -> Void) {
+        let front = NSWorkspace.shared.frontmostApplication.flatMap(app)
+        let running = appsThatCanShowACall().compactMap(app)
+        answer(within: answerWithin, {
+            let calendarNow = MeetingCalendar.hasAccess && MeetingCalendar.current() != nil
+            return shouldConfirmStart(calendarMeetingNow: calendarNow, front: front, running: running,
+                                      micInUse: MeetingAudio.micInUseSomewhere)
+        }, completion)
+    }
+
+    /// Runs `look` off the main thread. If it takes too long, no call has
+    /// been found yet, so the answer is to ask; what it finds later is dropped.
+    static func answer(within limit: TimeInterval, _ look: @escaping () -> Bool, _ completion: @escaping (Bool) -> Void) {
+        var answered = false
+        let answer = { (confirm: Bool) in
+            guard !answered else { return }
+            answered = true
+            completion(confirm)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let confirm = look()
+            DispatchQueue.main.async { answer(confirm) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { answer(true) }
     }
 
     static func app(_ running: NSRunningApplication) -> App? {
@@ -226,22 +301,18 @@ final class MeetingDetector: NSObject {
     }
 
     /// A call app that looks mid-call, wherever it is on screen.
-    private func appInCall() -> String? {
-        NSWorkspace.shared.runningApplications.lazy.compactMap(Self.app).compactMap { Self.callName(of: $0, strict: true) }.first
+    private static func appInCall(_ running: [App]) -> String? {
+        running.lazy.compactMap { callName(of: $0, strict: true) }.first
             .map { $0.isEmpty ? "A" : $0 }
     }
 
     /// The name of the call app in use, if any.
-    private func callAppInUse() -> String? {
-        let workspace = NSWorkspace.shared
+    private static func callAppInUse(front: App?, running: [App], micInUse: () -> Bool) -> String? {
         let named: (String) -> String = { $0.isEmpty ? "a call" : $0 }
-        if let front = workspace.frontmostApplication.flatMap(Self.app), let name = Self.callName(of: front, strict: false) {
-            return named(name)
-        }
+        if let front, let name = callName(of: front, strict: false) { return named(name) }
         // Not in front: only counts when something has the mic open.
-        guard MeetingAudio.micInUseSomewhere else { return nil }
-        return workspace.runningApplications.lazy.compactMap(Self.app).compactMap { Self.callName(of: $0, strict: false) }.first
-            .map(named)
+        guard micInUse() else { return nil }
+        return running.lazy.compactMap { callName(of: $0, strict: false) }.first.map(named)
     }
 
     /// Running browsers and call apps, whose window titles may show which

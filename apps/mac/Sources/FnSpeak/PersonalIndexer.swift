@@ -25,8 +25,9 @@ final class PersonalIndexer {
 
     func indexProjects() {
         let folder = prefs.projectsFolder
-        guard FileManager.default.fileExists(atPath: folder) else { return }
         DispatchQueue.global(qos: .utility).async {
+            // In here too: the folder may be on a share that has gone away.
+            guard FileManager.default.fileExists(atPath: folder) else { return }
             let terms = (try? scanProjects(root: folder)) ?? []
             self.engine.addTerms(terms, source: .project)
         }

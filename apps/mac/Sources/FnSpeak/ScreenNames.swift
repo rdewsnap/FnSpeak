@@ -81,20 +81,15 @@ enum ScreenNames {
     private static func role(_ e: AXUIElement) -> String? { string(e, kAXRoleAttribute) }
 
     private static func children(_ e: AXUIElement) -> [AXUIElement] {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
-        return (value as? [AXUIElement]) ?? []
+        (AXCalls.copy(e, kAXChildrenAttribute).value as? [AXUIElement]) ?? []
     }
 
     private static func string(_ e: AXUIElement, _ name: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success else { return nil }
-        return value as? String
+        AXCalls.copy(e, name).value as? String
     }
 
     private static func element(_ e: AXUIElement, _ name: String) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success, let value,
+        guard let value = AXCalls.copy(e, name).value,
               CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }

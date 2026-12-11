@@ -80,6 +80,11 @@ enum ContextReader {
         role == "AXSecureTextField" || subrole == "AXSecureTextField"
     }
 
+    /// What has the focus inside one app, whichever app is in front.
+    static func focusedElement(in pid: pid_t) -> AXUIElement? {
+        element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+    }
+
     static func value(of element: AXUIElement) -> String? {
         string(element, kAXValueAttribute)
     }
@@ -98,9 +103,7 @@ enum ContextReader {
     }
 
     private static func copy(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
+        AXCalls.copy(element, name).value
     }
 
     private static func string(_ element: AXUIElement, _ name: String) -> String? {
@@ -116,6 +119,7 @@ enum ContextReader {
     /// and by default wait about six seconds for an app that has stopped
     /// answering. Cap every element's wait so a hung app costs a moment, not
     /// a frozen pill. Set on the system-wide element, it applies to all.
+    /// `AXCalls` sees that a run of calls only waits once.
     static func limitWaits() {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.5)
     }

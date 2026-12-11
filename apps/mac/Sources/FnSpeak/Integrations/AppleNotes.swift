@@ -28,16 +28,11 @@ enum AppleNotes {
         // Notes takes the title from the first line of the body.
         let body = "<h1>\(MarkdownHTML.escape(heading.isEmpty ? "Untitled" : heading))</h1>\n" + MarkdownHTML.html(strippingTitle(markdown, heading))
         let source = script(folder: folder.isEmpty ? "FnSpeak" : folder, body: body)
-        // NSAppleScript wants the main thread.
-        DispatchQueue.main.async {
-            var info: NSDictionary?
-            let result = NSAppleScript(source: source)?.executeAndReturnError(&info)
-            if result != nil { return completion(.success(())) }
-            let code = info?[NSAppleScript.errorNumber] as? Int ?? 0
-            let message = info?[NSAppleScript.errorMessage] as? String ?? "unknown error"
-            Log.error("Apple Notes: \(code) \(message)")
+        AppleScriptRunner.run(source) { failure in
+            guard let failure else { return completion(.success(())) }
+            Log.error("Apple Notes: \(failure.code) \(failure.message)")
             // -1743: the user said no (or hasn't been asked and can't be).
-            completion(.failure(code == -1743 || code == -1744 ? SendError.notAllowed : SendError.failed(message)))
+            completion(.failure(failure.code == -1743 || failure.code == -1744 ? SendError.notAllowed : SendError.failed(failure.message)))
         }
     }
 
@@ -64,8 +59,16 @@ enum AppleNotes {
         case unknown
     }
 
-    /// Looks without asking, so it never puts up the macOS prompt.
-    static var access: Access {
+    /// Looks without asking, so it never puts up the macOS prompt, and
+    /// answers on the main thread. macOS may take its time to say.
+    static func readAccess(_ completion: @escaping (Access) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = access
+            DispatchQueue.main.async { completion(found) }
+        }
+    }
+
+    private static var access: Access {
         let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Notes")
         guard let desc = target.aeDesc else { return .unknown }
         switch AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, false) {
@@ -78,13 +81,10 @@ enum AppleNotes {
     /// Ask now, with something harmless, instead of waiting for the first
     /// note to be sent. Opens Notes if it isn't running.
     static func requestAccess(completion: @escaping (Access) -> Void) {
-        DispatchQueue.main.async {
-            var info: NSDictionary?
-            let result = NSAppleScript(source: "tell application \"Notes\" to count folders")?.executeAndReturnError(&info)
-            if result != nil { return completion(.allowed) }
-            let code = info?[NSAppleScript.errorNumber] as? Int ?? 0
-            Log.error("Apple Notes access: \(code)")
-            completion(code == -1743 ? .refused : .unknown)
+        AppleScriptRunner.run("tell application \"Notes\" to count folders") { failure in
+            guard let failure else { return completion(.allowed) }
+            Log.error("Apple Notes access: \(failure.code)")
+            completion(failure.code == -1743 ? .refused : .unknown)
         }
     }
 
@@ -96,7 +96,7 @@ enum AppleNotes {
 
     // MARK: - Private
 
-    private static func script(folder: String, body: String) -> String {
+    static func script(folder: String, body: String) -> String {
         let folder = quoted(folder)
         return """
         tell application "Notes"
@@ -108,8 +108,9 @@ enum AppleNotes {
         """
     }
 
-    /// An AppleScript string literal.
-    private static func quoted(_ text: String) -> String {
+    /// An AppleScript string literal: the only way text gets into a script.
+    /// Not arguments to `osascript`, which any process could read.
+    static func quoted(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
