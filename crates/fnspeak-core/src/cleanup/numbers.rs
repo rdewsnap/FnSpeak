@@ -47,7 +47,15 @@ impl Number {
             && (self.digits == other.digits
                 || self.or.as_ref() == Some(&other.digits)
                 || other.or.as_ref() == Some(&self.digits)
+                || (self.digits.contains('/') != other.digits.contains('/')
+                    && self.run_together() == other.run_together()
+                    && self.run_together().len() > 2)
                 || ((self.is_fraction() || other.is_fraction()) && ratio(&self.digits).is_some_and(|r| Some(r) == ratio(&other.digits))))
+    }
+
+    /// "911" for "9/11".
+    fn run_together(&self) -> String {
+        self.digits.replace('/', "")
     }
 
     fn is_fraction(&self) -> bool {
@@ -772,12 +780,33 @@ pub(super) fn check_numbers(
             let mut run = said.iter().filter(|n| n.run == number.run);
             matches!((run.next(), run.next(), run.next()), (Some(a), Some(b), None) if a.is(b))
         };
+        // Said more than once, and there as often as it was left standing:
+        // "twelve, no wait, thirteen, yeah, thirteen".
+        let spare_copy = || {
+            let copies: Vec<&Number> = said.iter().filter(|n| n.is(number)).collect();
+            let confirmed = |pair: &[&Number]| {
+                let between = super::words(&input[pair[0].at.end..pair[1].at.start]);
+                between.len() <= 3 && between.iter().any(|w| matches!(w.as_str(), "yeah" | "yes" | "yep" | "right"))
+            };
+            let spare = copies.windows(2).filter(|p| confirmed(p)).count()
+                + copies.iter().filter(|n| super::taken_back_near(input, n.at.clone(), output)).count();
+            let there = times(&written, number);
+            spare > 0 && there > 0 && there + spare >= copies.len()
+        };
+        // "at eighteen ... sorry, I meant thirteen, not eighteen".
+        let named = || {
+            said.iter().filter(|n| n.is(number) && n.at.start > number.at.start).any(|n| {
+                super::words(&input[..n.at.start]).last().is_some_and(|w| w == "not") && super::taken_back_near(input, n.at.clone(), output)
+            })
+        };
         let excused = (listed && number.order)
             || (written.iter().any(|w| w.is(number)) && (twice() || said_again(input, &number.at)))
             || times(&kept, number) < times(&said, number)
             || broken_off.iter().any(|b| numbers(b).iter().any(|n| n.is(number)))
             || misheard(number, output, input, alike)
-            || super::taken_back_near(input, number.at.clone(), output);
+            || super::taken_back_near(input, number.at.clone(), output)
+            || spare_copy()
+            || named();
         if !excused {
             return Err(CleanupError::Rejected(format!("dropped or changed a number: {}", &input[number.at.clone()])));
         }

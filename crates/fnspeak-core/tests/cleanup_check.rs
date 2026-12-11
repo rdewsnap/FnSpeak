@@ -128,6 +128,7 @@ const PAIRS: &[(bool, &str, &str)] = &[
     (true, "We met in twenty twenty five.", "We met in 2025."),
     (true, "We start in twenty twenty.", "We start in 2020."),
     (false, "We met in twenty twenty five.", "We met in 2035."),
+    (true, "Who was president during the 911 attacks?", "Who was president during the 9/11 attacks?"),
     (true, "We work twenty four seven.", "We work 24/7."),
     // Another number.
     (false, "Send 12 chairs and 4 tables.", "Send 4 chairs and 12 tables."),
@@ -180,6 +181,14 @@ const PAIRS: &[(bool, &str, &str)] = &[
     (false, "Do not call yet. Ask Sam, no wait, Priya.", "Do call yet. Ask Priya."),
     (true, "Order 12 chairs, no wait, 14 chairs.", "Order 14 chairs."),
     (true, "Order 12 chairs. No wait, 14.", "Order 14 chairs."),
+    (true, "Order 12, no wait, 13, yeah, 13 chairs.", "Order 13 chairs."),
+    (true, "Order 12 chairs, wait, no, it was 12 chairs.", "Order 12 chairs."),
+    (false, "Order 12 chairs and 12 tables.", "Order 12 chairs and tables."),
+    (
+        true,
+        "He joined at eighteen as a cadet and rose to lieutenant in the navy. Sorry, I meant thirteen, not eighteen.",
+        "He joined at 13 as a cadet and rose to lieutenant in the navy.",
+    ),
     (true, "Order 12  chairs,  no wait,  14  chairs.", "Order 14 chairs."),
     // Only the "slash" that opens is a command.
     (false, "Slash clear. Then type slash clear literally.", "/clear. Then type /clear literally."),
