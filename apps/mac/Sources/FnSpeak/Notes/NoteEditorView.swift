@@ -225,12 +225,19 @@ struct NoteEditorView: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try NoteExporter.document(for: note).write(to: url, atomically: true, encoding: .utf8)
-            show(.done("Saved \(url.lastPathComponent)"))
-        } catch {
-            Log.error("Couldn't save note \(note.id): \(error.localizedDescription)")
-            show(.failed("Couldn't save there. Try another folder."))
+        // Not FnSpeak's file: no id in it, so the export folder's cleanup
+        // leaves it alone even when it's saved in that folder.
+        let text = NoteExporter.document(for: note, owned: false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try text.write(to: url, atomically: true, encoding: .utf8) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success: show(.done("Saved \(url.lastPathComponent)"))
+                case .failure(let error):
+                    Log.error("Couldn't save note \(note.id): \(error.localizedDescription)")
+                    show(.failed("Couldn't save there. Try another folder."))
+                }
+            }
         }
     }
 

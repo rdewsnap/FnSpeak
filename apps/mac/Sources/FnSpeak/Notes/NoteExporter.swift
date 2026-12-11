@@ -24,31 +24,24 @@ enum NoteExporter {
         return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
-    static func fileName(for note: Note) -> String {
-        "\(safeTitle(note.title))-\(note.id).md"
-    }
-
     /// A name for a copy saved somewhere by hand: just the title, since no
     /// later export will look for it by id.
     static func saveName(for note: Note) -> String {
         "\(safeTitle(note.title)).md"
     }
 
-    /// Where this note's file is (or would be) in the export folder.
-    static func fileURL(for note: Note) -> URL? {
-        folder?.appendingPathComponent(fileName(for: note))
-    }
-
-    static func write(_ note: Note, to folder: URL) throws {
-        let fm = FileManager.default
+    /// Write the note's file and remove its old ones. Returns where it went:
+    /// `<title>-<id>.md`, or `<title> 2-<id>.md` and so on when a file that
+    /// isn't this note's already has that name.
+    @discardableResult
+    static func write(_ note: Note, to folder: URL) throws -> URL {
         // Never made again if it's gone, and never written outside of.
         try SafePath.checkFolder(folder)
-        guard let url = SafePath.file(fileName(for: note), in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
+        let url = try claim(base: safeTitle(note.title), suffix: "-\(note.id).md", mark: noteMark(note.id), in: folder)
         try document(for: note).write(to: url, atomically: true, encoding: .utf8)
         // A renamed note leaves its old file behind; remove it.
-        for old in files(for: note.id, in: folder) where old.lastPathComponent != url.lastPathComponent {
-            try? fm.removeItem(at: old)
-        }
+        removeOthers(files(for: note.id, in: folder), keeping: url)
+        return url
     }
 
     /// Delete a note's file, e.g. after the note was deleted.
@@ -60,8 +53,10 @@ enum NoteExporter {
         for url in files(for: id, in: folder) { try? FileManager.default.removeItem(at: url) }
     }
 
-    /// The file's contents: front matter, then the body.
-    static func document(for note: Note) -> String {
+    /// The file's contents: front matter, then the body. A copy saved by
+    /// hand (`owned: false`) has no `fnspeak_id`, so the export never takes
+    /// it for one of its own files and deletes or replaces it.
+    static func document(for note: Note, owned: Bool = true) -> String {
         var lines = ["---"]
         lines.append("title: \(quoted(note.title.isEmpty ? "Untitled" : note.title))")
         lines.append("created: \(timestamp(note.createdAt))")
@@ -74,7 +69,7 @@ enum NoteExporter {
         }
         lines.append("source: \(note.source.label)")
         if note.pinned { lines.append("pinned: true") }
-        lines.append("fnspeak_id: \(note.id)")
+        if owned { lines.append(noteMark(note.id)) }
         lines.append("---")
         lines.append("")
         let body = note.bodyMd.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,21 +89,22 @@ enum NoteExporter {
     /// `<date> <title>-meeting-<id>.md`; like notes, the id lets a renamed
     /// meeting replace its old file.
     static func fileName(for meeting: Meeting) -> String {
+        "\(baseName(for: meeting))-meeting-\(meeting.id).md"
+    }
+
+    private static func baseName(for meeting: Meeting) -> String {
         let date = Date(timeIntervalSince1970: TimeInterval(meeting.startedAt))
-        return "\(date.formatted(.iso8601.year().month().day())) \(safeTitle(meeting.title))-meeting-\(meeting.id).md"
+        return "\(date.formatted(.iso8601.year().month().day())) \(safeTitle(meeting.title))"
     }
 
     /// Write a meeting's Markdown (from the core's export) with front matter.
     @discardableResult
     static func write(_ meeting: Meeting, markdown: String, to folder: URL) throws -> URL {
-        let fm = FileManager.default
         try SafePath.checkFolder(folder)
-        guard let url = SafePath.file(fileName(for: meeting), in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
+        let suffix = "-meeting-\(meeting.id).md", mark = "fnspeak_meeting_id: \(meeting.id)"
+        let url = try claim(base: baseName(for: meeting), suffix: suffix, mark: mark, in: folder)
         try document(for: meeting, markdown: markdown).write(to: url, atomically: true, encoding: .utf8)
-        for old in files(ending: "-meeting-\(meeting.id).md", marked: "fnspeak_meeting_id: \(meeting.id)", in: folder)
-        where old.lastPathComponent != url.lastPathComponent {
-            try? fm.removeItem(at: old)
-        }
+        removeOthers(files(ending: suffix, marked: mark, in: folder), keeping: url)
         return url
     }
 
@@ -133,8 +129,41 @@ enum NoteExporter {
 
     // MARK: - Private
 
+    private static func noteMark(_ id: Int64) -> String { "fnspeak_id: \(id)" }
+
     private static func files(for id: Int64, in folder: URL) -> [URL] {
-        files(ending: "-\(id).md", marked: "fnspeak_id: \(id)", in: folder)
+        files(ending: "-\(id).md", marked: noteMark(id), in: folder)
+    }
+
+    /// The first name, `<base><suffix>` then `<base> 2<suffix>` and on, that
+    /// is free or already this item's file. Someone else's file with the
+    /// name (in a vault, "Chapter-8.md" next to note 8 called Chapter) is
+    /// never written over.
+    private static func claim(base: String, suffix: String, mark: String, in folder: URL) throws -> URL {
+        for n in 1...50 {
+            let name = n == 1 ? base + suffix : "\(base) \(n)\(suffix)"
+            guard let url = SafePath.file(name, in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
+            if !FileManager.default.fileExists(atPath: url.path) || isMarked(url, mark) { return url }
+        }
+        throw FnSpeakError.Meeting("Other files in \(folder.lastPathComponent) already use this name")
+    }
+
+    /// Delete an item's old files, never the one just written. Compared as
+    /// files, not names: on a disk that ignores case, "Case-9.md" and
+    /// "case-9.md" are the same file.
+    private static func removeOthers(_ files: [URL], keeping kept: URL) {
+        let keptId = identity(kept)
+        for old in files {
+            if let keptId, let oldId = identity(old), keptId.isEqual(oldId) { continue }
+            if keptId == nil, old.lastPathComponent.lowercased() == kept.lastPathComponent.lowercased() { continue }
+            try? FileManager.default.removeItem(at: old)
+        }
+    }
+
+    private static func identity(_ url: URL) -> NSObjectProtocol? {
+        var url = url
+        url.removeAllCachedResourceValues()
+        return (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier
     }
 
     /// The files FnSpeak wrote for one note or meeting. The name alone isn't
@@ -142,13 +171,16 @@ enum NoteExporter {
     /// ends like note 7's. So `mark` has to be a line of its front matter.
     private static func files(ending suffix: String, marked mark: String, in folder: URL) -> [URL] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasSuffix(suffix) }.map { folder.appendingPathComponent($0) }.filter { url in
-            guard let data = try? Data(contentsOf: url) else { return false }
-            let lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-                .lazy.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespaces.union(.newlines)) }
-            guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return false }
-            return lines[..<end].contains(mark)
-        }
+        return names.filter { $0.hasSuffix(suffix) }.map { folder.appendingPathComponent($0) }.filter { isMarked($0, mark) }
+    }
+
+    /// Whether `mark` is a line of the file's front matter.
+    private static func isMarked(_ url: URL, _ mark: String) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return false }
+        let lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            .lazy.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespaces.union(.newlines)) }
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return false }
+        return lines[..<end].contains(mark)
     }
 
     /// A title that's safe as a file name everywhere Obsidian syncs to.

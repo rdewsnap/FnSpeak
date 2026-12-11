@@ -53,6 +53,42 @@ final class NoteExporterTests: XCTestCase {
         XCTAssertEqual(NoteExporter.saveName(for: note(3, "")), "Untitled.md")
     }
 
+    func testACopySavedByHandInTheFolderIsNeverCleanedUp() throws {
+        // Save Markdown… into the export folder, named like note 7's file.
+        try put("Archive-7.md", NoteExporter.document(for: note(7, "Archive"), owned: false))
+        try NoteExporter.write(note(7, "Renamed"), to: folder)
+        XCTAssertEqual(names, ["Archive-7.md", "Renamed-7.md"])
+        NoteExporter.remove(id: 7, from: folder)
+        XCTAssertEqual(names, ["Archive-7.md"])
+        XCTAssertFalse(NoteExporter.document(for: note(7, "Archive"), owned: false).contains("fnspeak_id"))
+    }
+
+    func testSomeoneElsesFileWithTheSameNameIsNeverWrittenOver() throws {
+        try put("Chapter-8.md", "My own chapter")
+        let url = try NoteExporter.write(note(8, "Chapter"), to: folder)
+        XCTAssertEqual(url.lastPathComponent, "Chapter 2-8.md")
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("Chapter-8.md"), encoding: .utf8), "My own chapter")
+        // Written again, it keeps its own file rather than taking a third name.
+        XCTAssertEqual(try NoteExporter.write(note(8, "Chapter"), to: folder).lastPathComponent, "Chapter 2-8.md")
+        XCTAssertEqual(names, ["Chapter-8.md", "Chapter 2-8.md"])
+    }
+
+    func testAMeetingNeverWritesOverSomeoneElsesFile() throws {
+        let name = NoteExporter.fileName(for: meeting(4, "Sync"))
+        try put(name, "Not FnSpeak's")
+        let url = try NoteExporter.write(meeting(4, "Sync"), markdown: "Plinth", to: folder)
+        XCTAssertNotEqual(url.lastPathComponent, name)
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8), "Not FnSpeak's")
+    }
+
+    func testAChangeOfCaseOnlyKeepsTheFile() throws {
+        try NoteExporter.write(note(9, "Case"), to: folder)
+        let url = try NoteExporter.write(note(9, "case"), to: folder)
+        XCTAssertEqual(names.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertTrue(try String(contentsOf: url, encoding: .utf8).contains("fnspeak_id: 9"))
+    }
+
     func testANoteLeavesAMeetingWithItsIdAlone() throws {
         let saved = try NoteExporter.write(meeting(7, "Planning"), markdown: "Plinth", to: folder).lastPathComponent
         try NoteExporter.write(note(7, "Old"), to: folder)

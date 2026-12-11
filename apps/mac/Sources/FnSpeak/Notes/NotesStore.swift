@@ -123,10 +123,7 @@ final class NotesStore: ObservableObject {
     /// Write one note's file now, e.g. before revealing it in Finder.
     func export(_ note: Note, completion: @escaping (Result<URL, Error>) -> Void) {
         guard let folder = NoteExporter.folder else { return completion(.failure(NotesError.noExportFolder)) }
-        run({ _ -> URL in
-            try NoteExporter.write(note, to: folder)
-            return folder.appendingPathComponent(NoteExporter.fileName(for: note))
-        }, completion: completion)
+        run({ _ in try NoteExporter.write(note, to: folder) }, completion: completion)
     }
 
     /// Notes changed outside this store (a sync pulled some); reload views.
