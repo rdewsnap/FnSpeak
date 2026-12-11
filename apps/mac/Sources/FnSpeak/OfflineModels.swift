@@ -29,6 +29,9 @@ enum OfflineModels {
     /// A dictation made on this Mac is being tried again, which only this
     /// Mac may do, and there's no speech model here now.
     static let keptHereCode = "kept_here"
+    /// A password-field dictation with no speech model here: it never goes
+    /// to FnSpeak Cloud. From the core.
+    static let secureFieldCode = "secure_field"
 
     /// What the core's engine should load. Whisper when it's here. Someone
     /// who had Parakeet chosen keeps it until Whisper is here and loads, so
@@ -99,6 +102,8 @@ enum OfflineModels {
             return "Sign in under Account, or download the models to dictate here."
         case meetingCode:
             return "Meetings need the models on this Mac."
+        case secureFieldCode:
+            return "Password fields are only dictated on this Mac. Download the models to dictate there."
         case keptHereCode:
             return "That one stays on this Mac. Download the models to try it again."
         case brokenModelCode:

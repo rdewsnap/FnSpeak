@@ -60,7 +60,11 @@ static NETWORK_DOWN: AtomicBool = AtomicBool::new(false);
 /// Tell FnSpeak Cloud dictation whether there's any network. Without one,
 /// a dictation goes to this computer at once, with `offline` as the reason.
 pub fn set_network_down(down: bool) {
-    if NETWORK_DOWN.swap(down, Ordering::SeqCst) != down {
+    set_network_flag(&NETWORK_DOWN, down);
+}
+
+fn set_network_flag(flag: &AtomicBool, down: bool) {
+    if flag.swap(down, Ordering::SeqCst) != down {
         log::info!("cloud: network {}", if down { "gone, dictating on this computer" } else { "back" });
     }
 }
@@ -275,6 +279,10 @@ pub struct HostedRequest {
     pub window_title: Option<String>,
     pub style: String,
     pub vocabulary: Vec<String>,
+    /// Said into a password field, found only after it was streamed: the
+    /// host must keep nothing of it (no "Help improve FnSpeak" sample).
+    /// Sent only when true.
+    pub private: bool,
 }
 
 impl HostedRequest {
@@ -290,6 +298,7 @@ impl HostedRequest {
             window_title: page.window_title,
             style: ctx.style().instructions().to_string(),
             vocabulary: vocabulary.iter().take(VOCABULARY_TERMS).cloned().collect(),
+            private: ctx.secure,
         }
     }
 
@@ -316,6 +325,9 @@ impl HostedRequest {
         }
         if let Some(title) = self.window_title.as_deref().filter(|t| !t.is_empty()) {
             ctx["window_title"] = json!(title);
+        }
+        if self.private {
+            ctx["private"] = json!(true);
         }
         ctx.to_string()
     }

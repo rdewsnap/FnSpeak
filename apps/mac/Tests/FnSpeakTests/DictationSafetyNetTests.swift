@@ -585,6 +585,19 @@ final class DictationSafetyNetTests: XCTestCase {
         }
     }
 
+    func testTheAppsWordOnPasswordsIsTaken() {
+        let net = net()
+        net.dictationStarted(origin, secure: true)
+        XCTAssertNil(net.keep(audio), "private from the start")
+        net.dictationStarted(origin)
+        net.dictationIsPrivate()
+        XCTAssertNil(net.keep(audio), "found private while talking")
+        net.dictationStarted(origin)
+        net.dictationIsPrivate()
+        net.quitting(with: audio)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
     func testARecordingNobodySawStartIsntKept() {
         let net = net()
         XCTAssertNil(net.keep(audio))

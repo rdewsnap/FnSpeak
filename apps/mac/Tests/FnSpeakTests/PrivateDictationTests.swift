@@ -11,8 +11,8 @@ final class PrivateDictationTests: XCTestCase {
         XCTAssertTrue(PrivateDictation.isPrivate(secureInput: true, passwordFocus: nil))
         XCTAssertTrue(PrivateDictation.isPrivate(secureInput: false, passwordFocus: true))
         XCTAssertFalse(PrivateDictation.isPrivate(secureInput: false, passwordFocus: false))
-        // An app too slow to say isn't taken for a password box here.
-        XCTAssertFalse(PrivateDictation.isPrivate(secureInput: false, passwordFocus: nil))
+        // An app too slow to say is taken for a password box, as everywhere.
+        XCTAssertTrue(PrivateDictation.isPrivate(secureInput: false, passwordFocus: nil))
     }
 
     func testAPrivateDictationIsNotInTheRecents() {
@@ -28,5 +28,10 @@ final class PrivateDictationTests: XCTestCase {
 
     func testTheLogLineSaysNothingOfTheText() {
         XCTAssertEqual(PrivateDictation.logLine, "Dictation in a secure field, not kept")
+    }
+
+    func testAPasswordWithNoModelHereSaysWhy() {
+        XCTAssertTrue(OfflineModels.message(for: OfflineModels.secureFieldCode).contains("Password fields"))
+        XCTAssertFalse(PrivateDictation.notTyped.isEmpty)
     }
 }

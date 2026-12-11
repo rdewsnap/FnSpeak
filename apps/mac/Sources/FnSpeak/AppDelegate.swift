@@ -47,14 +47,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatusIcon()
             // The pill is the dictation's now.
             lookingForCall = false
+            if phase == .idle, !afterRecording.isEmpty { DispatchQueue.main.async { [weak self] in self?.runAfterRecording() } }
         }
+    }
+
+    /// What an older dictation had to show while a newer one was recording
+    /// or finishing: its card or its error. Shown once nothing is.
+    private var afterRecording: [() -> Void] = []
+
+    /// Do `work` now if no dictation is recording or finishing, else after.
+    private func whenRecordingDone(_ work: @escaping () -> Void) {
+        afterRecording.append(work)
+        runAfterRecording()
+    }
+
+    private func runAfterRecording() {
+        guard phase == .idle, !recorder.isRecording else { return }
+        let waiting = afterRecording
+        afterRecording = []
+        waiting.forEach { $0() }
     }
 
     /// Captured when recording starts, so the text goes where the user was.
     private var pendingContext: Context?
     /// What had focus when the dictation began, and in which app, to tell
     /// whether the user has clicked out of the field by the time it's done.
-    private var pendingFocus: (target: TextInserter.Target, pid: pid_t?) = (.unknown, nil)
+    private var pendingFocus: (target: TextInserter.Target, pid: pid_t?, element: AXUIElement?) = (.unknown, nil, nil)
     /// The engine is transcribing the current recording as it goes.
     private var liveDictation = false
     /// The raw transcript is kept with it: the engine's last one may be a
@@ -445,11 +463,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         if context.secure { Log.info(PrivateDictation.logLine) }
         pendingContext = context
-        pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier, TextInserter.lastElement)
         Log.debug("Key down: microphone asked for after \(micMs) ms, context read after \(Int(Date().timeIntervalSince(keyDown) * 1000)) ms")
         // Transcribe while the user talks, so release has little left to do.
-        let onLive: ((LiveText) -> Void)? = prefs.showLiveWords ? { [weak self] live in
-            guard let self, self.phase == .listening else { return }
+        // Never a password's words on screen.
+        let onLive: ((LiveText) -> Void)? = prefs.showLiveWords && !context.secure ? { [weak self] live in
+            guard let self, self.phase == .listening, self.pendingContext?.secure == false else { return }
             self.overlay.setLive(.init(settled: live.settled, pending: live.pending))
         } : nil
         // Unless the key is up already: what was said is dictated whole, up
@@ -460,7 +479,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Words only come with the setting on, a live session, and not on Cloud.
         overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
         overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
-        safetyNet.dictationStarted(.init(place: engine.place, appId: context.appId))
+        safetyNet.dictationStarted(.init(place: engine.place, appId: context.appId), secure: context.secure)
+        recorder.quiet = context.secure
         return true
     }
 
@@ -493,7 +513,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return false }
             return self.phase == .idle && !self.recorder.isRecording
         }
-        safetyNet.say = { [overlay] in overlay.show($0) }
+        // Not over a dictation being recorded or finished.
+        safetyNet.say = { [weak self] state in self?.whenRecordingDone { self?.overlay.show(state) } }
         safetyNet.showModels = { [weak self] in self?.showOffline($0) }
         safetyNet.ask = { [weak self] heading, tryAgain in
             guard let self else { return }
@@ -536,22 +557,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `AudioRecorder.stop`).
     private func finishRecording(releasedAt: TimeInterval? = nil) {
         let released = Date()
+        // Before the tail is waited for: focus can move into a password box
+        // while talking.
+        if pendingContext?.secure == false, PrivateDictation.now() { latchPrivate() }
         let audio = recorder.stop(releasedAt: releasedAt)
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop(mic: recorder.lastTimings)
         let soundMs = Int(Date().timeIntervalSince(released) * 1000) - stopMs
         if stopMs + soundMs > 50 { Log.debug("After release: stopping the mic took \(stopMs) ms, the sound \(soundMs) ms") }
         phase = .idle
-        guard var context = pendingContext else {
+        guard let context = pendingContext else {
             endLiveDictation()
             return overlay.show(.hidden)
         }
         pendingContext = nil
-        // Focus can move into a password box while talking.
-        if !context.secure, PrivateDictation.now() {
-            context.secure = true
-            Log.info(PrivateDictation.logLine)
-        }
         let startFocus = pendingFocus
         // Under ~0.3 s there's nothing to transcribe.
         guard audio.count > 4_800 else {
@@ -572,11 +591,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let turn = turns.current
         let done: (Result<Dictation, Error>) -> Void = { [weak self] result in
             guard let self else { return }
-            // A newer recording owns the pill: this one is still typed, but
-            // says nothing over it.
+            // A newer recording owns the pill. This one says nothing over it:
+            // its card or error waits until that one is done.
             let newest = self.turns.isNewest(turn)
-            let pill = newest ? self.overlay : nil
             if newest { self.phase = .idle }
+            let pill = newest ? self.overlay : nil
+            let show: (@escaping () -> Void) -> Void = { work in newest ? work() : self.whenRecordingDone(work) }
+            // A password that can't be typed is dropped, never offered to copy.
+            let dropPrivate = { show { self.overlay.show(.error(PrivateDictation.notTyped)) } }
             switch result {
             case .success(let dictation):
                 #if FNSPEAK_CAPTURE
@@ -588,35 +610,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Typed anywhere but at that cursor, the comma that carries on
                 // the last dictation has nothing to join.
                 let standalone = dictation.deleteBefore > 0 ? String(dictation.insert.drop(while: { $0 == "," })) : dictation.insert
+                let copy = standalone.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !dictation.insert.isEmpty else {
                     // "Send it" on its own sends what's already typed.
-                    if send, !self.notes.bar.wantsDictation { TextInserter.pressReturn(after: 0) }
+                    if send, newest, !self.notes.bar.wantsDictation { TextInserter.pressReturn(after: 0) }
                     pill?.show(.hidden)
                     return
                 }
-                if self.notes.insertDictation(standalone) {
-                    PrivateDictation.remember(dictation.text, context: context)
-                    InsertionMemory.forget()
-                    #if FNSPEAK_CAPTURE
-                    self.capture.dictationDelivered("notes")
-                    #endif
-                    pill?.show(.pasted)
-                    return
-                }
-                // Nowhere to put it: keep the text on screen to copy, rather
-                // than pasting into nothing and calling it done.
-                let sameApp = startFocus.pid != nil && startFocus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-                let delivery = TextInserter.delivery(started: startFocus.target, now: TextInserter.target(), sameApp: sameApp)
-                // Which focus the app in front reported: roles and codes, never text.
-                if !context.secure { Log.info("Text target in \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"): \(TextInserter.lastReading); started \(startFocus.target), same app \(sameApp), so \(delivery)") }
-                if delivery == .card {
-                    if !context.secure { Log.info("Nothing to paste into; opening the card") }
-                    PrivateDictation.remember(dictation.text, context: context)
-                    InsertionMemory.forget()
+                let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let now = TextInserter.target()
+                // One overtaken by a newer recording only goes where it was
+                // said: the user may be talking into something else by now.
+                guard newest || NewestRecording.sameField(startPid: startFocus.pid, nowPid: frontPid,
+                                                          startElement: startFocus.element, nowElement: TextInserter.lastElement) else {
+                    if !context.secure { Log.info("An older dictation finished after the user moved on; opening the card") }
                     #if FNSPEAK_CAPTURE
                     self.capture.dictationDelivered("card")
                     #endif
-                    return self.copyBar.show(standalone.trimmingCharacters(in: .whitespacesAndNewlines))
+                    if context.secure { return dropPrivate() }
+                    RecentDictations.shared.add(dictation.text)
+                    return show { self.copyBar.show(copy) }
+                }
+                if self.notes.bar.wantsDictation {
+                    // Notes are kept: a password never goes in one.
+                    if context.secure { return dropPrivate() }
+                    // An older one mustn't save the note the newer is for.
+                    if self.notes.insertDictation(standalone, mayFinish: newest) {
+                        RecentDictations.shared.add(dictation.text)
+                        InsertionMemory.forget()
+                        #if FNSPEAK_CAPTURE
+                        self.capture.dictationDelivered("notes")
+                        #endif
+                        pill?.show(.pasted)
+                        return
+                    }
+                }
+                // Nowhere to put it: keep the text on screen to copy, rather
+                // than pasting into nothing and calling it done.
+                let sameApp = startFocus.pid != nil && startFocus.pid == frontPid
+                let delivery = TextInserter.delivery(started: startFocus.target, now: now, sameApp: sameApp)
+                // Which focus the app in front reported: roles and codes, never text.
+                if !context.secure { Log.info("Text target in \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"): \(TextInserter.lastReading); started \(startFocus.target), same app \(sameApp), so \(delivery)") }
+                if delivery == .card {
+                    #if FNSPEAK_CAPTURE
+                    self.capture.dictationDelivered("card")
+                    #endif
+                    if context.secure { return dropPrivate() }
+                    Log.info("Nothing to paste into; opening the card")
+                    RecentDictations.shared.add(dictation.text)
+                    InsertionMemory.forget()
+                    return show { self.copyBar.show(copy) }
                 }
                 // The full stop is only replaced if the cursor is still right after it.
                 let carriesOn = dictation.deleteBefore > 0
@@ -647,16 +690,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 // Pasted without knowing there was a text box: look again once
                 // the app has had time to take it, and say what happened.
-                let copy = standalone.trimmingCharacters(in: .whitespacesAndNewlines)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     let outcome = TextInserter.blindPaste(after: TextInserter.target(), answered: TextInserter.lastAnswered,
                                                           appId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
                     if !context.secure { Log.info("Text target after the paste: \(TextInserter.lastReading), so \(outcome)") }
-                    let pill = self.turns.isNewest(turn) ? self.overlay : nil
+                    let newest = self.turns.isNewest(turn)
+                    let show: (@escaping () -> Void) -> Void = { work in newest ? work() : self.whenRecordingDone(work) }
                     switch outcome {
-                    case .landed: pill?.showPasted(copying: nil)
-                    case .nowhere: self.copyBar.show(copy)
-                    case .cantTell: pill?.showPasted(copying: copy)
+                    case .landed:
+                        if newest { self.overlay.showPasted(copying: nil) }
+                    case .nowhere:
+                        if context.secure { return show { self.overlay.show(.error(PrivateDictation.notTyped)) } }
+                        show { self.copyBar.show(copy) }
+                    case .cantTell:
+                        // No Copy button for a password.
+                        if newest { self.overlay.showPasted(copying: context.secure ? nil : copy) }
                     }
                 }
             case .failure(let error):
@@ -665,9 +713,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 #endif
                 Log.error("Dictation failed: \(error.localizedDescription)")
                 if let kept { return self.safetyNet.failed(kept, DictationSafetyNet.failure(for: error)) }
-                guard newest else { return }
-                if case FnSpeakError.NeedsSpeechModel(let code) = error { return self.showOffline(code) }
-                self.overlay.show(.error(Overlay.reason(for: error)))
+                show {
+                    if case FnSpeakError.NeedsSpeechModel(let code) = error { return self.showOffline(code) }
+                    self.overlay.show(.error(Overlay.reason(for: error)))
+                }
             }
         }
         if recorder.heardPastRelease { endLiveDictation() }
@@ -688,7 +737,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Log.debug("Cursor: \(describeCursor(textBefore: context.textBefore, textAfter: context.textAfter))\(dictation.deleteBefore > 0 ? ", carried on the last dictation" : "")")
     }
 
+    /// The recording going on turned out to be near a password: from here
+    /// on it's kept nowhere, and its words aren't shown.
+    private func latchPrivate() {
+        guard var context = pendingContext, !context.secure else { return }
+        context.secure = true
+        pendingContext = context
+        Log.info(PrivateDictation.logLine)
+        safetyNet.dictationIsPrivate()
+        recorder.quiet = true
+        overlay.setLive(.none)
+        overlay.expectingWords = false
+    }
+
     private func handleLevel(_ level: Float) {
+        // Cheap enough for every level: a password box taking the keys
+        // while talking makes the dictation private.
+        if phase == .listening, pendingContext?.secure == false, SecureInput.isOn { latchPrivate() }
         overlay.setLevel(level)
         guard phase == .listening, prefs.autoStopEnabled else { return }
         if level > 0.12 {

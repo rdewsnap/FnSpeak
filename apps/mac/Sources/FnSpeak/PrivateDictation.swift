@@ -11,12 +11,15 @@ import AppKit
 enum PrivateDictation {
     /// The one line the log gets about such a dictation.
     static let logLine = "Dictation in a secure field, not kept"
+    /// On the pill when one can't be typed. Its text is dropped, never
+    /// offered to copy.
+    static let notTyped = "Couldn't type it into the password field"
 
-    /// `passwordFocus` nil: the app in front didn't say in time. Only a
-    /// field known to be a password counts here; secure input catches the
-    /// browsers that don't say.
+    /// `passwordFocus` nil: the app in front didn't say in time. That counts
+    /// as a password: better to lose one dictation's history than keep a
+    /// password. The one rule, for everything that's kept.
     static func isPrivate(secureInput: Bool, passwordFocus: Bool?) -> Bool {
-        secureInput || passwordFocus == true
+        secureInput || passwordFocus != false
     }
 
     /// Looked at now. Asks the app in front only when secure input is off.

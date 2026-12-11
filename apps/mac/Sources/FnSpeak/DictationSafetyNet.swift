@@ -28,7 +28,9 @@ final class DictationSafetyNet: NSObject {
     }
 
     /// What's around a dictation that could make its audio sensitive. Looked
-    /// at when it starts and again when it ends.
+    /// at when it starts and again when it ends. Passwords aren't looked for
+    /// here: the app decides that once for the whole dictation
+    /// (`Context.secure`, see `PrivateDictation`) and says so.
     struct Surroundings: Equatable {
         /// An app is keeping what's typed to itself, as password boxes do.
         var secureInput = false
@@ -41,14 +43,8 @@ final class DictationSafetyNet: NSObject {
 
         static func now() -> Surroundings {
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-            var found = Surroundings(secureInput: SecureInput.isOn,
-                                     excludedApp: front.map(Preferences.shared.excludedApps.contains) ?? false,
-                                     meetingMic: AudioRecorder.lender != nil)
-            // Asking the app in front takes longest, so only if it matters.
-            // An app too stuck to say counts as a password box: better to
-            // lose a retry than keep a recording of a password.
-            if !found.isPrivate { found.passwordField = ContextReader.passwordFocus() ?? true }
-            return found
+            return Surroundings(excludedApp: front.map(Preferences.shared.excludedApps.contains) ?? false,
+                                meetingMic: AudioRecorder.lender != nil)
         }
     }
 
@@ -171,9 +167,14 @@ final class DictationSafetyNet: NSObject {
 
     // MARK: - A dictation
 
-    /// A recording has begun.
-    func dictationStarted(_ origin: KeptAudio.Origin) {
-        recording = (surroundings().isPrivate, origin)
+    /// A recording has begun. `secure`: it's near a password.
+    func dictationStarted(_ origin: KeptAudio.Origin, secure: Bool = false) {
+        recording = (secure || surroundings().isPrivate, origin)
+    }
+
+    /// The recording going on turned out to be near a password.
+    func dictationIsPrivate() {
+        recording?.isPrivate = true
     }
 
     /// Keep the recording that's just ended until its text is there. Nil

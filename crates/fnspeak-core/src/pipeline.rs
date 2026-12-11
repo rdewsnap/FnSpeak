@@ -433,6 +433,14 @@ impl Pipeline {
             return Ok(result);
         }
         let hints = self.dictation_hints(ctx)?;
+        if ctx.secure && stream.is_none() {
+            // Private from the start: never sent anywhere.
+            let mut result = self.dictate_here(audio, ctx, &hints, &sound)?;
+            result.sound = Some(sound);
+            result.timings.total_ms = started.elapsed().as_millis() as u64;
+            self.record(&result, ctx, (seconds * 1000.0) as i64);
+            return Ok(result);
+        }
         let request = HostedRequest::new(ctx, &hints.vocabulary);
         let answer = match stream {
             Some(stream) => host.dictate_streamed(stream, audio, &request),
@@ -441,7 +449,9 @@ impl Pipeline {
         let host_ms = started.elapsed().as_millis() as u64;
         let mut result = match answer {
             Ok(answer) => {
-                log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
+                if !ctx.secure {
+                    log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
+                }
                 let raw = sanitize(&answer.raw, &sound);
                 let text = if answer.cleaned { Some(unstar_swears(&answer.text)) } else { None };
                 let previous = self.cleaner.replace(CleanupModel::new(Box::new(HostCleaner { text, send: self.send_command })));
@@ -456,24 +466,11 @@ impl Pipeline {
                 result
             }
             Err(e) => {
-                log::info!("cloud: dictating on this Mac instead after {host_ms} ms: {e}");
-                let (heard, no_speech) = self.transcribe(audio, &hints);
-                let raw = sanitize(&heard?, &sound);
-                let stt_ms = started.elapsed().as_millis() as u64;
-                // The offline cleanup model if one is loaded, else the filter.
-                let offline = self.offline_cleaner.take();
-                let fallback = if offline.is_some() { CleanupMode::Local } else { CleanupMode::FilterOnly };
-                let mode = std::mem::replace(&mut self.mode, fallback);
-                let cloud_cleaner = offline.map(|local| self.cleaner.replace(local));
-                let result = self.clean(&raw, ctx);
-                self.mode = mode;
-                if let Some(cloud_cleaner) = cloud_cleaner {
-                    self.offline_cleaner = std::mem::replace(&mut self.cleaner, cloud_cleaner);
+                if !ctx.secure {
+                    log::info!("cloud: dictating on this Mac instead after {host_ms} ms: {e}");
                 }
-                let mut result = result?;
+                let mut result = self.dictate_here(audio, ctx, &hints, &sound)?;
                 result.cloud_fallback = Some(e.code().into());
-                result.no_speech = no_speech;
-                result.timings.stt_ms = stt_ms;
                 result
             }
         };
@@ -483,13 +480,44 @@ impl Pipeline {
         Ok(result)
     }
 
+    /// Transcribe and clean on this computer while set up for FnSpeak Cloud:
+    /// the offline cleanup model if one is loaded, else the filter. Nothing
+    /// goes to the host or to the cloud cleanup provider.
+    fn dictate_here(
+        &mut self,
+        audio: &[f32],
+        ctx: &DictationContext,
+        hints: &SttHints,
+        sound: &SoundCheck,
+    ) -> Result<DictationResult, PipelineError> {
+        let started = Instant::now();
+        let (heard, no_speech) = self.transcribe(audio, hints);
+        let raw = sanitize(&heard?, sound);
+        let stt_ms = started.elapsed().as_millis() as u64;
+        let offline = self.offline_cleaner.take();
+        let fallback = if offline.is_some() { CleanupMode::Local } else { CleanupMode::FilterOnly };
+        let mode = std::mem::replace(&mut self.mode, fallback);
+        let cloud_cleaner = offline.map(|local| self.cleaner.replace(local));
+        let result = self.clean(&raw, ctx);
+        self.mode = mode;
+        if let Some(cloud_cleaner) = cloud_cleaner {
+            self.offline_cleaner = std::mem::replace(&mut self.cleaner, cloud_cleaner);
+        }
+        let mut result = result?;
+        result.no_speech = no_speech;
+        result.timings.stt_ms = stt_ms;
+        Ok(result)
+    }
+
     /// Start a dictation that's transcribed while it's recorded: feed it
     /// audio with `DictationSession::push` and end it with `finish`.
     pub fn begin_dictation(&self, ctx: &DictationContext) -> Result<DictationSession, PipelineError> {
         let hints = self.dictation_hints(ctx)?;
         let hosted = self.uses_host();
         let mut stream = None;
-        if let Some(host) = self.hosted.as_ref().filter(|_| hosted) {
+        // A password never goes to the host: no stream, no wake. The audio is
+        // only collected, and done on this computer at the end.
+        if let Some(host) = self.hosted.as_ref().filter(|_| hosted && !ctx.secure) {
             host.wake();
             // Known in full at key down: the end frame carries the same.
             stream = Some(host.stream(&HostedRequest::new(ctx, &hints.vocabulary)));
@@ -3742,6 +3770,38 @@ mod tests {
         let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
         assert!(body.contains(r#""app_id":"com.microsoft.VSCode""#), "{body}");
         assert!(!body.contains("payroll") && !body.contains("window_title"), "{body}");
+    }
+
+    #[test]
+    fn a_private_dictation_never_goes_to_the_cloud() {
+        let host = host_answering(r#"{"text":"From the host.","raw":"from the host","cleaned":true}"#);
+        let (mut p, local) = cloud("um hunter two", &host);
+        p.set_offline_cleaner(Some(Box::new(Echo("Hunter two."))));
+        let secure = DictationContext { secure: true, ..Default::default() };
+        let r = p.dictate(&speech(), &secure).unwrap();
+        assert_eq!(r.insert, "Hunter two.");
+        assert_eq!(r.cloud_fallback, None, "not a fallback: never tried");
+        assert_eq!(calls(&local), 1);
+        // A live session the same: no stream, no wake, no upload.
+        let mut s = p.begin_dictation(&secure).unwrap();
+        s.push(&mut p, &speech()).unwrap();
+        assert_eq!(s.finish(&mut p).unwrap().insert, "Hunter two.");
+        assert_eq!(p.mode, CleanupMode::Cloud, "the next one goes to the cloud again");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(host.hits("/v1/dictate/pass") + host.hits("/v1/dictate") + host.hits("/wake"), 0);
+        assert!(host.streams().is_empty());
+    }
+
+    #[test]
+    fn a_dictation_found_private_late_tells_the_host() {
+        let host = host_answering(r#"{"text":"Hi.","raw":"hi","cleaned":true}"#);
+        let (mut p, _) = cloud("", &host);
+        let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
+        s.push(&mut p, &speech()).unwrap();
+        s.keep_private();
+        s.finish(&mut p).unwrap();
+        let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
+        assert!(body.contains(r#""private":true"#), "{body}");
     }
 
     #[test]

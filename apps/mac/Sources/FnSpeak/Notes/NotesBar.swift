@@ -154,12 +154,15 @@ final class NotesBar: NSObject, NSWindowDelegate {
 
     /// Put dictated text at the cursor. Returns false if the bar isn't taking dictation.
     @discardableResult
-    func insertDictation(_ text: String) -> Bool {
+    /// `mayFinish` false: an older dictation landing while a newer one is
+    /// recording, which mustn't save the note that one is meant for.
+    func insertDictation(_ text: String, mayFinish: Bool = true) -> Bool {
         guard wantsDictation, let textView else { return false }
         let range = textView.selectedRange()
         let before = (textView.string as NSString).substring(to: range.location)
         let needsSpace = !(before.isEmpty || before.last?.isWhitespace == true)
         textView.insertText((needsSpace ? " " : "") + text, replacementRange: range)
+        guard mayFinish else { return true }
         startedMic = false
         if saveAfterDictation {
             saveAfterDictation = false
