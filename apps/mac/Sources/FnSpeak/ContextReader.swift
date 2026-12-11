@@ -72,6 +72,15 @@ enum ContextReader {
         return isPassword(focused)
     }
 
+    /// The same, or nil when the app in front didn't answer in time, so
+    /// nobody knows. A caller with something to lose takes that as yes.
+    static func passwordFocus() -> Bool? {
+        guard AXIsProcessTrusted() else { return false }
+        let focus = ElectronAccessibility.focusedElement()
+        guard let focused = focus.element else { return focus.code == .cannotComplete ? nil : false }
+        return isPassword(focused)
+    }
+
     private static func isPassword(_ element: AXUIElement) -> Bool {
         isPassword(role: string(element, kAXRoleAttribute), subrole: string(element, kAXSubroleAttribute))
     }

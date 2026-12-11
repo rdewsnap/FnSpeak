@@ -45,7 +45,9 @@ final class DictationSafetyNet: NSObject {
                                      excludedApp: front.map(Preferences.shared.excludedApps.contains) ?? false,
                                      meetingMic: AudioRecorder.lender != nil)
             // Asking the app in front takes longest, so only if it matters.
-            if !found.isPrivate { found.passwordField = ContextReader.isOnPassword() }
+            // An app too stuck to say counts as a password box: better to
+            // lose a retry than keep a recording of a password.
+            if !found.isPrivate { found.passwordField = ContextReader.passwordFocus() ?? true }
             return found
         }
     }

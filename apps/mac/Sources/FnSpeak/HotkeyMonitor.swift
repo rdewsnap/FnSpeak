@@ -326,7 +326,9 @@ final class HotkeyMonitor {
     private func handle(_ key: HotkeyEvent) {
         // Fn pressed into the shortcut recorder still shows this keyboard sends it.
         if FnKeyWatch.isFnEvent(key) { FnKeyWatch.shared.sawFn() }
-        guard !Self.isSuspended else { return }
+        // The look-ahead saw this key too, and may have taken it for the end
+        // of a recording. It wasn't: put it right before leaving.
+        guard !Self.isSuspended else { return ahead.follow(trigger) }
         syncTrigger()
         trigger.handle(key)
         ahead.follow(trigger)

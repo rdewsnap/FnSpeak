@@ -111,7 +111,9 @@ enum AppleNotes {
     /// An AppleScript string literal: the only way text gets into a script.
     /// Not arguments to `osascript`, which any process could read.
     static func quoted(_ text: String) -> String {
-        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        // Literal: without it a quote followed by an accent mark is one
+        // character to Swift, and goes through unescaped.
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\", options: .literal).replacingOccurrences(of: "\"", with: "\\\"", options: .literal) + "\""
     }
 
     /// Markdown that starts with `# <title>` would show the title twice.
