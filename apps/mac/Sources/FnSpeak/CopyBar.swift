@@ -57,7 +57,12 @@ final class CopyBar {
         let current = token
         model.text = text
         model.heading = heading
-        Self.putOnClipboard(text)
+        // Not while a paste is still to put the user's clipboard back, and
+        // only if this card is still the one showing by then.
+        TextInserter.whenClipboardFree { [weak self] in
+            guard let self, self.token == current else { return }
+            Self.putOnClipboard(text)
+        }
         model.copied = true
         model.note = .idle
         overdue = false

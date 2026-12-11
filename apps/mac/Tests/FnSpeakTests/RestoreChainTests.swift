@@ -34,4 +34,28 @@ final class RestoreChainTests: XCTestCase {
         XCTAssertEqual(chain.restore(for: 2, now: 2), "user's")
         XCTAssertEqual(chain.willPaste(changeCount: 3) { "fresh" }, "fresh")
     }
+
+    func testACardWaitsWhileAPasteIsStillToBePutBack() {
+        var chain = RestoreChain<String>()
+        XCTAssertTrue(chain.isIdle)
+        chain.didPaste(saved: chain.willPaste(changeCount: 1) { "user's" }, changeCount: 2)
+        XCTAssertFalse(chain.isIdle)
+        _ = chain.restore(for: 2, now: 2)
+        XCTAssertTrue(chain.isIdle)
+    }
+
+    func testQuittingPutsTheUsersClipboardBackAtOnce() {
+        var chain = RestoreChain<String>()
+        chain.didPaste(saved: chain.willPaste(changeCount: 1) { "user's" }, changeCount: 2)
+        XCTAssertEqual(chain.restoreNow(now: 2), "user's")
+        // The delayed restore then finds nothing to do.
+        XCTAssertNil(chain.restore(for: 2, now: 2))
+        XCTAssertNil(chain.restoreNow(now: 2))
+    }
+
+    func testQuittingLeavesSomethingCopiedSinceAlone() {
+        var chain = RestoreChain<String>()
+        chain.didPaste(saved: chain.willPaste(changeCount: 1) { "user's" }, changeCount: 2)
+        XCTAssertNil(chain.restoreNow(now: 3))
+    }
 }

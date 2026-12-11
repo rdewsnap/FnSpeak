@@ -80,7 +80,14 @@ enum ContextReader {
         guard AXIsProcessTrusted() else { return false }
         let focus = ElectronAccessibility.focusedElement()
         guard let focused = focus.element else { return focus.code == .cannotComplete ? nil : false }
-        return isPassword(focused)
+        return passwordAnswer(role: AXCalls.copy(focused, kAXRoleAttribute), subrole: AXCalls.copy(focused, kAXSubroleAttribute))
+    }
+
+    /// From reading the focused element's role and subrole: a password, not
+    /// one, or nil when a read timed out and nothing said password.
+    static func passwordAnswer(role: (value: CFTypeRef?, code: AXError), subrole: (value: CFTypeRef?, code: AXError)) -> Bool? {
+        if isPassword(role: role.value as? String, subrole: subrole.value as? String) { return true }
+        return role.code == .cannotComplete || subrole.code == .cannotComplete ? nil : false
     }
 
     private static func isPassword(_ element: AXUIElement) -> Bool {

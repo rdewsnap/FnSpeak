@@ -70,6 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Captured when recording starts, so the text goes where the user was.
     private var pendingContext: Context?
+    /// The secure-input lock was seen at some point while recording.
+    private var sawSecureInput = false
     /// What had focus when the dictation began, and in which app, to tell
     /// whether the user has clicked out of the field by the time it's done.
     private var pendingFocus: (target: TextInserter.Target, pid: pid_t?, element: AXUIElement?) = (.unknown, nil, nil)
@@ -461,8 +463,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if FNSPEAK_CAPTURE
         capture.dictationStarting(context: context)
         #endif
-        if context.secure { Log.info(PrivateDictation.logLine) }
         pendingContext = context
+        sawSecureInput = SecureInput.isOn
         pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier, TextInserter.lastElement)
         Log.debug("Key down: microphone asked for after \(micMs) ms, context read after \(Int(Date().timeIntervalSince(keyDown) * 1000)) ms")
         // Transcribe while the user talks, so release has little left to do.
@@ -559,7 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let released = Date()
         // Before the tail is waited for: focus can move into a password box
         // while talking.
-        if pendingContext?.secure == false, case let found = PrivateDictation.now(), found != .none { latchPrivate(found) }
+        settlePrivacy(atRelease: true)
         let audio = recorder.stop(releasedAt: releasedAt)
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop(mic: recorder.lastTimings)
@@ -739,21 +741,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The recording going on turned out to be near a password: from here
     /// on it's kept nowhere, and its words aren't shown.
+    /// Unsure only goes up to known while recording; at release an app that
+    /// now answers "not a password" makes an unsure start ordinary again,
+    /// unless the secure-input lock was ever seen.
     private func latchPrivate(_ privacy: PrivateDictation.Privacy = .known) {
-        guard var context = pendingContext, !context.secure else { return }
-        PrivateDictation.apply(privacy, to: &context)
+        guard var context = pendingContext else { return }
+        let sofar = PrivateDictation.of(context)
+        let now = PrivateDictation.combine(sofar, privacy, atRelease: false, sawSecureInput: sawSecureInput)
+        guard now != sofar else { return }
+        PrivateDictation.apply(now, to: &context)
         pendingContext = context
-        Log.info(PrivateDictation.logLine)
+        // At once, so a Cloud stream that's running is dropped.
+        engine.setDictationPrivacy(now)
+        guard sofar == .none else { return }
         safetyNet.dictationIsPrivate()
         recorder.quiet = true
         overlay.setLive(.none)
         overlay.expectingWords = false
+        #if FNSPEAK_CAPTURE
+        capture.dictationTurnedPrivate()
+        #endif
+    }
+
+    /// The last look at the field before the audio is taken: at release, or
+    /// when quitting. Logs "not kept" once the answer is private.
+    private func settlePrivacy(atRelease: Bool) {
+        guard var context = pendingContext else { return }
+        if SecureInput.isOn { sawSecureInput = true }
+        let sofar = PrivateDictation.of(context)
+        let final = PrivateDictation.combine(sofar, PrivateDictation.now(), atRelease: atRelease, sawSecureInput: sawSecureInput)
+        if final == .none, sofar != .none {
+            PrivateDictation.apply(.none, to: &context)
+            pendingContext = context
+        } else if final != sofar {
+            latchPrivate(final)
+        }
+        if final != .none { Log.info(PrivateDictation.logLine) }
     }
 
     private func handleLevel(_ level: Float) {
         // Cheap enough for every level: a password box taking the keys
         // while talking makes the dictation private.
-        if phase == .listening, pendingContext?.secure == false, SecureInput.isOn { latchPrivate() }
+        if phase == .listening, let context = pendingContext, PrivateDictation.of(context) != .known, SecureInput.isOn {
+            sawSecureInput = true
+            latchPrivate()
+        }
         overlay.setLevel(level)
         guard phase == .listening, prefs.autoStopEnabled else { return }
         if level > 0.12 {
@@ -886,6 +918,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
         PhoneLink.shared.shutdown()
+        // A FnSpeak paste can't be left on the clipboard, and audio from a
+        // password field can't go to the safety net.
+        TextInserter.restoreClipboardNow()
+        if recorder.isRecording { settlePrivacy(atRelease: false) }
         safetyNet.quitting(with: recorder.stop())
         engine.shutdown()
     }

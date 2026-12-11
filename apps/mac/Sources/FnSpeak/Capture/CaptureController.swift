@@ -101,12 +101,21 @@ final class CaptureController {
         pending = nil
         if let skip {
             if skip != .paused, skip != .secureInput { Log.debug("Capture: skipped (\(skip.rawValue))") }
-            // Nor do flags and notes.
+            // Nor do flags and notes, nor a pass still running from before.
             last = nil
+            captureSkip()
             return
         }
         captureReset()
         pending = Pending(field: Self.readField(), styleSource: context.style == nil ? "auto" : "picked")
+    }
+
+    /// The dictation going on turned private while recording: nothing of
+    /// it is captured.
+    func dictationTurnedPrivate() {
+        pending = nil
+        last = nil
+        captureSkip()
     }
 
     /// The dictation finished. `released` is when the key came up.

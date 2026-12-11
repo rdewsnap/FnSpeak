@@ -19,10 +19,9 @@ struct NewestRecording {
     }
 
     /// Whether the field in front is the one a dictation was started in:
-    /// the same app, and the same element when both are known.
+    /// the same app and the same element, both known.
     static func sameField(startPid: pid_t?, nowPid: pid_t?, startElement: AXUIElement?, nowElement: AXUIElement?) -> Bool {
-        guard let startPid, startPid == nowPid else { return false }
-        guard let startElement, let nowElement else { return true }
+        guard let startPid, startPid == nowPid, let startElement, let nowElement else { return false }
         return CFEqual(startElement, nowElement)
     }
 }

@@ -38,6 +38,29 @@ enum PrivateDictation {
         return privacy(secureInput: false, passwordFocus: ContextReader.passwordFocus())
     }
 
+    /// What a dictation is once `seen` is found while it runs or at the end.
+    /// Known stays known. Unsure becomes ordinary only when the app answers
+    /// "not a password" at the end and secure input was never seen, so a
+    /// slow app doesn't cost the dictation its history.
+    static func combine(_ sofar: Privacy, _ seen: Privacy, atRelease: Bool, sawSecureInput: Bool) -> Privacy {
+        if sofar == .known || seen == .known || sawSecureInput { return .known }
+        if sofar == .unsure, seen == .none { return atRelease ? .none : .unsure }
+        return sofar == .unsure || seen == .unsure ? .unsure : .none
+    }
+
+    /// What `context` says, for the engine.
+    static func of(_ context: Context) -> Privacy {
+        !context.secure ? .none : context.secureUnsure ? .unsure : .known
+    }
+
+    static func engine(_ privacy: Privacy) -> DictationPrivacy {
+        switch privacy {
+        case .none: return .ordinary
+        case .unsure: return .unsure
+        case .known: return .known
+        }
+    }
+
     /// Mark `context` with what was found. Kept nowhere either way.
     static func apply(_ privacy: Privacy, to context: inout Context) {
         context.secure = privacy != .none
