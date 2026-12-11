@@ -21,10 +21,9 @@ use crate::context::{DictationContext, Style};
 use crate::vocab::learn::{heard_key, is_ordinary_phrase};
 use crate::vocab::{normalize, LearnedCorrection, Source, Suggestion, VocabIndex};
 use serde::Deserialize;
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 /// The family every profile ends with: rules that hold in any app.
 pub const COMMON: &str = "common";
@@ -193,14 +192,17 @@ impl Profile {
     }
 }
 
+type FamilyIndexes = HashMap<String, OnceLock<Option<Mutex<VocabIndex>>>>;
+
+#[derive(Clone)]
 pub struct AppKnowledge {
     /// The user's families first, so they're matched first.
-    families: Vec<Family>,
+    families: Arc<Vec<Family>>,
     /// A sound-alike index per family with vocabulary, built the first
     /// time a dictation in one of that family's apps needs it. A server
     /// makes a fresh `AppKnowledge` for every request, and building them
     /// all up front was most of the time its text rules took.
-    indexes: HashMap<String, OnceCell<Option<VocabIndex>>>,
+    indexes: Arc<FamilyIndexes>,
     /// Off, and every app gets an empty profile.
     pub enabled: bool,
     /// Files in the user's folder that couldn't be read, with the reason.
@@ -304,8 +306,8 @@ impl AppKnowledge {
     }
 
     fn from_families(families: Vec<Family>, errors: Vec<String>) -> Self {
-        let indexes = families.iter().filter(|f| !f.vocabulary.is_empty()).map(|f| (f.id.clone(), OnceCell::new())).collect();
-        AppKnowledge { families, indexes, enabled: true, errors, custom_files: 0 }
+        let indexes = families.iter().filter(|f| !f.vocabulary.is_empty()).map(|f| (f.id.clone(), OnceLock::new())).collect();
+        AppKnowledge { families: Arc::new(families), indexes: Arc::new(indexes), enabled: true, errors, custom_files: 0 }
     }
 
     pub fn families(&self) -> &[Family] {
@@ -313,15 +315,15 @@ impl AppKnowledge {
     }
 
     /// The sound-alike index for a family's vocabulary.
-    fn index(&self, id: &str) -> Option<&VocabIndex> {
+    fn index(&self, id: &str) -> Option<std::sync::MutexGuard<'_, VocabIndex>> {
         let built = self.indexes.get(id)?.get_or_init(|| {
             // The last family with this id, as when they were all built in order.
             let family = self.families.iter().rev().find(|f| f.id == id && !f.vocabulary.is_empty())?;
             let mut index = VocabIndex::in_memory().ok()?;
             index.add_terms(Source::Project, &family.vocabulary).ok()?;
-            Some(index)
+            Some(Mutex::new(index))
         });
-        built.as_ref()
+        built.as_ref().map(|index| index.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn family(&self, id: &str) -> Option<&Family> {

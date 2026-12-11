@@ -171,6 +171,12 @@ impl VocabIndex {
         Self::init(Connection::open_in_memory()?)
     }
 
+    pub(crate) fn reopen(&self) -> rusqlite::Result<Self> {
+        let path = self.conn.path().filter(|path| !path.is_empty()).ok_or(rusqlite::Error::InvalidPath("vocabulary".into()))?;
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok(Self { conn, dm: DoubleMetaphone::new(None), screen: Vec::new(), screen_set: None })
+    }
+
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -483,14 +489,13 @@ impl VocabIndex {
     /// Record that terms made it into inserted text, so they rank higher next time.
     pub fn record_usage(&mut self, final_text: &str) -> Result<()> {
         let lower = final_text.to_lowercase();
-        let terms: Vec<(i64, String)> = self
-            .conn
+        // One commit for every hit, not one sync to disk per term.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let terms: Vec<(i64, String)> = tx
             .prepare_cached("SELECT id, term FROM terms")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<_, _>>()?;
         let now = now();
-        // One commit for every hit, not one sync to disk per term.
-        let tx = self.conn.transaction()?;
         for (id, term) in terms {
             if contains_word(&lower, &term.to_lowercase()) {
                 tx.execute("UPDATE terms SET hits = hits + 1, last_used = ?2 WHERE id = ?1", params![id, now])?;

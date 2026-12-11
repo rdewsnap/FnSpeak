@@ -19,7 +19,9 @@ use crate::filter::{
 use crate::history::History;
 use crate::hosted::{HostedRequest, HostedSpeech, HostedStream};
 use crate::snippets::{self, SnippetStore};
-use crate::stt::{sanitize, sound_check, unstar_swears, words_match, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE};
+use crate::stt::{
+    sanitize, sound_check, unstar_swears, words_match, Abort, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE,
+};
 use crate::style_rules;
 use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
 use serde::{Deserialize, Serialize};
@@ -162,9 +164,40 @@ pub struct DictationResult {
     pub no_speech: Option<f32>,
 }
 
+#[derive(Clone)]
+pub struct CleanupModel {
+    inner: Arc<Mutex<Box<dyn Cleaner>>>,
+    can_fork: bool,
+}
+
+impl CleanupModel {
+    fn new(cleaner: Box<dyn Cleaner>) -> Self {
+        let can_fork = cleaner.fork().is_some();
+        Self { inner: Arc::new(Mutex::new(cleaner)), can_fork }
+    }
+}
+
+impl Cleaner for CleanupModel {
+    fn name(&self) -> String {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).name()
+    }
+
+    fn clean(&mut self, req: &CleanupRequest<'_>) -> Result<String, CleanupError> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clean(req)
+    }
+
+    fn llm(&self) -> Option<Box<dyn Llm>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).llm()
+    }
+
+    fn fork(&self) -> Option<Box<dyn Cleaner>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).fork()
+    }
+}
+
 pub struct Pipeline {
-    stt: Box<dyn SttEngine>,
-    cleaner: Option<Box<dyn Cleaner>>,
+    stt: Arc<Mutex<Box<dyn SttEngine>>>,
+    cleaner: Option<CleanupModel>,
     pub vocab: VocabIndex,
     pub history: Option<History>,
     /// Trigger phrases that expand to saved text. `None` when the store
@@ -173,6 +206,7 @@ pub struct Pipeline {
     /// What each kind of app expects: its vocabulary, commands and symbols.
     pub apps: AppKnowledge,
     pub mode: CleanupMode,
+    automatic_lists: Option<bool>,
     /// Treat "send it" / "send that" at the end as a request to press Return.
     pub send_command: bool,
     /// Shared datasets of known names (apps, brands). Empty until the shell
@@ -204,19 +238,20 @@ pub struct Pipeline {
     /// The cleanup model on this computer, loaded alongside FnSpeak Cloud as
     /// its offline backup. A dictation the host can't take is cleaned with
     /// it; without one it gets the rule-based filter.
-    pub offline_cleaner: Option<Box<dyn Cleaner>>,
+    offline_cleaner: Option<CleanupModel>,
 }
 
 impl Pipeline {
     pub fn new(stt: Box<dyn SttEngine>, vocab: VocabIndex, mode: CleanupMode) -> Self {
         Pipeline {
-            stt,
+            stt: Arc::new(Mutex::new(stt)),
             cleaner: None,
             vocab,
             history: None,
             snippets: None,
             apps: AppKnowledge::builtin(),
             mode,
+            automatic_lists: None,
             send_command: false,
             word_packs: WordPacks::default(),
             hosted: None,
@@ -228,7 +263,7 @@ impl Pipeline {
     }
 
     pub fn with_cleaner(mut self, cleaner: Box<dyn Cleaner>) -> Self {
-        self.cleaner = Some(cleaner);
+        self.set_cleaner(Some(cleaner));
         self
     }
 
@@ -237,16 +272,46 @@ impl Pipeline {
         self
     }
 
-    pub fn set_cleaner(&mut self, cleaner: Option<Box<dyn Cleaner>>) {
-        self.cleaner = cleaner;
+    pub fn set_cleaner(&mut self, cleaner: Option<Box<dyn Cleaner>>) -> Option<CleanupModel> {
+        std::mem::replace(&mut self.cleaner, cleaner.map(CleanupModel::new))
     }
 
-    pub fn set_stt(&mut self, stt: Box<dyn SttEngine>) {
-        self.stt = stt;
+    pub fn set_offline_cleaner(&mut self, cleaner: Option<Box<dyn Cleaner>>) -> Option<CleanupModel> {
+        std::mem::replace(&mut self.offline_cleaner, cleaner.map(CleanupModel::new))
+    }
+
+    pub fn has_offline_cleaner(&self) -> bool {
+        self.offline_cleaner.is_some()
+    }
+
+    pub fn set_stt(&mut self, stt: Box<dyn SttEngine>) -> Arc<Mutex<Box<dyn SttEngine>>> {
+        std::mem::replace(&mut self.stt, Arc::new(Mutex::new(stt)))
+    }
+
+    /// A dictation's own settings and connections to the existing on-disk
+    /// stores. Only the models and immutable configuration data are shared.
+    pub fn snapshot(&self, history: bool, snippets: bool) -> rusqlite::Result<Self> {
+        Ok(Self {
+            stt: self.stt.clone(),
+            cleaner: self.cleaner.clone(),
+            vocab: self.vocab.reopen()?,
+            history: self.history.as_ref().filter(|_| history).and_then(|store| store.reopen().ok()),
+            snippets: self.snippets.as_ref().filter(|_| snippets).and_then(|store| store.reopen().ok()),
+            apps: self.apps.clone(),
+            mode: self.mode,
+            automatic_lists: Some(style_rules::automatic_lists()),
+            send_command: self.send_command,
+            word_packs: self.word_packs.clone(),
+            hosted: self.hosted.clone(),
+            clean_while_talking: self.clean_while_talking,
+            show_while_talking: self.show_while_talking,
+            always_model: self.always_model,
+            offline_cleaner: self.offline_cleaner.clone(),
+        })
     }
 
     pub fn stt_name(&self) -> &'static str {
-        self.stt.name()
+        self.stt.lock().unwrap_or_else(|e| e.into_inner()).name()
     }
 
     /// Dictations go to FnSpeak Cloud.
@@ -256,8 +321,12 @@ impl Pipeline {
 
     /// The cleanup model, when the current mode uses one.
     pub fn llm(&self) -> Option<Box<dyn Llm>> {
+        self.summary_cleaner().and_then(|c| c.llm())
+    }
+
+    pub fn summary_cleaner(&self) -> Option<CleanupModel> {
         match self.mode {
-            CleanupMode::Local | CleanupMode::Cloud => self.cleaner.as_ref().and_then(|c| c.llm()),
+            CleanupMode::Local | CleanupMode::Cloud => self.cleaner.clone(),
             CleanupMode::FilterOnly | CleanupMode::Raw => None,
         }
     }
@@ -295,9 +364,9 @@ impl Pipeline {
         } else {
             let hints = self.dictation_hints(ctx)?;
             prompt_terms = Some(hints.vocabulary.len());
-            let heard = self.stt.transcribe(audio, &hints)?;
-            no_speech = self.stt.last_no_speech();
-            sanitize(&heard, &sound)
+            let (heard, reading) = self.transcribe(audio, &hints);
+            no_speech = reading;
+            sanitize(&heard?, &sound)
         };
         let stt_ms = started.elapsed().as_millis() as u64;
 
@@ -349,7 +418,7 @@ impl Pipeline {
                 log::info!("cloud: answered in {host_ms} ms for {seconds:.1} s of audio, cleaned: {}", answer.cleaned);
                 let raw = sanitize(&answer.raw, &sound);
                 let text = if answer.cleaned { Some(unstar_swears(&answer.text)) } else { None };
-                let previous = self.cleaner.replace(Box::new(HostCleaner { text, send: self.send_command }));
+                let previous = self.cleaner.replace(CleanupModel::new(Box::new(HostCleaner { text, send: self.send_command })));
                 // A stitched stream's raw text can read as clean; what the
                 // host cleaned is still the text to type.
                 let always = std::mem::replace(&mut self.always_model, answer.cleaned);
@@ -362,8 +431,8 @@ impl Pipeline {
             }
             Err(e) => {
                 log::info!("cloud: dictating on this Mac instead after {host_ms} ms: {e}");
-                let raw = sanitize(&self.stt.transcribe(audio, &hints)?, &sound);
-                let no_speech = self.stt.last_no_speech();
+                let (heard, no_speech) = self.transcribe(audio, &hints);
+                let raw = sanitize(&heard?, &sound);
                 let stt_ms = started.elapsed().as_millis() as u64;
                 // The offline cleanup model if one is loaded, else the filter.
                 let offline = self.offline_cleaner.take();
@@ -400,10 +469,8 @@ impl Pipeline {
             stream = Some(host.stream(&HostedRequest::new(ctx, &hints.vocabulary)));
         }
         // Only a cleaner that can be shared runs beside the session.
-        let in_parts = self.clean_while_talking
-            && !hosted
-            && self.mode == CleanupMode::Local
-            && self.cleaner.as_ref().is_some_and(|c| c.fork().is_some());
+        let in_parts =
+            self.clean_while_talking && !hosted && self.mode == CleanupMode::Local && self.cleaner.as_ref().is_some_and(|c| c.can_fork);
         Ok(DictationSession {
             hosted,
             stitch: in_parts.then(Stitch::default),
@@ -454,7 +521,7 @@ impl Pipeline {
         let context_lower = context.to_lowercase();
         let contacts = self.vocab.contact_terms()?;
         hints.vocabulary.retain(|t| context_lower.contains(&t.to_lowercase()) || !contacts.iter().any(|c| c == t));
-        let (heard, mut words) = self.stt.transcribe_timed(audio, &hints)?;
+        let (heard, mut words) = self.stt.lock().unwrap_or_else(|e| e.into_inner()).transcribe_timed(audio, &hints)?;
         // As `sanitize` does to the text, or the two no longer match.
         words.iter_mut().for_each(|w| w.word = unstar_swears(&w.word));
         // The names the model may still echo are the ones it has ever been
@@ -471,6 +538,26 @@ impl Pipeline {
         }
         let filtered = self.filter_verbatim(&raw)?;
         Ok((raw, filtered, words))
+    }
+
+    fn transcribe(&self, audio: &[f32], hints: &SttHints) -> (Result<String, SttError>, Option<f32>) {
+        let mut stt = self.stt.lock().unwrap_or_else(|e| e.into_inner());
+        let heard = stt.transcribe(audio, hints);
+        (heard, stt.last_no_speech())
+    }
+
+    fn continuing(
+        &self,
+        audio: &[f32],
+        hints: &SttHints,
+        preceding: &str,
+        abort: Option<Abort>,
+    ) -> (Result<String, SttError>, Option<f32>) {
+        let mut stt = self.stt.lock().unwrap_or_else(|e| e.into_inner());
+        stt.set_abort(abort);
+        let heard = stt.transcribe_continuing(audio, hints, preceding);
+        stt.set_abort(None);
+        (heard, stt.last_no_speech())
     }
 
     /// The rule-based part of [`transcribe_verbatim`](Self::transcribe_verbatim)
@@ -522,6 +609,7 @@ impl Pipeline {
     /// transcripts that came from elsewhere.
     pub fn clean(&mut self, raw: &str, ctx: &DictationContext) -> Result<DictationResult, PipelineError> {
         let started = Instant::now();
+        let automatic_lists = self.automatic_lists.unwrap_or_else(style_rules::automatic_lists);
         let mut result = DictationResult {
             raw: raw.to_string(),
             filtered: String::new(),
@@ -681,7 +769,7 @@ impl Pipeline {
                             result.cleaner = Some(cleaner.name());
                             // The model, or the host, lays out lists whatever
                             // the setting says.
-                            if !style_rules::automatic_lists() {
+                            if !automatic_lists {
                                 let flat = style_rules::unlist(&result.text, &result.filtered);
                                 if snippets::find(&flat, &active).len() == snippets::find(&result.text, &active).len() {
                                     result.text = flat;
@@ -710,7 +798,7 @@ impl Pipeline {
         // stop. Same conditions. Like the app rules it's off when app
         // knowledge is, unless the user picked the style.
         if !applied.verbatim && (self.apps.enabled || ctx.style.is_some()) {
-            let styled = style_rules::apply(&result.text, ctx.style(), ctx);
+            let styled = style_rules::apply_with(&result.text, ctx.style(), ctx, automatic_lists);
             if snippets::find(&styled, &active).len() == snippets::find(&result.text, &active).len() {
                 result.text = styled;
             }
@@ -766,7 +854,7 @@ impl Pipeline {
     /// would be left out.
     fn capture(&mut self, raw: &str, ctx: &DictationContext) -> Result<Captured, PipelineError> {
         let slot = Arc::new(Mutex::new(None));
-        let previous = self.cleaner.replace(Box::new(Capture(Arc::clone(&slot))));
+        let previous = self.cleaner.replace(CleanupModel::new(Box::new(Capture(Arc::clone(&slot)))));
         let result = self.clean(raw, ctx);
         self.cleaner = previous;
         let result = result?;
@@ -1019,10 +1107,8 @@ impl DictationSession {
             return;
         }
         let watch = Arc::clone(&self.watch);
-        pipeline.stt.set_abort(Some(Arc::new(move || watch.wanted())));
         let started = Instant::now();
-        let heard = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
-        pipeline.stt.set_abort(None);
+        let (heard, _) = pipeline.continuing(chunk, &self.hints, &self.committed, Some(Arc::new(move || watch.wanted())));
         log::debug!("live: pass for show on {:.1} s took {} ms", seconds(chunk), started.elapsed().as_millis());
         if self.watch.wanted() {
             // Stopped, or done too late to matter.
@@ -1065,9 +1151,9 @@ impl DictationSession {
         let mut text = String::new();
         if !sound.silent() {
             let started = Instant::now();
-            let heard = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
+            let (heard, reading) = pipeline.continuing(chunk, &self.hints, &self.committed, None);
             self.live_stt += started.elapsed();
-            self.note_no_speech(pipeline);
+            self.note_no_speech(reading);
             match heard {
                 Ok(heard) => text = without_echo(&sanitize(&heard, &sound), &self.committed),
                 Err(e) => {
@@ -1212,8 +1298,9 @@ impl DictationSession {
         let mut raw = self.committed.clone();
         let tail_sound = sound_check(tail);
         if !done_ahead && !tail_sound.silent() {
-            let text = pipeline.stt.transcribe_continuing(tail, &self.hints, &raw)?;
-            self.note_no_speech(pipeline);
+            let (text, reading) = pipeline.continuing(tail, &self.hints, &raw, None);
+            let text = text?;
+            self.note_no_speech(reading);
             let heard = without_echo(&sanitize(&text, &tail_sound), &raw);
             join(&mut raw, &heard);
         }
@@ -1262,11 +1349,8 @@ impl DictationSession {
             self.tried_ahead = false;
             return Ok(());
         }
-        if may_stop {
-            pipeline.stt.set_abort(Some(Arc::new(move || watch.spoke_after(upto))));
-        }
-        let text = pipeline.stt.transcribe_continuing(chunk, &self.hints, &self.committed);
-        pipeline.stt.set_abort(None);
+        let abort = may_stop.then(|| -> Abort { Arc::new(move || watch.spoke_after(upto)) });
+        let (text, reading) = pipeline.continuing(chunk, &self.hints, &self.committed, abort);
         self.live_stt += started.elapsed();
         if may_stop && self.watch.spoke_after(upto) {
             // Stopped, or finished too late to matter: the pause can have
@@ -1274,7 +1358,7 @@ impl DictationSession {
             self.tried_ahead = false;
             return Ok(());
         }
-        self.note_no_speech(pipeline);
+        self.note_no_speech(reading);
         // On failure nothing is kept, and `finish` tries the audio again.
         let text = without_echo(&sanitize(&text?, &sound), &self.committed);
         if !text.trim().is_empty() {
@@ -1285,8 +1369,8 @@ impl DictationSession {
         Ok(())
     }
 
-    fn note_no_speech(&mut self, pipeline: &Pipeline) {
-        if let Some(reading) = pipeline.stt.last_no_speech() {
+    fn note_no_speech(&mut self, reading: Option<f32>) {
+        if let Some(reading) = reading {
             self.no_speech = Some(self.no_speech.map_or(reading, |n| n.max(reading)));
         }
     }
@@ -1551,7 +1635,7 @@ fn clean_in_parts(
             Captured::Plain(text) => pieces.push(text),
             Captured::Model(request) => {
                 let Some(cleaner) = pipeline.cleaner.as_mut() else { return Ok(None) };
-                match run_model(cleaner.as_mut(), &request) {
+                match run_model(cleaner, &request) {
                     Ok(text) => pieces.push(text),
                     Err(_) => return Ok(None),
                 }
@@ -1560,7 +1644,7 @@ fn clean_in_parts(
     }
     pieces.retain(|p| !p.trim().is_empty());
     let name = pipeline.cleaner.as_ref().map(|c| c.name()).unwrap_or_default();
-    let previous = pipeline.cleaner.replace(Box::new(Stitched { text: pieces.join(" "), name }));
+    let previous = pipeline.cleaner.replace(CleanupModel::new(Box::new(Stitched { text: pieces.join(" "), name })));
     let result = pipeline.clean(raw, ctx);
     pipeline.cleaner = previous;
     let mut result = result?;
@@ -3547,7 +3631,7 @@ mod tests {
         host.route("/v1/dictate/pass", &[(200, &host.pass_body("p"))]);
         host.route("/v1/dictate", &[(502, r#"{"error":{}}"#)]);
         let (mut p, _) = cloud("um so we should we should ship it friday", &host);
-        p.offline_cleaner = Some(Box::new(Echo("So we should ship it Friday.")));
+        p.set_offline_cleaner(Some(Box::new(Echo("So we should ship it Friday."))));
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.insert, "So we should ship it Friday.");
         assert_eq!(r.cleaner.as_deref(), Some("echo"));

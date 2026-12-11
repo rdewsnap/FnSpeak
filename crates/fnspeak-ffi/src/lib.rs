@@ -22,6 +22,7 @@ use fnspeak_core::{CleanupMode, DictationContext, DictationResult, Pipeline};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -738,19 +739,26 @@ pub fn check_snippet_trigger(trigger: String) -> Option<String> {
     fnspeak_core::snippets::check_trigger(&trigger).err().map(|e| e.to_string())
 }
 
+struct Recording {
+    watch: Arc<SpeechWatch>,
+    work: Mutex<Option<(DictationSession, Pipeline, bool)>>,
+}
+
 #[derive(uniffi::Object)]
 pub struct FnSpeakEngine {
-    // Shared with the meeting worker, which transcribes through it.
+    // The dictation slot may acquire last_dictation to reserve a turn. Release
+    // both before waiting. Release the pipeline and slot before taking a
+    // recording's work lock or going to a model. Starting a meeting takes
+    // the meeting slot before the notes store.
     pipeline: Arc<Mutex<Pipeline>>,
+    // Each finisher waits for the preceding finisher's sender to be dropped.
+    last_dictation: Mutex<Option<Receiver<()>>>,
     notes: Arc<Mutex<NotesStore>>,
     meeting: Mutex<Option<MeetingSession>>,
     speaker_model: Option<PathBuf>,
     data_dir: PathBuf,
     /// The dictation being recorded, if it's transcribed as it goes.
-    dictation: Mutex<Option<DictationSession>>,
-    /// Its ear on the recording, kept apart so it can be reached while
-    /// `push_audio` holds the dictation.
-    watch: Mutex<Option<Arc<SpeechWatch>>>,
+    dictation: Mutex<Option<Arc<Recording>>>,
     listener: Arc<RwLock<Option<Arc<dyn MeetingListener>>>>,
     /// In local mode, the server binary and the model summaries are written
     /// with, when that isn't the cleanup model.
@@ -798,12 +806,12 @@ impl FnSpeakEngine {
         pipeline.set_cleaner(cleaner);
         Ok(Arc::new(FnSpeakEngine {
             pipeline: Arc::new(Mutex::new(pipeline)),
+            last_dictation: Mutex::new(None),
             notes: Arc::new(Mutex::new(notes)),
             meeting: Mutex::new(None),
             speaker_model: config.speaker_model.filter(|p| !p.is_empty()).map(PathBuf::from),
             data_dir: dir,
             dictation: Mutex::new(None),
-            watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(mode, config.local.as_ref())),
             local_speech: AtomicBool::new(!matches!(config.speech, SpeechEngine::CloudOnly)),
@@ -832,12 +840,12 @@ impl FnSpeakEngine {
         pipeline.apps = load_app_knowledge(&dir);
         Ok(Arc::new(FnSpeakEngine {
             pipeline: Arc::new(Mutex::new(pipeline)),
+            last_dictation: Mutex::new(None),
             notes: Arc::new(Mutex::new(notes)),
             meeting: Mutex::new(None),
             speaker_model: None,
             data_dir: dir,
             dictation: Mutex::new(None),
-            watch: Mutex::new(None),
             listener: Arc::new(RwLock::new(None)),
             summary_model: Mutex::new(summary_model(CleanupMode::FilterOnly, None)),
             // Audio calls give an empty transcript, as they always have.
@@ -849,7 +857,7 @@ impl FnSpeakEngine {
     /// somewhere else. Uses the cleanup model if one is configured. Nothing
     /// is written to history; the caller keeps its own.
     pub fn clean_text(&self, raw: String, context: Context) -> Result<Dictation, FnSpeakError> {
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).snapshot(false, true).map_err(storage_err)?;
         p.clean(&raw, &context.into()).map(Dictation::from).map_err(dictation_err)
     }
 
@@ -869,13 +877,14 @@ impl FnSpeakEngine {
     /// Without a speech model here, it goes to FnSpeak Cloud or fails
     /// with `NeedsSpeechModel`; nothing is written to history then.
     pub fn dictate(&self, audio: Vec<f32>, context: Context) -> Result<Dictation, FnSpeakError> {
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        self.check_speech(&p)?;
+        let snapshot = self.dictation_pipeline()?;
+        let (previous, _done) = self.queue_dictation();
+        if let Some(previous) = previous {
+            let _ = previous.recv();
+        }
+        let (mut p, local_speech) = snapshot;
         note_screen_names(&mut p, &context);
-        let result = p.dictate(&audio, &context.into());
-        // They were for this dictation only.
-        p.vocab.set_screen_names(&[]);
-        result.map(Dictation::from).map_err(|e| self.dictation_failed(&p, e))
+        p.dictate(&audio, &context.into()).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, &p, e))
     }
 
     /// Whether a speech model is loaded on this computer.
@@ -889,14 +898,14 @@ impl FnSpeakEngine {
     /// Fails at once with `NeedsSpeechModel` when there's no speech model
     /// here and FnSpeak Cloud isn't set up, so nothing is recorded for nothing.
     pub fn begin_dictation(&self, context: Context) -> Result<(), FnSpeakError> {
-        let session = {
-            let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-            self.check_speech(&p)?;
-            note_screen_names(&mut p, &context);
-            p.begin_dictation(&context.into()).map_err(dictation_err)?
-        };
-        *self.watch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.watch());
-        *self.dictation.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
+        let (mut p, local_speech) = self.dictation_pipeline()?;
+        note_screen_names(&mut p, &context);
+        let session = p.begin_dictation(&context.into()).map_err(dictation_err)?;
+        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))) });
+        let previous = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).replace(recording);
+        if let Some(previous) = previous {
+            previous.watch.let_go();
+        }
         Ok(())
     }
 
@@ -906,7 +915,7 @@ impl FnSpeakEngine {
     /// transcription: call it from the recording thread. It's how a pass at
     /// a pause stops early when the speaker carries on.
     pub fn hear_audio(&self, offset: u64, samples: Vec<f32>) {
-        let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let watch = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.watch.clone());
         if let Some(watch) = watch {
             watch.hear(offset as usize, &samples);
         }
@@ -916,7 +925,7 @@ impl FnSpeakEngine {
     /// from any thread, before `finish_dictation`: a pass that's only for
     /// showing words stops, so it doesn't hold up the text.
     pub fn let_go_dictation(&self) {
-        let watch = self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let watch = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.watch.clone());
         if let Some(watch) = watch {
             watch.let_go();
         }
@@ -926,37 +935,40 @@ impl FnSpeakEngine {
     /// running (or it goes to FnSpeak Cloud, which sends nothing back
     /// until the end).
     pub fn live_text(&self) -> Option<LiveText> {
-        self.dictation.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.live_text().into())
+        let recording = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let work = recording.work.lock().unwrap_or_else(|e| e.into_inner());
+        work.as_ref().map(|(session, _, _)| session.live_text().into())
     }
 
     /// Add 16 kHz mono samples to the running dictation. Blocks while a
     /// finished stretch of speech is transcribed. Does nothing when no
     /// dictation is running.
     pub fn push_audio(&self, samples: Vec<f32>) -> Result<(), FnSpeakError> {
-        // Always the dictation slot before the pipeline, like finish.
-        let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(session) = slot.as_mut() else { return Ok(()) };
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        session.push(&mut p, &samples).map_err(dictation_err)
+        let recording = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(recording) = recording else { return Ok(()) };
+        let mut work = recording.work.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((session, p, _)) = work.as_mut() else { return Ok(()) };
+        session.push(p, &samples).map_err(dictation_err)
     }
 
     /// Transcribe the rest of the running dictation and clean it up.
     pub fn finish_dictation(&self) -> Result<Dictation, FnSpeakError> {
-        let session = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let session = session.ok_or_else(|| FnSpeakError::Dictation("no dictation is running".into()))?;
-        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-        let result = session.finish(&mut p);
-        // On-screen names were for this dictation only.
-        p.vocab.set_screen_names(&[]);
-        result.map(Dictation::from).map_err(|e| self.dictation_failed(&p, e))
+        let (recording, (previous, _done)) = {
+            let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
+            let recording = slot.take().ok_or_else(|| FnSpeakError::Dictation("no dictation is running".into()))?;
+            (recording, self.queue_dictation())
+        };
+        recording.watch.let_go();
+        if let Some(previous) = previous {
+            let _ = previous.recv();
+        }
+        let (session, mut p, local_speech) = recording.work.lock().unwrap_or_else(|e| e.into_inner()).take().expect("recording taken once");
+        session.finish(&mut p).map(Dictation::from).map_err(|e| Self::dictation_failed(local_speech, &p, e))
     }
 
     /// Throw away the running dictation, if any.
     pub fn cancel_dictation(&self) {
-        self.watch.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).vocab.set_screen_names(&[]);
+        drop(self.take_recording());
     }
 
     pub fn configure_cleanup(&self, mode: Mode, local: Option<LocalModel>, cloud: Option<CloudConfig>) -> Result<(), FnSpeakError> {
@@ -966,7 +978,9 @@ impl FnSpeakEngine {
         *self.summary_model.lock().unwrap_or_else(|e| e.into_inner()) = summary_model(mode.into(), local.as_ref());
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         p.mode = mode.into();
-        p.set_cleaner(cleaner);
+        let previous = p.set_cleaner(cleaner);
+        drop(p);
+        drop(previous);
         Ok(())
     }
 
@@ -982,7 +996,8 @@ impl FnSpeakEngine {
             ),
             None => None,
         };
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).hosted = hosted;
+        let previous = std::mem::replace(&mut self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).hosted, hosted);
+        drop(previous);
         Ok(())
     }
 
@@ -997,13 +1012,14 @@ impl FnSpeakEngine {
         };
         #[cfg(feature = "capture")]
         let cleaner = capture::tap_cleaner(cleaner);
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).offline_cleaner = cleaner;
+        let previous = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).set_offline_cleaner(cleaner);
+        drop(previous);
         Ok(())
     }
 
     /// Whether an offline cleanup model is loaded.
     pub fn has_offline_cleanup(&self) -> bool {
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).offline_cleaner.is_some()
+        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).has_offline_cleaner()
     }
 
     /// The last step of `clean_text` on its own: snippets expanded and the
@@ -1071,12 +1087,30 @@ impl FnSpeakEngine {
     /// whisper.cpp treats as a crash. Waits a few seconds for a dictation in
     /// progress, then gives up.
     pub fn shutdown(&self) {
-        *self.dictation.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let recording = self.take_recording();
         for _ in 0..60 {
-            if let Ok(mut p) = self.pipeline.try_lock() {
-                p.set_cleaner(None);
-                p.set_stt(Box::new(fnspeak_core::stt::FixedTranscript(String::new())));
-                return;
+            let idle = self
+                .last_dictation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_none_or(|last| matches!(last.try_recv(), Err(TryRecvError::Disconnected)));
+            // An audio push may already hold a reference to the retired
+            // recording. Wait for its model call before releasing the models.
+            let audio_idle = recording.as_ref().is_none_or(|r| {
+                let Ok(mut work) = r.work.try_lock() else { return false };
+                let retired = work.take();
+                drop(work);
+                drop(retired);
+                true
+            });
+            if idle && audio_idle {
+                if let Ok(mut p) = self.pipeline.try_lock() {
+                    let models = (p.set_cleaner(None), p.set_offline_cleaner(None), p.set_stt(Box::new(FixedTranscript(String::new()))));
+                    drop(p);
+                    drop(models);
+                    return;
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -1086,8 +1120,11 @@ impl FnSpeakEngine {
         let stt = build_stt(&speech)?;
         #[cfg(feature = "capture")]
         let stt = capture::tap_stt(stt);
-        self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).set_stt(stt);
+        let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = p.set_stt(stt);
         self.local_speech.store(!matches!(speech, SpeechEngine::CloudOnly), Ordering::SeqCst);
+        drop(p);
+        drop(previous);
         Ok(())
     }
 
@@ -1353,6 +1390,20 @@ fn snippet_record(s: snippets::Snippet, shadowed: bool) -> Snippet {
 }
 
 impl FnSpeakEngine {
+    fn take_recording(&self) -> Option<Arc<Recording>> {
+        let recording = self.dictation.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(recording) = &recording {
+            recording.watch.let_go();
+        }
+        recording
+    }
+
+    fn queue_dictation(&self) -> (Option<Receiver<()>>, Sender<()>) {
+        let (done, receiver) = channel();
+        let previous = self.last_dictation.lock().unwrap_or_else(|e| e.into_inner()).replace(receiver);
+        (previous, done)
+    }
+
     fn with_snippets<T>(&self, work: impl FnOnce(&mut SnippetStore) -> Result<T, SnippetError>) -> Result<T, FnSpeakError> {
         let mut p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
         let store = p.snippets.as_mut().ok_or_else(|| FnSpeakError::Storage("Snippets are unavailable.".into()))?;
@@ -1766,8 +1817,9 @@ impl FnSpeakEngine {
         let meeting = self.store().meeting(id).map_err(storage_err)?.ok_or_else(|| FnSpeakError::Meeting(format!("no meeting {id}")))?.0;
         let (llm, vocabulary) = {
             let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
-            (p.llm(), p.vocab.relevant_terms(&vocab_context(&meeting), &[], SUMMARY_VOCAB).unwrap_or_default())
+            (p.summary_cleaner(), p.vocab.relevant_terms(&vocab_context(&meeting), &[], SUMMARY_VOCAB).unwrap_or_default())
         };
+        let llm = llm.and_then(|cleaner| cleaner.llm());
         // A cleanup-only model can't summarize; bring up the general one
         // for as long as this takes. If it won't start, use what's loaded.
         let summary_model = self.summary_model.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1916,7 +1968,8 @@ impl FnSpeakEngine {
 
     fn note_draft(&self, note: NoteInput) -> notes::NoteDraft {
         let title = if note.title.trim().is_empty() {
-            let llm = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).llm();
+            let cleaner = self.pipeline.lock().unwrap_or_else(|e| e.into_inner()).summary_cleaner();
+            let llm = cleaner.and_then(|cleaner| cleaner.llm());
             summary::title_note(llm.as_deref(), &note.body_md)
         } else {
             note.title
@@ -2028,19 +2081,20 @@ const MEETING: &str = "meeting";
 
 impl FnSpeakEngine {
     /// Without a speech model here, a dictation can only go to FnSpeak Cloud.
-    fn check_speech(&self, p: &Pipeline) -> Result<(), FnSpeakError> {
-        if self.has_local_speech() || p.uses_host() {
-            Ok(())
-        } else {
-            Err(FnSpeakError::NeedsSpeechModel(NO_CLOUD.into()))
+    fn dictation_pipeline(&self) -> Result<(Pipeline, bool), FnSpeakError> {
+        let p = self.pipeline.lock().unwrap_or_else(|e| e.into_inner());
+        let local = self.has_local_speech();
+        if !local && !p.uses_host() {
+            return Err(FnSpeakError::NeedsSpeechModel(NO_CLOUD.into()));
         }
+        Ok((p.snapshot(true, true).map_err(storage_err)?, local))
     }
 
     /// A failed dictation. Without a speech model here, a speech-to-text
     /// failure can only be the stand-in after FnSpeak Cloud couldn't take
     /// it: say why Cloud couldn't.
-    fn dictation_failed(&self, p: &Pipeline, e: fnspeak_core::pipeline::PipelineError) -> FnSpeakError {
-        if self.has_local_speech() || !matches!(e, fnspeak_core::pipeline::PipelineError::Stt(_)) {
+    fn dictation_failed(local_speech: bool, p: &Pipeline, e: fnspeak_core::pipeline::PipelineError) -> FnSpeakError {
+        if local_speech || !matches!(e, fnspeak_core::pipeline::PipelineError::Stt(_)) {
             return dictation_err(e);
         }
         let why = p.hosted.as_ref().filter(|_| p.uses_host()).map(|h| h.last_failure().map_or("offline", |f| f.code()));
@@ -2282,6 +2336,66 @@ mod tests {
     }
 
     #[test]
+    fn engine_remains_available_while_finishing_a_dictation() {
+        use fnspeak_core::stt::{SttError, SttHints};
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        use std::time::Duration;
+
+        struct BlockedSpeech(Option<(Sender<()>, Receiver<()>)>);
+        impl SttEngine for BlockedSpeech {
+            fn name(&self) -> &'static str {
+                "blocked speech"
+            }
+
+            fn transcribe(&mut self, _: &[f32], _: &SttHints) -> Result<String, SttError> {
+                if let Some((started, release)) = self.0.take() {
+                    started.send(()).unwrap();
+                    release.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                Ok("Ship the build.".into())
+            }
+        }
+
+        let (engine, dir) = cloud_only("lock-contention", Mode::FilterOnly);
+        let (started, is_started) = channel();
+        let (release, blocked) = channel();
+        engine.pipeline.lock().unwrap().set_stt(Box::new(BlockedSpeech(Some((started, blocked)))));
+        engine.local_speech.store(true, Ordering::SeqCst);
+        let mut first = context();
+        first.app_id = "first".into();
+        let mut next = context();
+        next.app_id = "next".into();
+        let audio: Vec<_> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * if i % 3_200 < 1_920 { 0.2 } else { 0.04 }).collect();
+        engine.begin_dictation(first).unwrap();
+        engine.push_audio(audio.clone()).unwrap();
+
+        let (ready, is_ready) = channel();
+        std::thread::scope(|scope| {
+            let finishing = scope.spawn(|| engine.finish_dictation().unwrap());
+            is_started.recv_timeout(Duration::from_secs(2)).unwrap();
+            let other = scope.spawn(|| {
+                assert!(engine.history(None, 10).unwrap().is_empty());
+                engine.add_terms(TermSource::User, vec!["FnSpeak".into()]).unwrap();
+                engine.configure_cleanup(Mode::Raw, None, None).unwrap();
+                engine.begin_dictation(next).unwrap();
+                ready.send(()).unwrap();
+                engine.push_audio(audio).unwrap();
+                engine.finish_dictation().unwrap()
+            });
+            let available = is_ready.recv_timeout(Duration::from_millis(500));
+            release.send(()).unwrap();
+            let first = finishing.join().unwrap();
+            assert!(available.is_ok(), "settings, vocabulary, history or begin waited for speech");
+            assert!(matches!(first.mode, Mode::FilterOnly));
+            assert!(matches!(other.join().unwrap().mode, Mode::Raw));
+        });
+        let rows = engine.history(None, 10).unwrap();
+        assert_eq!(rows.iter().map(|row| row.app_id.as_str()).collect::<Vec<_>>(), ["next", "first"]);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_calendar_event_attaches_to_the_meeting_being_recorded() {
         let dir = std::env::temp_dir().join(format!("fnspeak-ffi-invite-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2343,15 +2457,17 @@ mod tests {
 
     /// The FnSpeak server and speech host on one port, answering every
     /// dictation with `answer`. No streaming, so dictations are uploaded.
-    fn fake_cloud(answer: &'static str) -> String {
+    fn fake_cloud(answer: impl Fn() -> &'static str + Send + Sync + 'static) -> String {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let me = url.clone();
+        let answer = Arc::new(answer);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let me = me.clone();
+                let answer = answer.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut first = String::new();
@@ -2373,7 +2489,7 @@ mod tests {
                     let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
                     let reply = match path.as_str() {
                         "/v1/dictate/pass" => format!(r#"{{"url":"{me}","pass":"p","expires_at":{}}}"#, now_ms() + 600_000),
-                        "/v1/dictate" => answer.to_string(),
+                        "/v1/dictate" => answer().to_string(),
                         _ => "{}".to_string(),
                     };
                     let _ = write!(
@@ -2427,10 +2543,35 @@ mod tests {
 
     #[test]
     fn cloud_dictates_with_no_speech_model_and_keeps_history() {
+        use std::time::Duration;
+
         let (engine, dir) = cloud_only("cloud", Mode::Cloud);
-        let url = fake_cloud(r#"{"text":"Hello there.","raw":"hello there","cleaned":true}"#);
+        let (arrived, uploading) = channel();
+        let (release, blocked) = channel();
+        let delay = Mutex::new(Some((arrived, blocked)));
+        let url = fake_cloud(move || {
+            let wait = delay.lock().unwrap().take();
+            if let Some((arrived, blocked)) = wait {
+                arrived.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            r#"{"text":"Hello there.","raw":"hello there","cleaned":true}"#
+        });
         engine.set_cloud_dictation(Some(CloudDictation { server_url: url, token: "fst_test".into() })).unwrap();
-        let d = engine.dictate(speech(), context()).unwrap();
+        let d = std::thread::scope(|scope| {
+            let dictating = scope.spawn(|| engine.dictate(speech(), context()).unwrap());
+            uploading.recv_timeout(Duration::from_secs(2)).unwrap();
+            let (checked, done) = channel();
+            let engine = &engine;
+            scope.spawn(move || {
+                let history = engine.history(None, 10).unwrap();
+                let _ = checked.send(history);
+            });
+            let history = done.recv_timeout(Duration::from_millis(500));
+            release.send(()).unwrap();
+            assert!(history.expect("history waited for FnSpeak Cloud").is_empty());
+            dictating.join().unwrap()
+        });
         assert_eq!((d.text.as_str(), d.cloud_fallback.as_deref()), ("Hello there.", None));
         engine.begin_dictation(context()).unwrap();
         engine.push_audio(speech()).unwrap();
