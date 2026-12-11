@@ -69,6 +69,11 @@ enum ContextReader {
         return focused
     }
 
+    /// What has the focus inside one app, whichever app is in front.
+    static func focusedElement(in pid: pid_t) -> AXUIElement? {
+        element(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+    }
+
     static func value(of element: AXUIElement) -> String? {
         string(element, kAXValueAttribute)
     }

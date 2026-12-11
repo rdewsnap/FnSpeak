@@ -46,6 +46,10 @@ enum NoteExporter {
     }
 
     /// Delete a note's file, e.g. after the note was deleted.
+    static func remove(id: Int64) {
+        if let folder = connectedFolder { remove(id: id, from: folder) }
+    }
+
     static func remove(id: Int64, from folder: URL) {
         for url in files(for: id, in: folder) { try? FileManager.default.removeItem(at: url) }
     }
@@ -95,10 +99,9 @@ enum NoteExporter {
         try SafePath.checkFolder(folder)
         guard let url = SafePath.file(fileName(for: meeting), in: folder) else { throw FnSpeakError.Meeting("Unsafe file name") }
         try document(for: meeting, markdown: markdown).write(to: url, atomically: true, encoding: .utf8)
-        let suffix = "-meeting-\(meeting.id).md"
-        let names = (try? fm.contentsOfDirectory(atPath: folder.path)) ?? []
-        for name in names where name.hasSuffix(suffix) && name != url.lastPathComponent {
-            try? fm.removeItem(at: folder.appendingPathComponent(name))
+        for old in files(ending: "-meeting-\(meeting.id).md", marked: "fnspeak_meeting_id: \(meeting.id)", in: folder)
+        where old.lastPathComponent != url.lastPathComponent {
+            try? fm.removeItem(at: old)
         }
         return url
     }
@@ -125,9 +128,21 @@ enum NoteExporter {
     // MARK: - Private
 
     private static func files(for id: Int64, in folder: URL) -> [URL] {
-        let suffix = "-\(id).md"
+        files(ending: "-\(id).md", marked: "fnspeak_id: \(id)", in: folder)
+    }
+
+    /// The files FnSpeak wrote for one note or meeting. The name alone isn't
+    /// enough: the folder may be a whole vault, and anyone's "Chapter-7.md"
+    /// ends like note 7's. So `mark` has to be a line of its front matter.
+    private static func files(ending suffix: String, marked mark: String, in folder: URL) -> [URL] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        return names.filter { $0.hasSuffix(suffix) }.map { folder.appendingPathComponent($0) }
+        return names.filter { $0.hasSuffix(suffix) }.map { folder.appendingPathComponent($0) }.filter { url in
+            guard let data = try? Data(contentsOf: url) else { return false }
+            let lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+                .lazy.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespaces.union(.newlines)) }
+            guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return false }
+            return lines[..<end].contains(mark)
+        }
     }
 
     /// A title that's safe as a file name everywhere Obsidian syncs to.

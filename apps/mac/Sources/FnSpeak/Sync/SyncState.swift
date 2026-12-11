@@ -52,17 +52,9 @@ struct SyncState: Codable, Equatable {
         return created.map { String(Int64($0.timeIntervalSince1970)) } ?? "none"
     }
 
-    /// Saves happen here, in the order they're asked for.
-    private static let disk = DispatchQueue(label: "com.fnspeak.sync-state", qos: .utility)
-
-    /// Wait for saves still on their way, as the app quits.
-    static func flush() { disk.sync {} }
-
     /// The saved state if it belongs to this account and database, else a fresh one.
     static func load(server: String, userId: String) -> SyncState {
         let database = databaseStamp
-        // A save still on its way to the disk is the newest there is.
-        flush()
         if let data = try? Data(contentsOf: file),
            let saved = try? JSONDecoder().decode(SyncState.self, from: data),
            saved.server == server, saved.userId == userId, saved.database == database {
@@ -71,16 +63,12 @@ struct SyncState: Codable, Equatable {
         return SyncState(server: server, userId: userId, database: database)
     }
 
-    /// Doesn't wait: every note and meeting is in it, and sync saves it each run.
     func save() {
-        let file = Self.file
-        Self.disk.async {
-            do {
-                let data = try JSONEncoder().encode(self)
-                try data.write(to: file, options: .atomic)
-            } catch {
-                Log.error("Sync: couldn't save state (\(error.localizedDescription))")
-            }
+        do {
+            let data = try JSONEncoder().encode(self)
+            try data.write(to: Self.file, options: .atomic)
+        } catch {
+            Log.error("Sync: couldn't save state (\(error.localizedDescription))")
         }
     }
 }
@@ -106,16 +94,5 @@ enum Fingerprint {
 
     static func transcript(_ m: Meeting) -> String {
         of([m.transcriptMd ?? ""])
-    }
-
-    /// Every note's, by its id. Hashes all the text there is, so call it
-    /// off the main thread.
-    static func notes(_ notes: [Note]) -> [Int64: String] {
-        Dictionary(notes.map { ($0.id, note($0)) }, uniquingKeysWith: { a, _ in a })
-    }
-
-    /// Every meeting's, transcripts included, by its id. Off the main thread too.
-    static func meetings(_ meetings: [Meeting]) -> [Int64: String] {
-        Dictionary(meetings.map { ($0.id, meeting($0)) }, uniquingKeysWith: { a, _ in a })
     }
 }

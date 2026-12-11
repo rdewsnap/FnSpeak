@@ -260,17 +260,36 @@ final class MeetingDetector: NSObject {
         return true
     }
 
+    /// How long a press of the Meeting button waits to hear if there's a call.
+    static let answerWithin: TimeInterval = 2
+
     /// `shouldConfirmStart` with what's on this Mac right now. Looks off the
-    /// main thread and answers on it. Call on the main thread.
+    /// main thread and answers on it, once, within `answerWithin`. Call on
+    /// the main thread.
     static func shouldConfirmStartNow(_ completion: @escaping (Bool) -> Void) {
         let front = NSWorkspace.shared.frontmostApplication.flatMap(app)
         let running = appsThatCanShowACall().compactMap(app)
-        DispatchQueue.global(qos: .userInitiated).async {
+        answer(within: answerWithin, {
             let calendarNow = MeetingCalendar.hasAccess && MeetingCalendar.current() != nil
-            let confirm = shouldConfirmStart(calendarMeetingNow: calendarNow, front: front, running: running,
-                                             micInUse: MeetingAudio.micInUseSomewhere)
-            DispatchQueue.main.async { completion(confirm) }
+            return shouldConfirmStart(calendarMeetingNow: calendarNow, front: front, running: running,
+                                      micInUse: MeetingAudio.micInUseSomewhere)
+        }, completion)
+    }
+
+    /// Runs `look` off the main thread. If it takes too long, no call has
+    /// been found yet, so the answer is to ask; what it finds later is dropped.
+    static func answer(within limit: TimeInterval, _ look: @escaping () -> Bool, _ completion: @escaping (Bool) -> Void) {
+        var answered = false
+        let answer = { (confirm: Bool) in
+            guard !answered else { return }
+            answered = true
+            completion(confirm)
         }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let confirm = look()
+            DispatchQueue.main.async { answer(confirm) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { answer(true) }
     }
 
     static func app(_ running: NSRunningApplication) -> App? {

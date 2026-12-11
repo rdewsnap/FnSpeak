@@ -40,7 +40,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
 
     private enum Phase { case idle, listening, processing }
-    private var phase = Phase.idle { didSet { updateStatusIcon() } }
+    private var phase = Phase.idle {
+        didSet {
+            updateStatusIcon()
+            // The pill is the dictation's now.
+            lookingForCall = false
+        }
+    }
 
     /// Captured when recording starts, so the text goes where the user was.
     private var pendingContext: Context?
@@ -611,8 +617,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The look is already on its way: a second click adds nothing.
         guard !lookingForCall else { return }
         lookingForCall = true
+        overlay.show(.working)
         MeetingDetector.shouldConfirmStartNow { [weak self] confirm in
             guard let self else { return }
+            if self.lookingForCall, !self.overlay.isIdle { self.overlay.show(.hidden) }
             self.lookingForCall = false
             guard confirm, self.meetings.canStart else { return self.meetings.requestStart() }
             self.overlay.confirm(.init(heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe")) { [weak self] in
@@ -621,7 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The Meeting button was pressed and what's on screen is being looked at.
+    /// The Meeting button was pressed, and the pill shows it's being seen to.
     private var lookingForCall = false
 
     /// The notes bar's mic button: start a dictation, or finish the running one.
@@ -697,7 +705,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
         PhoneLink.shared.shutdown()
-        SyncState.flush()
         engine.shutdown()
     }
 

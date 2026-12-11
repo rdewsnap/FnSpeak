@@ -58,7 +58,7 @@ final class NotesStore: ObservableObject {
         run({ try $0.deleteNote(id: note.id) }) { [weak self] result in
             let deleted = (try? result.get()) ?? false
             if deleted {
-                self?.removeExport(id: note.id)
+                NoteExporter.remove(id: note.id)
                 self?.revision += 1
             }
             completion?(deleted)
@@ -130,14 +130,6 @@ final class NotesStore: ObservableObject {
 
     private func didChange(_ note: Note) {
         revision += 1
-        updateExport(note)
-    }
-
-    // Every note file is written and deleted on the notes queue, so two
-    // changes to one note reach the folder in the order they were made.
-
-    /// Write a changed note's file to the export folder, if there is one.
-    func updateExport(_ note: Note) {
         guard let folder = NoteExporter.folder else { return }
         queue.async {
             do {
@@ -146,12 +138,6 @@ final class NotesStore: ObservableObject {
                 Log.error("Couldn't export note \(note.id): \(error.localizedDescription)")
             }
         }
-    }
-
-    /// Delete a deleted note's file from the folder.
-    func removeExport(id: Int64) {
-        guard let folder = NoteExporter.connectedFolder else { return }
-        queue.async { NoteExporter.remove(id: id, from: folder) }
     }
 
     /// Run `work` on the notes queue; `completion` comes back on the main queue.

@@ -17,8 +17,10 @@ import ApplicationServices
 /// and when the dictation vanishes the last edit that held still is taken
 /// as the fix (see `EditTracker`).
 ///
-/// The looks themselves ask another app, which may be busy or hung, so they
-/// are made off the main thread; everything else here is main thread only.
+/// Which field to watch is settled once, on the main thread, together with
+/// whose it is. The looks at it ask another app, which may be busy or hung,
+/// so they are made off the main thread and only ever at that field;
+/// everything else here is main thread only.
 final class EditWatcher {
     struct Edit {
         let inserted: String
@@ -50,10 +52,33 @@ final class EditWatcher {
         var focused: () -> AXUIElement? = ContextReader.focusedTextElement
         var value: (AXUIElement) -> String? = ContextReader.value(of:)
         var caret: (AXUIElement) -> Int? = ContextReader.caret(in:)
-        /// FnSpeak's own windows have the keyboard. Accessibility answers
-        /// for our own process on the thread that asked, inside AppKit, so
-        /// those looks have to be made on the main one. They can't hang.
-        var focusIsOurs: () -> Bool = { NSApplication.shared.isActive || NSApplication.shared.keyWindow != nil }
+        /// The element with the focus inside one app; no other is asked.
+        var focusedIn: (pid_t) -> AXUIElement? = ContextReader.focusedElement(in:)
+        /// The app in front.
+        var front: () -> App? = { NSWorkspace.shared.frontmostApplication.map(App.init) }
+        /// The app a process is. Nil for one that's gone, or only part of
+        /// an app (a browser's page process).
+        var app: (pid_t) -> App? = { pid in
+            NSRunningApplication(processIdentifier: pid).flatMap { $0.activationPolicy == .prohibited ? nil : App($0) }
+        }
+        var isExcluded: (String) -> Bool = { Preferences.shared.excludedApps.contains($0) }
+    }
+
+    /// One run of an app: process ids are reused, so when it started counts.
+    struct App: Equatable {
+        let pid: pid_t
+        let bundleId: String?
+        var launched: Date?
+    }
+
+    /// The field a dictation went into.
+    struct Target {
+        let element: AXUIElement
+        /// The app it belongs to.
+        let owner: App
+        /// The app in front, nearly always the same one; not when the field
+        /// is in a panel that floats over it.
+        let front: App
     }
 
     private let reader: Reader
@@ -63,7 +88,7 @@ final class EditWatcher {
     private struct Watch {
         /// Tells a look that comes back whether it's still for this field.
         let id: Int
-        let element: AXUIElement
+        let target: Target
         var tracker: EditTracker
         let insertedAt: Date
         let raw: Bool
@@ -115,11 +140,12 @@ final class EditWatcher {
         let needle = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return }
         let prefs = Preferences.shared
+        let app = reader.front()
         let rawMode = raw || (prefs.runsOn != "cloud" && prefs.mode == "raw")
         // Pasting lands asynchronously; look once the app has caught up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, self.generation == current else { return }
-            self.snapshot(needle, raw: rawMode)
+            self.snapshot(needle, raw: rawMode, in: app)
         }
     }
 
@@ -130,32 +156,52 @@ final class EditWatcher {
         check(final: true, force: true, done: done)
     }
 
+    /// The focused field and whose it is, if it's in `app`, where the
+    /// dictation went, and may be read.
+    private func target(in app: App?) -> Target? {
+        guard let app, let front = reader.front(), front == app, !isExcluded(front) else { return nil }
+        guard let element = reader.focused() else { return nil }
+        let target = Target(element: element, owner: AXCalls.pid(of: element).flatMap(reader.app) ?? front, front: front)
+        return mayRead(target) ? target : nil
+    }
+
+    /// Asked again whenever an answer comes back, since the list can change.
+    private func mayRead(_ target: Target) -> Bool { !isExcluded(target.owner) && !isExcluded(target.front) }
+
+    private func isExcluded(_ app: App) -> Bool { app.bundleId.map(reader.isExcluded) ?? false }
+
+    /// The app the field is in hasn't quit, its process id reused.
+    private func stillRunning(_ target: Target) -> Bool { reader.app(target.owner.pid) == target.owner }
+
     /// Run `read` where it can't hold up the main thread, then `use` what it
-    /// found on the main thread.
-    private func look<T>(at element: AXUIElement?, _ read: @escaping (Reader) -> T, then use: @escaping (T) -> Void) {
+    /// found on the main thread. Accessibility answers for FnSpeak's own
+    /// fields on the thread that asked, inside AppKit, so those are looked
+    /// at on the main one. They can't hang.
+    private func look<T>(at element: AXUIElement, _ read: @escaping (Reader) -> T, then use: @escaping (T) -> Void) {
         let reader = reader
-        if reader.focusIsOurs() || element.flatMap(AXCalls.pid(of:)) == getpid() { return use(read(reader)) }
+        if AXCalls.pid(of: element) == getpid() { return use(read(reader)) }
         looks.async {
             let found = read(reader)
             DispatchQueue.main.async { use(found) }
         }
     }
 
-    func snapshot(_ needle: String, raw: Bool) {
-        if let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, Preferences.shared.excludedApps.contains(app) { return }
+    /// `app` is the one the dictation went into.
+    func snapshot(_ needle: String, raw: Bool, in app: App?) {
+        guard let target = target(in: app) else { return }
         let current = generation
-        look(at: nil) { reader -> Watch? in
-            guard let element = reader.focused(), let value = reader.value(element) else { return nil }
+        look(at: target.element) { reader -> Watch? in
+            guard let value = reader.value(target.element) else { return nil }
             let field = value as NSString
             guard field.length < 200_000 else { return nil }
             // The occurrence ending nearest the caret is the one just inserted.
-            let caret = min(reader.caret(element) ?? field.length, field.length)
+            let caret = min(reader.caret(target.element) ?? field.length, field.length)
             let found = field.range(of: needle, options: .backwards, range: NSRange(location: 0, length: caret))
             guard found.location != NSNotFound else { return nil }
             let now = Date()
             return Watch(
                 id: current,
-                element: element,
+                target: target,
                 tracker: EditTracker(original: Array(value.utf16), start: found.location, end: found.location + found.length),
                 insertedAt: now,
                 raw: raw,
@@ -163,6 +209,9 @@ final class EditWatcher {
             )
         } then: { [weak self] found in
             guard let self, let found, self.generation == current else { return }
+            // The app in front is checked too: a switch as the field was
+            // being settled may have made it another app's.
+            guard self.mayRead(target), self.stillRunning(target), self.reader.front() == target.front else { return }
             self.watch = found
             self.timer?.invalidate()
             self.timer = Timer.scheduledTimer(withTimeInterval: self.tickEvery, repeats: true) { [weak self] _ in self?.tick() }
@@ -174,14 +223,18 @@ final class EditWatcher {
         if Date().timeIntervalSince(w.insertedAt) >= giveUpAfter { return check(final: true, force: true) }
         // Still waiting on a slow app: one look at a time is enough.
         guard !w.looking, !w.closing else { return }
+        guard mayRead(w.target) else { return stop() }
+        let inFront = reader.front() == w.target.front
         watch?.looking = true
         let small = w.tracker.original.count <= quickLookLimit
-        look(at: w.element) { reader -> Glance in
-            let away = reader.focused().map { !CFEqual($0, w.element) } ?? true
-            return Glance(away: away, value: !away && !w.away && small ? reader.value(w.element) : nil, at: Date())
+        look(at: w.target.element) { reader -> Glance in
+            let away = !inFront || reader.focusedIn(w.target.owner.pid).map { !CFEqual($0, w.target.element) } ?? true
+            return Glance(away: away, value: !away && !w.away && small ? reader.value(w.target.element) : nil, at: Date())
         } then: { [weak self] seen in
             guard let self, self.watch?.id == w.id, self.watch?.closing == false else { return }
             self.watch?.looking = false
+            guard self.mayRead(w.target) else { return self.stop() }
+            guard self.stillRunning(w.target) else { return self.checked(nil, at: seen.at, force: true) }
             self.ticked(seen)
         }
     }
@@ -218,21 +271,27 @@ final class EditWatcher {
             done?()
             return
         }
+        guard mayRead(w.target) else {
+            stop()
+            done?()
+            return
+        }
         if final {
             watch?.closing = true
             timer?.invalidate()
             timer = nil
         }
         let asked = Date()
-        look(at: w.element) { reader -> (value: String?, at: Date) in
+        look(at: w.target.element) { reader -> (value: String?, at: Date) in
             func late() -> Bool { final && Date().timeIntervalSince(asked) > Self.lastLookWithin }
-            let value = late() ? nil : reader.value(w.element)
+            let value = late() ? nil : reader.value(w.target.element)
             return (late() ? nil : value, Date())
         } then: { [weak self] seen in
             defer { done?() }
             // Anything but the last look gives way to it.
             guard let self, let now = self.watch, now.id == w.id, now.closing == final else { return }
-            self.checked(seen.value, at: seen.at, force: force)
+            guard self.mayRead(w.target) else { return self.stop() }
+            self.checked(self.stillRunning(w.target) ? seen.value : nil, at: seen.at, force: force)
             if final { self.stop() }
         }
     }
@@ -268,5 +327,11 @@ final class EditWatcher {
         timer?.invalidate()
         timer = nil
         watch = nil
+    }
+}
+
+extension EditWatcher.App {
+    init(_ running: NSRunningApplication) {
+        self.init(pid: running.processIdentifier, bundleId: running.bundleIdentifier, launched: running.launchDate)
     }
 }

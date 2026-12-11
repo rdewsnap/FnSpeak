@@ -96,7 +96,7 @@ enum AppleNotes {
 
     // MARK: - Private
 
-    private static func script(folder: String, body: String) -> String {
+    static func script(folder: String, body: String) -> String {
         let folder = quoted(folder)
         return """
         tell application "Notes"
@@ -108,8 +108,9 @@ enum AppleNotes {
         """
     }
 
-    /// An AppleScript string literal.
-    private static func quoted(_ text: String) -> String {
+    /// An AppleScript string literal: the only way text gets into a script.
+    /// Not arguments to `osascript`, which any process could read.
+    static func quoted(_ text: String) -> String {
         "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 

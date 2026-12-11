@@ -16,26 +16,65 @@ struct StalledApps {
     /// A call refused straight away (a process that quit) isn't a stall.
     static let slow: TimeInterval = 0.2
 
-    private var until: [pid_t: Date] = [:]
+    /// One run of an app. Process ids are reused, so when it started counts too.
+    struct Process: Hashable {
+        let pid: pid_t
+        let started: UInt64
 
-    func isStalled(_ pid: pid_t, now: Date = Date()) -> Bool {
-        until[pid].map { now < $0 } ?? false
+        init(pid: pid_t, started: UInt64) {
+            self.pid = pid
+            self.started = started
+        }
+
+        /// Nil when there's no such process, or macOS won't say.
+        init?(pid: pid_t) {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+            self.init(pid: pid, started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+        }
     }
 
-    /// Note how a call to `pid` went, `took` seconds after it was made.
-    mutating func note(_ pid: pid_t, code: AXError, took: TimeInterval, now: Date = Date()) {
+    private var until: [Process: Date] = [:]
+
+    func isStalled(_ process: Process, now: Date = Date()) -> Bool {
+        until[process].map { now < $0 } ?? false
+    }
+
+    /// Note how a call to `process` went, `took` seconds after it was made.
+    mutating func note(_ process: Process, code: AXError, took: TimeInterval, now: Date = Date()) {
         until = until.filter { now < $0.value }
         guard code == .cannotComplete, took >= Self.slow else { return }
-        until[pid] = now.addingTimeInterval(Self.window)
+        until[process] = now.addingTimeInterval(Self.window)
     }
 
     var isEmpty: Bool { until.isEmpty }
 }
 
+/// Makes calls, sparing apps that have just stalled. Which app a call goes
+/// to is settled before it's made: by the time one times out the user may
+/// have switched, and the app in front then isn't the one that hung.
+final class StallGuard {
+    private var stalled = StalledApps()
+    private let now: () -> Date
+
+    init(now: @escaping () -> Date = Date.init) { self.now = now }
+
+    func call(to target: () -> StalledApps.Process?, _ work: () -> AXError) -> AXError {
+        guard let process = target() else { return work() }
+        let start = now()
+        if stalled.isStalled(process, now: start) { return .cannotComplete }
+        let code = work()
+        let end = now()
+        stalled.note(process, code: code, took: end.timeIntervalSince(start), now: end)
+        return code
+    }
+}
+
 /// Accessibility calls that give up early on an app that isn't answering.
 /// Only calls on the main thread are watched: off it nobody is kept waiting.
 enum AXCalls {
-    private static var stalled = StalledApps()
+    private static let guarded = StallGuard()
 
     static func copy(_ element: AXUIElement, _ name: String) -> (value: CFTypeRef?, code: AXError) {
         var value: CFTypeRef?
@@ -55,17 +94,11 @@ enum AXCalls {
 
     private static func watched(_ element: AXUIElement, _ call: () -> AXError) -> AXError {
         guard Thread.isMainThread else { return call() }
-        if !stalled.isEmpty, let pid = target(element), stalled.isStalled(pid) { return .cannotComplete }
-        let start = Date()
-        let code = call()
-        if code == .cannotComplete, let pid = target(element) {
-            stalled.note(pid, code: code, took: Date().timeIntervalSince(start))
-        }
-        return code
+        return guarded.call(to: { target(element) }, call)
     }
 
     /// A system-wide question is answered by the app in front.
-    private static func target(_ element: AXUIElement) -> pid_t? {
-        pid(of: element) ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+    private static func target(_ element: AXUIElement) -> StalledApps.Process? {
+        (pid(of: element) ?? NSWorkspace.shared.frontmostApplication?.processIdentifier).flatMap(StalledApps.Process.init(pid:))
     }
 }
