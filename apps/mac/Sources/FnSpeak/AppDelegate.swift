@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotkeys = HotkeyMonitor()
     private let overlay = Overlay()
     private lazy var copyBar = CopyBar(overlay: overlay)
+    private let safetyNet = DictationSafetyNet.shared
     private var promptObserver: AnyCancellable?
     private var inCallObserver: AnyCancellable?
     private var phaseObserver: AnyCancellable?
@@ -87,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recorder.onFailure = { [weak self] in
             guard let self, self.phase == .listening else { return }
             self.hotkeys.recordingEnded()
+            // It went away part-way through: type what was said before that.
+            if self.recorder.isRecording { return self.finishRecording() }
             self.cancelRecording()
             self.overlay.show(.error("Couldn't start the microphone"))
         }
@@ -281,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         started = true
         engine.load()
         hotkeys.start()
+        startSafetyNet()
         // Purges old transcripts; the call detector waits for meetings to be on.
         meetings.begin()
         PhoneLink.shared.begin(engine: engine, isMacDictating: { [weak self] in self?.phase != .idle })
@@ -428,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch item {
         case .whisper:
             if !engine.isReady { engine.load() } else { engine.adoptLocalSpeech() }
+            safetyNet.modelsArrived()
         case .cleanup, .general:
             if item == .cleanup { ModelLocator.useDownloadedCleanupModel() }
             // On Cloud the cleanup model is the offline backup, loaded beside it.
@@ -443,6 +448,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func endLiveDictation() {
         if liveDictation { engine.cancelDictation() }
         liveDictation = false
+    }
+
+    private func startSafetyNet() {
+        safetyNet.isFree = { [weak self] in
+            guard let self else { return false }
+            return self.phase == .idle && !self.recorder.isRecording
+        }
+        safetyNet.say = { [overlay] in overlay.show($0) }
+        safetyNet.showModels = { [weak self] in self?.showOffline($0) }
+        safetyNet.ask = { [weak self] heading, tryAgain in
+            guard let self else { return }
+            // The question is drawn on the resting pill, which isn't there now.
+            guard !self.meetings.isRecording, self.prefs.overlayPosition != "hidden" else {
+                return self.overlay.show(.error(DictationSafetyNet.Words.useMenu))
+            }
+            self.overlay.confirm(.init(heading: heading, question: "Try again?", action: "Try again", symbol: "arrow.clockwise", cancel: "Not now"),
+                                 timeout: 20, action: tryAgain)
+            self.overlay.show(.hidden)
+        }
+        safetyNet.run = { [weak self] in self?.dictateAgain($0) }
+        safetyNet.start()
+    }
+
+    /// Run a dictation that didn't come through again, into whatever has focus now.
+    private func dictateAgain(_ kept: DictationSafetyNet.Kept) {
+        overlay.show(.working)
+        if case .failed = engine.status { engine.load() }
+        whenEngineReady { [weak self] in
+            guard let self else { return }
+            guard self.safetyNet.isFree() else { return self.safetyNet.putBack(kept) }
+            let context = ContextReader.current()
+            #if FNSPEAK_CAPTURE
+            self.capture.dictationStarting(context: context)
+            #endif
+            let focus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
+            self.transcribe(kept, context: context, startFocus: focus, released: Date())
+        }
+    }
+
+    /// Type the last dictation again at the cursor.
+    @objc func pasteLastDictation() {
+        lastInsert = nil
+        PasteLast.run(engine: engine, overlay: overlay, copyBar: copyBar)
     }
 
     private func finishRecording() {
@@ -464,12 +512,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endLiveDictation()
             return overlay.show(.hidden)
         }
+        let kept = safetyNet.keep(audio)
         guard engine.isReady else {
             endLiveDictation()
-            if case .failed(let message) = engine.status { return overlay.show(.error(Overlay.reason(message))) }
-            return overlay.show(.message("Still loading the speech model"))
+            return safetyNet.failed(kept, .notReady)
         }
+        transcribe(kept, context: context, startFocus: startFocus, released: released)
+    }
 
+    private func transcribe(_ kept: DictationSafetyNet.Kept, context: Context, startFocus: (target: TextInserter.Target, pid: pid_t?), released: Date) {
+        let audio = kept.audio
         overlay.show(.working)
         phase = .processing
         let done: (Result<Dictation, Error>) -> Void = { [weak self] result in
@@ -485,6 +537,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), no speech \(dictation.noSpeech < 0 ? "n/a" : String(format: "%.2f", dictation.noSpeech)), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
                 // Kinds of character only, never the text.
                 Log.debug("Cursor: \(describeCursor(textBefore: context.textBefore, textAfter: context.textAfter))\(dictation.deleteBefore > 0 ? ", carried on the last dictation" : "")")
+                guard self.safetyNet.finished(kept, raw: dictation.raw, soundCheck: dictation.soundCheck) else { return }
                 let send = dictation.pressEnter && self.prefs.allowSendCommand
                 // Typed anywhere but at that cursor, the comma that carries on
                 // the last dictation has nothing to join.
@@ -495,6 +548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return self.overlay.show(.hidden)
                 }
                 if self.notes.insertDictation(standalone) {
+                    RecentDictations.shared.add(dictation.text)
                     InsertionMemory.forget()
                     #if FNSPEAK_CAPTURE
                     self.capture.dictationDelivered("notes")
@@ -552,8 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.capture.dictationFailed(error, audio: audio, context: context)
                 #endif
                 Log.error("Dictation failed: \(error.localizedDescription)")
-                if case FnSpeakError.NeedsSpeechModel(let code) = error { return self.showOffline(code) }
-                self.overlay.show(.error(Overlay.reason(for: error)))
+                self.safetyNet.failed(kept, DictationSafetyNet.failure(for: error))
             }
         }
         if liveDictation {
@@ -686,6 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         FnKeySetting.release()
         PhoneLink.shared.shutdown()
+        safetyNet.quitting(with: recorder.stop())
         engine.shutdown()
     }
 
@@ -1032,6 +1086,11 @@ extension AppDelegate: NSMenuDelegate {
         pause.target = self
         pause.state = prefs.paused ? .on : .off
         menu.addItem(pause)
+
+        safetyNet.addMenuItems(to: menu)
+        let again = NSMenuItem(title: "Paste last dictation again", action: #selector(pasteLastDictation), keyEquivalent: "")
+        again.target = self
+        menu.addItem(again)
 
         let recents = NSMenuItem(title: "Recent dictations", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
