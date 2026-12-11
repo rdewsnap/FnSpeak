@@ -28,8 +28,13 @@ pub struct DictationContext {
     pub style: Option<Style>,
     /// Said into a password field, or while an app held secure input. The
     /// text is still returned to be typed, but nothing of it is kept:
-    /// no history, no vocabulary usage.
+    /// no history, no vocabulary usage. Never sent to FnSpeak Cloud,
+    /// unless `secure_may_use_host`.
     pub secure: bool,
+    /// Only for a `secure` dictation the shell isn't sure of (the app didn't
+    /// say whether it's a password field) and that nothing on this computer
+    /// can transcribe: the host may take it, marked private.
+    pub secure_may_use_host: bool,
 }
 
 /// A dictation FnSpeak typed, as remembered by the shell for the next one.

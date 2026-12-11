@@ -433,7 +433,7 @@ impl Pipeline {
             return Ok(result);
         }
         let hints = self.dictation_hints(ctx)?;
-        if ctx.secure && stream.is_none() {
+        if ctx.secure && !ctx.secure_may_use_host && stream.is_none() {
             // Private from the start: never sent anywhere.
             let mut result = self.dictate_here(audio, ctx, &hints, &sound)?;
             result.sound = Some(sound);
@@ -517,7 +517,7 @@ impl Pipeline {
         let mut stream = None;
         // A password never goes to the host: no stream, no wake. The audio is
         // only collected, and done on this computer at the end.
-        if let Some(host) = self.hosted.as_ref().filter(|_| hosted && !ctx.secure) {
+        if let Some(host) = self.hosted.as_ref().filter(|_| hosted && (!ctx.secure || ctx.secure_may_use_host)) {
             host.wake();
             // Known in full at key down: the end frame carries the same.
             stream = Some(host.stream(&HostedRequest::new(ctx, &hints.vocabulary)));
@@ -3790,6 +3790,21 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(host.hits("/v1/dictate/pass") + host.hits("/v1/dictate") + host.hits("/wake"), 0);
         assert!(host.streams().is_empty());
+    }
+
+    #[test]
+    fn an_unsure_private_dictation_may_use_the_host_marked_private() {
+        let host = host_answering(r#"{"text":"Hi there.","raw":"hi there","cleaned":true}"#);
+        let (mut p, local) = cloud("local words", &host);
+        let unsure = DictationContext { secure: true, secure_may_use_host: true, ..Default::default() };
+        let r = p.dictate(&speech(), &unsure).unwrap();
+        assert_eq!(r.insert, "Hi there.");
+        assert_eq!(calls(&local), 0);
+        let body = String::from_utf8_lossy(&host.requests("/v1/dictate")[0].body).to_string();
+        assert!(body.contains(r#""private":true"#), "{body}");
+        let mut p = p.with_history(History::in_memory().unwrap());
+        p.dictate(&speech(), &unsure).unwrap();
+        assert!(p.history().unwrap().last().unwrap().is_none(), "still kept nowhere");
     }
 
     #[test]

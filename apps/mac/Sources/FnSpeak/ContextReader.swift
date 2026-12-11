@@ -19,7 +19,7 @@ enum ContextReader {
             style: nil
         )
         // Before anything else is read: a password is never kept.
-        context.secure = PrivateDictation.now()
+        PrivateDictation.apply(PrivateDictation.now(), to: &context)
         let prefs = Preferences.shared
         AutomaticLists.push()
         // The style picked in settings for this app or its category; apps

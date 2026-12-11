@@ -15,17 +15,33 @@ enum PrivateDictation {
     /// offered to copy.
     static let notTyped = "Couldn't type it into the password field"
 
-    /// `passwordFocus` nil: the app in front didn't say in time. That counts
-    /// as a password: better to lose one dictation's history than keep a
-    /// password. The one rule, for everything that's kept.
-    static func isPrivate(secureInput: Bool, passwordFocus: Bool?) -> Bool {
-        secureInput || passwordFocus != false
+    enum Privacy: Equatable {
+        case none
+        /// The app in front didn't say in time whether it's a password field.
+        /// Kept nowhere, as if it were; but with no speech model on this Mac
+        /// it may still go to FnSpeak Cloud, marked private.
+        case unsure
+        /// Secure input is on, or the app said it's a password field. Only
+        /// ever done on this Mac.
+        case known
+    }
+
+    /// `passwordFocus` nil: the app in front didn't say in time.
+    static func privacy(secureInput: Bool, passwordFocus: Bool?) -> Privacy {
+        if secureInput || passwordFocus == true { return .known }
+        return passwordFocus == nil ? .unsure : .none
     }
 
     /// Looked at now. Asks the app in front only when secure input is off.
-    static func now() -> Bool {
-        if SecureInput.isOn { return true }
-        return isPrivate(secureInput: false, passwordFocus: ContextReader.passwordFocus())
+    static func now() -> Privacy {
+        if SecureInput.isOn { return .known }
+        return privacy(secureInput: false, passwordFocus: ContextReader.passwordFocus())
+    }
+
+    /// Mark `context` with what was found. Kept nowhere either way.
+    static func apply(_ privacy: Privacy, to context: inout Context) {
+        context.secure = privacy != .none
+        context.secureUnsure = privacy == .unsure
     }
 
     /// The text as it goes into the recent dictations, unless it's private.

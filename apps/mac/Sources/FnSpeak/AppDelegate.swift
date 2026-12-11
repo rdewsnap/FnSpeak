@@ -559,7 +559,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let released = Date()
         // Before the tail is waited for: focus can move into a password box
         // while talking.
-        if pendingContext?.secure == false, PrivateDictation.now() { latchPrivate() }
+        if pendingContext?.secure == false, case let found = PrivateDictation.now(), found != .none { latchPrivate(found) }
         let audio = recorder.stop(releasedAt: releasedAt)
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop(mic: recorder.lastTimings)
@@ -739,9 +739,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The recording going on turned out to be near a password: from here
     /// on it's kept nowhere, and its words aren't shown.
-    private func latchPrivate() {
+    private func latchPrivate(_ privacy: PrivateDictation.Privacy = .known) {
         guard var context = pendingContext, !context.secure else { return }
-        context.secure = true
+        PrivateDictation.apply(privacy, to: &context)
         pendingContext = context
         Log.info(PrivateDictation.logLine)
         safetyNet.dictationIsPrivate()

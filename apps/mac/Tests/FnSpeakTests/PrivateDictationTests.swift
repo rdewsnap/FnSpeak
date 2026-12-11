@@ -6,13 +6,24 @@ import XCTest
 
 /// A dictation into a password box is typed and kept nowhere.
 final class PrivateDictationTests: XCTestCase {
-    func testSecureInputOrAKnownPasswordFieldMakesItPrivate() {
-        XCTAssertTrue(PrivateDictation.isPrivate(secureInput: true, passwordFocus: false))
-        XCTAssertTrue(PrivateDictation.isPrivate(secureInput: true, passwordFocus: nil))
-        XCTAssertTrue(PrivateDictation.isPrivate(secureInput: false, passwordFocus: true))
-        XCTAssertFalse(PrivateDictation.isPrivate(secureInput: false, passwordFocus: false))
-        // An app too slow to say is taken for a password box, as everywhere.
-        XCTAssertTrue(PrivateDictation.isPrivate(secureInput: false, passwordFocus: nil))
+    func testSecureInputOrAKnownPasswordFieldIsKnownPrivate() {
+        XCTAssertEqual(PrivateDictation.privacy(secureInput: true, passwordFocus: false), .known)
+        XCTAssertEqual(PrivateDictation.privacy(secureInput: true, passwordFocus: nil), .known)
+        XCTAssertEqual(PrivateDictation.privacy(secureInput: false, passwordFocus: true), .known)
+        XCTAssertEqual(PrivateDictation.privacy(secureInput: false, passwordFocus: false), .none)
+    }
+
+    func testAnAppTooSlowToSayIsKeptNowhereButMayUseCloud() {
+        XCTAssertEqual(PrivateDictation.privacy(secureInput: false, passwordFocus: nil), .unsure)
+        var context = Context(appId: "com.example.slow", appName: "", windowTitle: "", url: nil, textBefore: "", style: nil)
+        PrivateDictation.apply(.unsure, to: &context)
+        XCTAssertTrue(context.secure, "kept nowhere")
+        XCTAssertTrue(context.secureUnsure, "the core may send it to Cloud with no model here")
+        PrivateDictation.apply(.known, to: &context)
+        XCTAssertTrue(context.secure)
+        XCTAssertFalse(context.secureUnsure, "known: this Mac only")
+        PrivateDictation.apply(.none, to: &context)
+        XCTAssertFalse(context.secure || context.secureUnsure)
     }
 
     func testAPrivateDictationIsNotInTheRecents() {
