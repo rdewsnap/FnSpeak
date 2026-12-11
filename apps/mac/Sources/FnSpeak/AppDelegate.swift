@@ -416,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Words only come with the setting on, a live session, and not on Cloud.
             overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
             overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
+            safetyNet.dictationStarted(.init(place: engine.place, appId: context.appId))
             return true
         } catch {
             Log.error("Couldn't start recording: \(error.localizedDescription)")
@@ -468,22 +469,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.overlay.show(.hidden)
         }
         safetyNet.run = { [weak self] in self?.dictateAgain($0) }
+        safetyNet.remember = { RecentDictations.shared.add($0) }
+        safetyNet.showText = { [weak self] in self?.copyBar.show($0, heading: DictationSafetyNet.Words.card) }
         safetyNet.start()
     }
 
-    /// Run a dictation that didn't come through again, into whatever has focus now.
+    /// Run a dictation that didn't come through again. It never touches the
+    /// live dictation: no phase, no focus, nothing typed.
     private func dictateAgain(_ kept: DictationSafetyNet.Kept) {
         overlay.show(.working)
         if case .failed = engine.status { engine.load() }
         whenEngineReady { [weak self] in
             guard let self else { return }
             guard self.safetyNet.isFree() else { return self.safetyNet.putBack(kept) }
-            let context = ContextReader.current()
-            #if FNSPEAK_CAPTURE
-            self.capture.dictationStarting(context: context)
-            #endif
-            let focus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
-            self.transcribe(kept, context: context, startFocus: focus, released: Date())
+            self.engine.dictateAgain(kept.audio, context: DictationSafetyNet.neutralContext(kept.origin), recorded: kept.origin.place) { [weak self] result in
+                if case .failure(let error) = result { Log.error("Trying a dictation again failed: \(error.localizedDescription)") }
+                self?.safetyNet.retried(kept, result.map { .init(raw: $0.raw, soundCheck: $0.soundCheck, text: $0.text, insert: $0.insert) })
+            }
         }
     }
 
@@ -512,16 +514,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             endLiveDictation()
             return overlay.show(.hidden)
         }
-        let kept = safetyNet.keep(audio)
         guard engine.isReady else {
             endLiveDictation()
-            return safetyNet.failed(kept, .notReady)
+            if let kept = safetyNet.keep(audio) { return safetyNet.failed(kept, .notReady) }
+            if case .failed(let message) = engine.status { return overlay.show(.error(Overlay.reason(message))) }
+            return overlay.show(.message("Still loading the speech model"))
         }
-        transcribe(kept, context: context, startFocus: startFocus, released: released)
-    }
 
-    private func transcribe(_ kept: DictationSafetyNet.Kept, context: Context, startFocus: (target: TextInserter.Target, pid: pid_t?), released: Date) {
-        let audio = kept.audio
+        // Kept once the engine is at work, so that nothing holds it up.
+        var kept: DictationSafetyNet.Kept?
         overlay.show(.working)
         phase = .processing
         let done: (Result<Dictation, Error>) -> Void = { [weak self] result in
@@ -537,7 +538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Log.info("Dictation audio: \(audio.count * 1000 / 16_000) ms, \(dictation.soundCheck.isEmpty ? "not measured" : dictation.soundCheck), prompt terms \(dictation.promptTerms), no speech \(dictation.noSpeech < 0 ? "n/a" : String(format: "%.2f", dictation.noSpeech)), \(dictation.raw.split(separator: " ").count) words heard, \(dictation.insert.count) chars typed")
                 // Kinds of character only, never the text.
                 Log.debug("Cursor: \(describeCursor(textBefore: context.textBefore, textAfter: context.textAfter))\(dictation.deleteBefore > 0 ? ", carried on the last dictation" : "")")
-                guard self.safetyNet.finished(kept, raw: dictation.raw, soundCheck: dictation.soundCheck) else { return }
+                if let kept, !self.safetyNet.finished(kept, raw: dictation.raw, soundCheck: dictation.soundCheck) { return }
                 let send = dictation.pressEnter && self.prefs.allowSendCommand
                 // Typed anywhere but at that cursor, the comma that carries on
                 // the last dictation has nothing to join.
@@ -606,7 +607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.capture.dictationFailed(error, audio: audio, context: context)
                 #endif
                 Log.error("Dictation failed: \(error.localizedDescription)")
-                self.safetyNet.failed(kept, DictationSafetyNet.failure(for: error))
+                if let kept { return self.safetyNet.failed(kept, DictationSafetyNet.failure(for: error)) }
+                if case FnSpeakError.NeedsSpeechModel(let code) = error { return self.showOffline(code) }
+                self.overlay.show(.error(Overlay.reason(for: error)))
             }
         }
         if liveDictation {
@@ -615,6 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             engine.dictate(audio, context: context, completion: done)
         }
+        kept = safetyNet.keep(audio)
     }
 
     private func handleLevel(_ level: Float) {

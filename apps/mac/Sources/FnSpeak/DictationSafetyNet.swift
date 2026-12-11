@@ -6,7 +6,12 @@ import AppKit
 /// Makes sure a dictation is never lost. Its audio is kept from the moment
 /// the recording stops until there's text for it; when that goes wrong, or
 /// the app quits or crashes first, the user is asked whether to try again.
-/// Meetings and voice notes aren't covered.
+/// Meetings and voice notes aren't covered, nor is anything said around a
+/// password, in an excluded app or during a meeting: see `Surroundings`.
+///
+/// One that's tried again is never typed. By then the user is somewhere
+/// else, so its text goes on the card for them to paste. It leaves the live
+/// dictation alone: all it knows of that is `isFree`.
 ///
 /// Main thread only. Files are written and read on a queue of their own, so
 /// nothing waits for the disk.
@@ -17,8 +22,41 @@ final class DictationSafetyNet: NSObject {
     struct Kept {
         let id: String
         let audio: [Float]
+        let origin: KeptAudio.Origin
         /// The user asked for this one to be tried again.
         var isRetry = false
+    }
+
+    /// What's around a dictation that could make its audio sensitive. Looked
+    /// at when it starts and again when it ends.
+    struct Surroundings: Equatable {
+        /// An app is keeping what's typed to itself, as password boxes do.
+        var secureInput = false
+        var passwordField = false
+        var excludedApp = false
+        /// A meeting has the microphone, and other people are in the room.
+        var meetingMic = false
+
+        var isPrivate: Bool { secureInput || passwordField || excludedApp || meetingMic }
+
+        static func now() -> Surroundings {
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            var found = Surroundings(secureInput: SecureInput.isOn,
+                                     excludedApp: front.map(Preferences.shared.excludedApps.contains) ?? false,
+                                     meetingMic: AudioRecorder.lender != nil)
+            // Asking the app in front takes longest, so only if it matters.
+            if !found.isPrivate { found.passwordField = ContextReader.isOnPassword() }
+            return found
+        }
+    }
+
+    /// What the engine made of one tried again.
+    struct Heard {
+        let raw: String
+        let soundCheck: String
+        /// The finished text, and as it would have been typed.
+        let text: String
+        let insert: String
     }
 
     enum Failure: Equatable {
@@ -45,12 +83,14 @@ final class DictationSafetyNet: NSObject {
         static let failed = "That one didn't come through"
         static let lastTime = "Your last dictation didn't come through"
         static let useMenu = "That one didn't come through. Try again from the FnSpeak menu."
-        static let stillFailed = "Still didn't come through. It's in the FnSpeak menu for a day."
-        static let noWords = "No words in that one"
+        static let stillFailed = "Still didn't come through. It's in the FnSpeak menu."
+        static let noWords = "No words in that one. It's still in the FnSpeak menu."
         static let silent = "Didn't hear anything. Is your microphone on?"
         static let gone = "That one isn't there any more"
         static let nothingToPaste = "Nothing to paste yet"
-        static let all = [failed, lastTime, useMenu, stillFailed, noWords, silent, gone, nothingToPaste]
+        /// Over the text of one tried again, on the card.
+        static let card = "Copied. Paste it where you want it."
+        static let all = [failed, lastTime, useMenu, stillFailed, noWords, silent, gone, nothingToPaste, card]
     }
 
     // Set by the app.
@@ -60,6 +100,11 @@ final class DictationSafetyNet: NSObject {
     var showModels: (String) -> Void = { _ in }
     /// Run a kept dictation through the engine again.
     var run: (Kept) -> Void = { _ in }
+    /// Put the text of one tried again on the card.
+    var showText: (String) -> Void = { _ in }
+    /// Add it to the recent dictations.
+    var remember: (String) -> Void = { _ in }
+    var surroundings: () -> Surroundings = Surroundings.now
     /// Nobody is dictating, so a question won't be in the way.
     var isFree: () -> Bool = { true }
 
@@ -67,18 +112,27 @@ final class DictationSafetyNet: NSObject {
     private(set) var waiting: [KeptAudio.Item] = []
     var askAgainAfter: TimeInterval = 1
 
+    /// An empty result from less than this is a slip of the finger.
+    private static let shortestLost: Double = 1
     /// Under this many samples (0.3 s) there's nothing to transcribe.
     private static let shortest = 4_800
 
     private var inProgress: Set<String> = []
+    /// The user has been asked about these, and isn't asked again.
+    private var asked: Set<String> = []
+    /// The recording going on now: whether it may be kept, and how it's made.
+    private var recording: (isPrivate: Bool, origin: KeptAudio.Origin)?
+    /// Not on disk yet, so success can call it off.
+    private var writes: [String: DispatchWorkItem] = [:]
     private let store: KeptAudio
-    private let queue = DispatchQueue(label: "com.fnspeak.safetynet", qos: .utility)
+    private let queue: DispatchQueue
     /// Audio that couldn't be written to disk. Only touched on `queue`.
-    private var unsaved: [String: [Float]] = [:]
+    private var unsaved: [String: Kept] = [:]
     private var sweeper: Timer?
 
-    init(store: KeptAudio = KeptAudio()) {
+    init(store: KeptAudio = KeptAudio(), queue: DispatchQueue = DispatchQueue(label: "com.fnspeak.safetynet", qos: .utility)) {
         self.store = store
+        self.queue = queue
     }
 
     // MARK: - Rules
@@ -99,25 +153,46 @@ final class DictationSafetyNet: NSObject {
     /// What a dictation the engine finished came to. `soundCheck` is the
     /// core's, which ends by saying whether there was anything to hear.
     static func outcome(raw: String, soundCheck: String, seconds: Double) -> Outcome {
-        // A short press with nothing in it is a slip of the finger.
-        guard raw.allSatisfy(\.isWhitespace), seconds >= 3 else { return .cameThrough }
-        return soundCheck.hasSuffix("silent") ? .silent : .nothingBack
+        guard raw.allSatisfy(\.isWhitespace), seconds >= shortestLost else { return .cameThrough }
+        guard soundCheck.hasSuffix("silent") else { return .nothingBack }
+        // A short silence isn't worth a word about the microphone.
+        return seconds >= 3 ? .silent : .cameThrough
+    }
+
+    /// Where one tried again is transcribed for: nowhere in particular, in
+    /// the style of the app it was made in. Nothing of what's on screen now.
+    static func neutralContext(_ origin: KeptAudio.Origin) -> Context {
+        let appId = origin.appId ?? ""
+        return Context(appId: appId, appName: "", windowTitle: "", url: nil, textBefore: "",
+                       style: Preferences.shared.writingStyle(forApp: appId))
     }
 
     // MARK: - A dictation
 
-    /// Keep this recording until its text is there. Returns at once.
-    func keep(_ audio: [Float]) -> Kept {
-        let kept = Kept(id: KeptAudio.newId(), audio: audio)
+    /// A recording has begun.
+    func dictationStarted(_ origin: KeptAudio.Origin) {
+        recording = (surroundings().isPrivate, origin)
+    }
+
+    /// Keep the recording that's just ended until its text is there. Nil
+    /// when it mustn't be kept. Looks at what has focus, so call it once the
+    /// transcription is under way.
+    func keep(_ audio: [Float]) -> Kept? {
+        guard let recording else { return nil }
+        self.recording = nil
+        guard !recording.isPrivate, !surroundings().isPrivate else { return nil }
+        let kept = Kept(id: KeptAudio.newId(), audio: audio, origin: recording.origin)
         inProgress.insert(kept.id)
-        queue.async {
+        let write = DispatchWorkItem {
             do {
-                try self.store.keep(audio, id: kept.id)
+                try self.store.keep(audio, id: kept.id, origin: kept.origin)
             } catch {
                 Log.error("Couldn't keep a dictation's audio on disk: \(error.localizedDescription)")
-                self.unsaved[kept.id] = audio
+                self.unsaved[kept.id] = kept
             }
         }
+        writes[kept.id] = write
+        queue.async(execute: write)
         return kept
     }
 
@@ -140,61 +215,110 @@ final class DictationSafetyNet: NSObject {
 
     func cameThrough(_ kept: Kept) {
         inProgress.remove(kept.id)
+        // Too late if it's begun, but then the delete comes after it.
+        writes.removeValue(forKey: kept.id)?.cancel()
         delete([kept.id])
     }
 
     func failed(_ kept: Kept, _ failure: Failure) {
-        inProgress.remove(kept.id)
-        let offer = Self.offer(after: failure, wasRetry: kept.isRetry)
-        if offer == .noWords {
-            delete([kept.id])
-            return say(.message(Words.noWords))
+        putBack(kept)
+        guard let item = waiting.first(where: { $0.id == kept.id }) else {
+            // Its day is up.
+            return whenFree { [weak self] in self?.say(.error(Words.failed)) }
         }
-        let item = KeptAudio.Item(id: kept.id, date: KeptAudio.date(of: kept.id) ?? Date(), seconds: Double(kept.audio.count) / 16_000)
-        waiting.insert(item, at: 0)
-        tidy()
         Log.info("Kept a dictation that didn't come through (\(Int(item.seconds)) s)")
-        switch offer {
+        if kept.isRetry { noteAsked(item.id) }
+        switch Self.offer(after: failure, wasRetry: kept.isRetry) {
         case .tryAgain: askWhenFree(item.id, Words.failed)
-        case .models(let code): showModels(code)
-        case .keptInMenu, .noWords: say(.error(Words.stillFailed))
+        case .models(let code): whenFree { [weak self] in self?.showModels(code) }
+        case .keptInMenu: whenFree { [weak self] in self?.say(.error(Words.stillFailed)) }
+        case .noWords: whenFree { [weak self] in self?.say(.message(Words.noWords)) }
         }
     }
 
+    /// Do this now, or once a dictation that's going on is over and done with.
+    private func whenFree(_ work: @escaping () -> Void) {
+        guard !isFree() else { return work() }
+        // Free twice in a row: one that's just been typed may still be
+        // using the clipboard.
+        after { [weak self] in
+            guard let self else { return }
+            guard self.isFree() else { return self.whenFree(work) }
+            self.after { [weak self] in self?.whenFree(work) }
+        }
+    }
+
+    private func after(_ work: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + askAgainAfter, execute: work)
+    }
+
+    /// Ask about this one, once ever.
     private func askWhenFree(_ id: String, _ heading: String) {
-        guard let item = waiting.first(where: { $0.id == id }) else { return }
-        guard isFree() else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + askAgainAfter) { [weak self] in self?.askWhenFree(id, heading) }
-            return
+        whenFree { [weak self] in
+            guard let self, !self.asked.contains(id), let item = self.waiting.first(where: { $0.id == id }) else { return }
+            self.noteAsked(id)
+            self.ask(heading) { [weak self] in self?.tryAgain(item) }
         }
-        ask(heading) { [weak self] in self?.tryAgain(item) }
     }
 
+    private func noteAsked(_ id: String) {
+        asked.insert(id)
+        queue.async { self.store.markOffered(id) }
+    }
+
+    /// Does nothing while a dictation is going on; it can be asked for again.
     func tryAgain(_ item: KeptAudio.Item) {
-        guard let at = waiting.firstIndex(where: { $0.id == item.id }) else { return }
-        guard isFree() else { return }
+        tidy()
+        guard isFree(), let at = waiting.firstIndex(where: { $0.id == item.id }) else { return }
         waiting.remove(at: at)
         inProgress.insert(item.id)
         queue.async {
-            let audio = self.unsaved[item.id] ?? self.store.audio(item.id)
-            DispatchQueue.main.async {
-                guard let audio else {
+            var kept = self.unsaved[item.id] ?? self.store.read(item.id).map { Kept(id: item.id, audio: $0.audio, origin: $0.origin) }
+            kept?.isRetry = true
+            if kept == nil { self.store.remove(item.id) }
+            DispatchQueue.main.async { [kept] in
+                guard let kept else {
                     self.inProgress.remove(item.id)
-                    return self.say(.message(Words.gone))
+                    return self.whenFree { [weak self] in self?.say(.message(Words.gone)) }
                 }
-                self.run(Kept(id: item.id, audio: audio, isRetry: true))
+                guard self.isFree() else { return self.putBack(kept) }
+                self.run(kept)
+            }
+        }
+    }
+
+    /// The engine is done with one tried again.
+    func retried(_ kept: Kept, _ result: Result<Heard, Error>) {
+        switch result {
+        case .failure(let error):
+            failed(kept, Self.failure(for: error))
+        case .success(let heard):
+            switch Self.outcome(raw: heard.raw, soundCheck: heard.soundCheck, seconds: Double(kept.audio.count) / 16_000) {
+            case .nothingBack:
+                failed(kept, .nothingBack)
+            case .silent:
+                cameThrough(kept)
+                whenFree { [weak self] in self?.say(.message(Words.silent)) }
+            case .cameThrough:
+                cameThrough(kept)
+                let text = heard.insert.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return whenFree { [weak self] in self?.say(.hidden) } }
+                remember(heard.text)
+                whenFree { [weak self] in self?.showText(text) }
             }
         }
     }
 
     /// The speech model is here now, so one that needed it can go ahead.
     func modelsArrived() {
-        if let item = waiting.first { askWhenFree(item.id, Words.lastTime) }
+        if let item = waiting.first(where: { !asked.contains($0.id) }) { askWhenFree(item.id, Words.lastTime) }
     }
 
-    /// A retry that couldn't start after all.
+    /// No longer being worked on, and there's still no text for it: it waits
+    /// to be tried again, unless its day is up.
     func putBack(_ kept: Kept) {
         inProgress.remove(kept.id)
+        writes[kept.id] = nil
         waiting.append(.init(id: kept.id, date: KeptAudio.date(of: kept.id) ?? Date(), seconds: Double(kept.audio.count) / 16_000))
         tidy()
     }
@@ -213,24 +337,26 @@ final class DictationSafetyNet: NSObject {
     /// At launch: clear out what's too old, and ask about one left over from
     /// a crash or a quit.
     func start() {
+        let busy = inProgress
         queue.async {
-            self.store.sweep()
+            self.store.sweep(sparing: busy)
             let left = self.store.items()
             let fresh = self.store.takeUnoffered()
             DispatchQueue.main.async {
-                self.waiting += left.filter { item in !self.waiting.contains { $0.id == item.id } }
+                self.waiting += left.filter { item in !self.inProgress.contains(item.id) && !self.waiting.contains { $0.id == item.id } }
+                self.asked.formUnion(left.map(\.id).filter { $0 != fresh?.id })
                 self.tidy()
                 if let fresh { self.askWhenFree(fresh.id, Words.lastTime) }
             }
         }
         // The app can run for weeks; a day is still a day.
-        let timer = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in self?.tidy() }
+        let timer = Timer(timeInterval: 15 * 60, repeats: true) { [weak self] _ in self?.sweep() }
         timer.tolerance = 60
         RunLoop.main.add(timer, forMode: .common)
         sweeper = timer
     }
 
-    /// The app is quitting, `audio` into a dictation if one was going.
+    /// The app is quitting, with `audio` recorded so far if a dictation was going.
     /// Waits until it's on disk.
     func quitting(with audio: [Float]) {
         if audio.count > Self.shortest { _ = keep(audio) }
@@ -239,6 +365,13 @@ final class DictationSafetyNet: NSObject {
 
     func flush() {
         queue.sync {}
+    }
+
+    /// `tidy`, and whatever is on disk that the app doesn't know about.
+    private func sweep() {
+        tidy()
+        let busy = inProgress
+        queue.async { self.store.sweep(sparing: busy) }
     }
 
     private func tidy() {
@@ -266,9 +399,11 @@ final class DictationSafetyNet: NSObject {
         let parent = NSMenuItem(title: "Didn't come through", action: nil, keyEquivalent: "")
         parent.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         let submenu = NSMenu()
+        // Greyed out while a dictation is going on.
+        let action = isFree() ? #selector(tryFromMenu(_:)) : nil
         for item in waiting {
             let time = item.date.formatted(date: .omitted, time: .shortened)
-            let entry = NSMenuItem(title: "Try again: \(time), \(max(1, Int(item.seconds))) seconds", action: #selector(tryFromMenu(_:)), keyEquivalent: "")
+            let entry = NSMenuItem(title: "Try again: \(time), \(max(1, Int(item.seconds))) seconds", action: action, keyEquivalent: "")
             entry.target = self
             entry.representedObject = item.id
             submenu.addItem(entry)

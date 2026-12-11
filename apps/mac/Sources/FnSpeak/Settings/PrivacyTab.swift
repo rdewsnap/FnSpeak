@@ -137,7 +137,7 @@ struct PrivacyTab: View {
     }
 
     /// What `DictationSafetyNet` does, said wherever a dictation's audio is.
-    private static let keptAudio = "If a dictation doesn't come through, its audio stays on this Mac for up to a day so you can try again."
+    private static let keptAudio = "If a dictation doesn't come through, its audio stays on this Mac for up to a day so you can try again. That never happens in password fields, in apps you've excluded or during meetings."
 
     /// The history dropdown over the stored number of days.
     private var keepChoice: Binding<HistoryKeep> {

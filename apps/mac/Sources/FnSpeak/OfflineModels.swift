@@ -26,6 +26,10 @@ enum OfflineModels {
     /// The engine couldn't load the Whisper file on disk.
     static let brokenModelCode = "broken_model"
 
+    /// A dictation made on this Mac is being tried again, which only this
+    /// Mac may do, and there's no speech model here now.
+    static let keptHereCode = "kept_here"
+
     /// What the core's engine should load. Whisper when it's here. Someone
     /// who had Parakeet chosen keeps it until Whisper is here and loads, so
     /// they never lose dictation (or Cloud's offline fallback) on the way.
@@ -95,6 +99,8 @@ enum OfflineModels {
             return "Sign in under Account, or download the models to dictate here."
         case meetingCode:
             return "Meetings need the models on this Mac."
+        case keptHereCode:
+            return "That one stays on this Mac. Download the models to try it again."
         case brokenModelCode:
             return "The speech model on this Mac didn't load. Download it again to dictate offline."
         default:
