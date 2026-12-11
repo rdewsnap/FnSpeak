@@ -28,4 +28,16 @@ final class NewestRecordingTests: XCTestCase {
         XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: nil, nowElement: other))
         XCTAssertFalse(NewestRecording.sameField(startPid: 1, nowPid: 1, startElement: app, nowElement: nil))
     }
+
+    func testOnlyTheNewestWaitingCardIsShown() {
+        var cards = NewestCard()
+        cards.wait("older")
+        cards.wait("newer")
+        XCTAssertEqual(cards.take(), "newer")
+        // The second queued show finds nothing.
+        XCTAssertNil(cards.take())
+        cards.wait("older")
+        cards.shownNewer()
+        XCTAssertNil(cards.take())
+    }
 }

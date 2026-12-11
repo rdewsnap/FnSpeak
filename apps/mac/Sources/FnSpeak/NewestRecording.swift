@@ -25,3 +25,20 @@ struct NewestRecording {
         return CFEqual(startElement, nowElement)
     }
 }
+
+/// Cards from older dictations held while a newer one records: only the
+/// newest is ever shown, so no other's text reaches the clipboard.
+struct NewestCard {
+    private var text: String?
+
+    mutating func wait(_ text: String) { self.text = text }
+
+    /// The card to show now, once; nil when a newer one replaced or beat it.
+    mutating func take() -> String? {
+        defer { text = nil }
+        return text
+    }
+
+    /// The newest dictation showed its own card: older ones are dropped.
+    mutating func shownNewer() { text = nil }
+}

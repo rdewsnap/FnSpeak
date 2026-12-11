@@ -61,6 +61,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runAfterRecording()
     }
 
+    /// An older dictation's card waiting for the newer one.
+    private var waitingCard = NewestCard()
+
+    private func card(_ text: String, newest: Bool) {
+        guard newest else {
+            waitingCard.wait(text)
+            return whenRecordingDone { [weak self] in
+                guard let self, let text = self.waitingCard.take() else { return }
+                self.copyBar.show(text)
+            }
+        }
+        waitingCard.shownNewer()
+        copyBar.show(text)
+    }
+
     private func runAfterRecording() {
         guard phase == .idle, !recorder.isRecording else { return }
         let waiting = afterRecording
@@ -631,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     #endif
                     if context.secure { return dropPrivate() }
                     RecentDictations.shared.add(dictation.text)
-                    return show { self.copyBar.show(copy) }
+                    return self.card(copy, newest: newest)
                 }
                 if self.notes.bar.wantsDictation {
                     // Notes are kept: a password never goes in one.
@@ -661,7 +676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Log.info("Nothing to paste into; opening the card")
                     RecentDictations.shared.add(dictation.text)
                     InsertionMemory.forget()
-                    return show { self.copyBar.show(copy) }
+                    return self.card(copy, newest: newest)
                 }
                 // The full stop is only replaced if the cursor is still right after it.
                 let carriesOn = dictation.deleteBefore > 0
@@ -703,7 +718,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         if newest { self.overlay.showPasted(copying: nil) }
                     case .nowhere:
                         if context.secure { return show { self.overlay.show(.error(PrivateDictation.notTyped)) } }
-                        show { self.copyBar.show(copy) }
+                        self.card(copy, newest: newest)
                     case .cantTell:
                         // No Copy button for a password.
                         if newest { self.overlay.showPasted(copying: context.secure ? nil : copy) }
