@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let overlay = Overlay()
     private lazy var copyBar = CopyBar(overlay: overlay)
     private let safetyNet = DictationSafetyNet.shared
+    private var wakeWarmUp: WakeWarmUp?
     private var promptObserver: AnyCancellable?
     private var inCallObserver: AnyCancellable?
     private var phaseObserver: AnyCancellable?
@@ -94,7 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.overlay.show(.error("Couldn't start the microphone"))
         }
         hotkeys.onStart = { [weak self] in self?.startRecording() ?? false }
-        hotkeys.onFinish = { [weak self] in self?.finishRecording() }
+        hotkeys.onFinish = { [weak self] in self?.finishRecording(releasedAt: $0) }
+        hotkeys.onEndSeen = { [recorder] in recorder.hold(from: $0) }
         hotkeys.onCancel = { [weak self] in self?.cancelRecording() }
         hotkeys.onHandsFree = { [weak self] in self?.overlay.show(.listening(handsFree: true)) }
         hotkeys.onSwapToRaw = { [weak self] in self?.swapToRaw() }
@@ -285,6 +287,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.load()
         hotkeys.start()
         startSafetyNet()
+        wakeWarmUp = WakeWarmUp { [weak self] wanted in
+            // In use already, so warm already.
+            guard let self, self.phase == .idle, !self.meetings.isRecording else { return }
+            self.recorder.renewSpare()
+            self.engine.warmAfterWake(wanted: wanted)
+        }
         // Purges old transcripts; the call detector waits for meetings to be on.
         meetings.begin()
         PhoneLink.shared.begin(engine: engine, isMacDictating: { [weak self] in self?.phase != .idle })
@@ -357,10 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var startRefusal = "unknown"
 
     private func startRecording() -> Bool {
+        let keyDown = Date()
         // A new dictation replaces the one waiting to be copied.
         copyBar.hide()
-        // Whatever the user did to the last dictation, they're done with it.
-        editWatcher.finish()
         guard !prefs.paused else {
             startRefusal = "paused"
             overlay.show(.message("Dictation is paused"))
@@ -388,36 +395,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         // No speech model here and no FnSpeak Cloud: say so now, not after
-        // the user has talked.
-        if let code = engine.blockedReason {
+        // the user has talked. Only looked into without a model: it reads
+        // the Keychain, and the microphone is waiting.
+        if !engine.hasLocalSpeech, let code = engine.blockedReason {
             startRefusal = "no speech model here and no FnSpeak Cloud"
             showOffline(code)
             return false
         }
-        let context = ContextReader.current()
-        #if FNSPEAK_CAPTURE
-        capture.dictationStarting(context: context)
-        #endif
-        pendingContext = context
-        pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
-        // Transcribe while the user talks, so release has little left to do.
-        let onLive: ((LiveText) -> Void)? = prefs.showLiveWords ? { [weak self] live in
-            guard let self, self.phase == .listening else { return }
-            self.overlay.setLive(.init(settled: live.settled, pending: live.pending))
-        } : nil
-        let sink = engine.beginDictation(context: context, onLive: onLive)
-        liveDictation = sink != nil
+        // The microphone before anything that waits on another app: what's
+        // said until it opens is lost.
+        wakeWarmUp?.dictationBegan()
         do {
-            try recorder.start(onChunk: sink)
-            heardSpeech = false
-            silentSince = nil
-            Sounds.start(micAlreadyOpen: AudioRecorder.lender != nil)
-            phase = .listening
-            // Words only come with the setting on, a live session, and not on Cloud.
-            overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
-            overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
-            safetyNet.dictationStarted(.init(place: engine.place, appId: context.appId))
-            return true
+            try recorder.start()
+            // The key may have come up before there was a recording to say it of.
+            hotkeys.reportEndSeen()
         } catch {
             Log.error("Couldn't start recording: \(error.localizedDescription)")
             startRefusal = "the microphone didn't start"
@@ -425,6 +416,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.show(.error("Couldn't start the microphone"))
             return false
         }
+        let micMs = Int(Date().timeIntervalSince(keyDown) * 1000)
+        heardSpeech = false
+        silentSince = nil
+        Sounds.start(micAlreadyOpen: AudioRecorder.lender != nil)
+        phase = .listening
+        // Whatever the user did to the last dictation, they're done with it.
+        editWatcher.finish()
+        // Still where the user pressed the key: the app in front can't
+        // change until this returns.
+        let context = ContextReader.current()
+        #if FNSPEAK_CAPTURE
+        capture.dictationStarting(context: context)
+        #endif
+        pendingContext = context
+        pendingFocus = (TextInserter.target(), NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        Log.debug("Key down: microphone asked for after \(micMs) ms, context read after \(Int(Date().timeIntervalSince(keyDown) * 1000)) ms")
+        // Transcribe while the user talks, so release has little left to do.
+        let onLive: ((LiveText) -> Void)? = prefs.showLiveWords ? { [weak self] live in
+            guard let self, self.phase == .listening else { return }
+            self.overlay.setLive(.init(settled: live.settled, pending: live.pending))
+        } : nil
+        // Unless the key is up already: what was said is dictated whole, up
+        // to then, once that's handled.
+        let sink = recorder.isHeld ? nil : engine.beginDictation(context: context, onLive: onLive)
+        liveDictation = sink != nil
+        if let sink { recorder.feed(sink) }
+        // Words only come with the setting on, a live session, and not on Cloud.
+        overlay.expectingWords = onLive != nil && sink != nil && engine.showsLiveWords
+        overlay.show(.listening(handsFree: prefs.triggerStyle == "toggle"))
+        safetyNet.dictationStarted(.init(place: engine.place, appId: context.appId))
+        return true
     }
 
     /// A model finished downloading: start using it if it's what was missing.
@@ -495,9 +517,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PasteLast.run(engine: engine, overlay: overlay, copyBar: copyBar)
     }
 
-    private func finishRecording() {
+    /// `releasedAt`: when the key that ended it went, if one did (see
+    /// `AudioRecorder.stop`).
+    private func finishRecording(releasedAt: TimeInterval? = nil) {
         let released = Date()
-        let audio = recorder.stop()
+        let audio = recorder.stop(releasedAt: releasedAt)
         let stopMs = Int(Date().timeIntervalSince(released) * 1000)
         Sounds.stop(mic: recorder.lastTimings)
         let soundMs = Int(Date().timeIntervalSince(released) * 1000) - stopMs
@@ -612,6 +636,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.overlay.show(.error(Overlay.reason(for: error)))
             }
         }
+        if recorder.heardPastRelease { endLiveDictation() }
         if liveDictation {
             liveDictation = false
             engine.finishDictation(audio, context: context, completion: done)

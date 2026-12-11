@@ -10,8 +10,9 @@ import ScreenCaptureKit
 /// Has the microphone open and can lend its input to dictation, so a
 /// dictation during a meeting doesn't open a second capture of the mic.
 protocol MicLender: AnyObject {
-    /// `handler` gets 16 kHz mono Float32 buffers on an audio thread.
-    func lend(_ handler: @escaping (AVAudioPCMBuffer) -> Void)
+    /// `handler` gets 16 kHz mono Float32 buffers on an audio thread, each
+    /// with when it ends (see `AudioRecorder.end(of:at:)`).
+    func lend(_ handler: @escaping (AVAudioPCMBuffer, TimeInterval?) -> Void)
     func endLoan()
 }
 
@@ -57,7 +58,7 @@ final class MeetingAudio: NSObject, MicLender {
     private var tapSilentPosted = false
 
     private let lock = NSLock()
-    private var loan: ((AVAudioPCMBuffer) -> Void)?
+    private var loan: ((AVAudioPCMBuffer, TimeInterval?) -> Void)?
     private var clocks: [AudioSource: StreamClock] = [:]
     /// Which opening of the mic engine is current, and which one the mic
     /// clock was last lined up for. Guarded by `lock`.
@@ -236,8 +237,8 @@ final class MeetingAudio: NSObject, MicLender {
         // connecting or changing mode; that must fail the start, not the app.
         let raised = FNSCatch {
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-                self?.handleMic(buffer, generation: generation)
+            input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
+                self?.handleMic(buffer, end: AudioRecorder.end(of: buffer, at: when), generation: generation)
             }
             self.mic.prepare()
         }
@@ -378,7 +379,7 @@ final class MeetingAudio: NSObject, MicLender {
 
     // MARK: - MicLender
 
-    func lend(_ handler: @escaping (AVAudioPCMBuffer) -> Void) {
+    func lend(_ handler: @escaping (AVAudioPCMBuffer, TimeInterval?) -> Void) {
         lock.withLock { loan = handler }
     }
 
@@ -388,7 +389,7 @@ final class MeetingAudio: NSObject, MicLender {
 
     // MARK: - Samples
 
-    private func handleMic(_ buffer: AVAudioPCMBuffer, generation: Int) {
+    private func handleMic(_ buffer: AVAudioPCMBuffer, end: TimeInterval?, generation: Int) {
         let stale = lock.withLock { () -> Bool in
             guard generation == micGeneration else { return true }
             if generation != micClockGeneration {
@@ -399,7 +400,7 @@ final class MeetingAudio: NSObject, MicLender {
         }
         guard !stale, let out = micResampler?.convert(buffer) else { return }
         let borrower = lock.withLock { loan }
-        borrower?(out)
+        borrower?(out, end)
         // Words dictated mid-meeting are for the app in front, not the call:
         // the meeting hears silence, same length so its timing holds.
         deliver(.mic, Self.meetingSamples(from: out, lentToDictation: borrower != nil))

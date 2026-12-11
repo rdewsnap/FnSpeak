@@ -16,9 +16,18 @@ final class HotkeyMonitor {
     /// Return false if recording didn't start (paused, excluded app, no mic).
     var onStart: (() -> Bool)? {
         get { trigger.onStart }
-        set { trigger.onStart = newValue }
+        set {
+            trigger.onStart = newValue.map { start in
+                { [weak self] in
+                    if let self { self.ahead.follow(self.trigger, starting: true) }
+                    return start()
+                }
+            }
+        }
     }
-    var onFinish: (() -> Void)? {
+    /// With when the key that ended it went, in seconds since boot; nil when
+    /// no key did.
+    var onFinish: ((TimeInterval?) -> Void)? {
         get { trigger.onFinish }
         set { trigger.onFinish = newValue }
     }
@@ -42,11 +51,24 @@ final class HotkeyMonitor {
         set { trigger.whyNotStarted = newValue }
     }
 
+    /// The key that ends the recording has been seen, ahead of `onFinish`, or
+    /// (nil) it wasn't that after all. Any thread. Needs the event tap: an
+    /// Fn read only from HID, or keys watched with monitors, come on the
+    /// main thread like everything else.
+    var onEndSeen: ((TimeInterval?) -> Void)? {
+        get { ahead.onEnd }
+        set { ahead.onEnd = newValue }
+    }
+
+    /// Call `onEndSeen` again if the end has been seen.
+    func reportEndSeen() { ahead.report() }
+
     /// Set while the shortcut recorder is capturing keys.
     static var isSuspended = false
 
     private let prefs = Preferences.shared
     private let trigger = HotkeyTrigger()
+    private let ahead = HotkeyLookahead()
     private var environment = HotkeyEnvironmentLog()
     private var monitors: [Any] = []
     private var tap: CFMachPort?
@@ -114,7 +136,11 @@ final class HotkeyMonitor {
     }
 
     func start() {
-        trigger.onActiveChange = { [weak self] _ in self?.refreshTapView() }
+        trigger.onActiveChange = { [weak self] _ in
+            guard let self else { return }
+            self.refreshTapView()
+            self.ahead.follow(self.trigger)
+        }
         // Looked at once the event has been handled, never ahead of it.
         trigger.onHotkeyEvent = { [weak self] press in
             DispatchQueue.main.async { self?.checkEnvironment(press: press) }
@@ -133,6 +159,7 @@ final class HotkeyMonitor {
             self.syncTrigger()
             self.trigger.handleHIDFn(down: report.down, at: report.time, page: report.page, usage: report.usage,
                                      vendor: report.vendor, product: report.product)
+            self.ahead.follow(self.trigger)
         }
         FnHIDListener.shared.onLost = { [weak self] why in self?.trigger.fnLost(why) }
         FnHIDListener.shared.use("hotkey", prefs.hotkey.isFn)
@@ -256,7 +283,7 @@ final class HotkeyMonitor {
         }
         guard let key = HotkeyEvent(type, event) else { return Unmanaged.passUnretained(event) }
         if Self.isSuspended {
-            if key.kind == .flags { DispatchQueue.main.async { [weak self] in self?.handle(key) } }
+            if key.kind == .flags { pass(key) }
             return Unmanaged.passUnretained(event)
         }
         let view = viewLock.withLock { tapView }
@@ -278,8 +305,18 @@ final class HotkeyMonitor {
                 tapComboDown = false
             }
         }
-        DispatchQueue.main.async { [weak self] in self?.handle(key) }
+        pass(key)
         return consume ? nil : Unmanaged.passUnretained(event)
+    }
+
+    /// The tap's thread: hand an event to the main one.
+    private func pass(_ key: HotkeyEvent) {
+        ahead.saw(key)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.ahead.handling()
+            self.handle(key)
+        }
     }
 
     // MARK: - Events
@@ -292,6 +329,7 @@ final class HotkeyMonitor {
         guard !Self.isSuspended else { return }
         syncTrigger()
         trigger.handle(key)
+        ahead.follow(trigger)
     }
 
     private func syncTrigger() {

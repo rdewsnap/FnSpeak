@@ -9,6 +9,8 @@ import XCTest
 final class TriggerHarness {
     let trigger = HotkeyTrigger()
     var did: [String] = []
+    /// When each finish says the key was let go; nil for none.
+    var finishedAt: [TimeInterval?] = []
     var lines: [String] = []
     private var timers: [() -> Void] = []
     var startAllowed = true
@@ -20,7 +22,10 @@ final class TriggerHarness {
             did.append(startAllowed ? "start" : "refused")
             return startAllowed
         }
-        trigger.onFinish = { [unowned self] in did.append("finish") }
+        trigger.onFinish = { [unowned self] in
+            did.append("finish")
+            finishedAt.append($0)
+        }
         trigger.onCancel = { [unowned self] in did.append("cancel") }
         trigger.onHandsFree = { [unowned self] in did.append("handsFree") }
         trigger.whyNotStarted = { "paused" }

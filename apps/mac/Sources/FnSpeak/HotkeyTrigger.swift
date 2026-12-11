@@ -85,7 +85,9 @@ final class HotkeyTrigger {
 
     /// Return false if recording didn't start (paused, excluded app, no mic).
     var onStart: (() -> Bool)?
-    var onFinish: (() -> Void)?
+    /// With when the key that ended it went, on the event's clock; nil when
+    /// no key did (the Mac slept, the keyboard went away).
+    var onFinish: ((TimeInterval?) -> Void)?
     var onCancel: (() -> Void)?
     /// A double-tap switched a running recording to hands-free.
     var onHandsFree: (() -> Void)?
@@ -165,6 +167,34 @@ final class HotkeyTrigger {
     /// the hotkey's key that arrives without its modifiers is still logged
     /// if it is part of the same press.
     private var lastHotkeyModifierAt: TimeInterval?
+
+    init() {}
+
+    /// A copy of `other` as it would be with its recording running, acting
+    /// on nothing and logging nothing: to see what some events will do
+    /// before they are handled.
+    init(rehearsing other: HotkeyTrigger) {
+        hotkey = other.hotkey
+        style = other.style
+        escapeCancels = other.escapeCancels
+        triggerDown = other.triggerDown
+        active = true
+        pressedAt = other.pressedAt
+        handsFree = other.handsFree
+        startedElsewhere = other.startedElsewhere
+        awaitingSecondTap = other.awaitingSecondTap
+        usedAsModifier = other.usedAsModifier
+        ignoreUntilRelease = other.ignoreUntilRelease
+        chordModifiersHeld = other.chordModifiersHeld
+        chordModifiersAt = other.chordModifiersAt
+        pressIsOneKeyChord = other.pressIsOneKeyChord
+        pressTime = other.pressTime
+        sawFnFlags = other.sawFnFlags
+        fnPaths = other.fnPaths
+        schedule = { _, _ in }
+        log = { _ in }
+        fnSetting = { "" }
+    }
 
     // MARK: - Pure rules
 
@@ -373,7 +403,7 @@ final class HotkeyTrigger {
             return
         }
         stopWaitingForSecondTap()
-        if active && !handsFree && style != .toggle { finish() }
+        if active && !handsFree && style != .toggle { finish(at: nil) }
     }
 
     private func fnReport(_ path: FnPath, down: Bool, at time: TimeInterval) {
@@ -431,13 +461,13 @@ final class HotkeyTrigger {
             startedElsewhere = false
             ignoreUntilRelease = true
             decide("press finishes the recording started elsewhere")
-            return finish()
+            return finish(at: time)
         }
         switch style {
         case .toggle:
             if active {
                 decide("press, finishing (press to start, press to stop)")
-                finish()
+                finish(at: time)
             } else {
                 decide("press accepted, starting (press to start, press to stop)")
                 begin()
@@ -447,7 +477,7 @@ final class HotkeyTrigger {
                 // Only a one-key chord the keyboard let go of puts hold
                 // style hands-free: this is its second press.
                 decide("press, finishing the recording the last press started")
-                finish()
+                finish(at: time)
             } else {
                 pressedAt = time
                 decide("press accepted, starting (hold to talk)")
@@ -456,7 +486,7 @@ final class HotkeyTrigger {
         case .both:
             if handsFree {
                 decide("press, finishing the hands-free recording")
-                finish()
+                finish(at: time)
             } else if awaitingSecondTap {
                 // Double-tap: recording is already running from the first tap.
                 stopWaitingForSecondTap()
@@ -507,11 +537,11 @@ final class HotkeyTrigger {
             }
             if style == .hold {
                 decide("release after \(held) ms, finishing")
-                return finish()
+                return finish(at: time)
             }
             if time - pressedAt >= Self.tapMax {
                 decide("release after \(held) ms, finishing")
-                finish()
+                finish(at: time)
             } else {
                 // A quick tap: wait to see whether it's the first half of a double-tap.
                 decide("release after \(held) ms, a quick tap: waiting \(ms(Self.doubleTapWindow)) ms for a second tap")
@@ -542,10 +572,10 @@ final class HotkeyTrigger {
         }
     }
 
-    private func finish() {
+    private func finish(at time: TimeInterval?) {
         active = false
         handsFree = false
-        onFinish?()
+        onFinish?(time)
     }
 
     private func cancel() {

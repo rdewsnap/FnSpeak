@@ -10,8 +10,8 @@ import XCTest
 /// recorder as the dictation's audio.
 final class BorrowedMicTests: XCTestCase {
     private final class FakeLender: MicLender {
-        var handler: ((AVAudioPCMBuffer) -> Void)?
-        func lend(_ handler: @escaping (AVAudioPCMBuffer) -> Void) { self.handler = handler }
+        var handler: ((AVAudioPCMBuffer, TimeInterval?) -> Void)?
+        func lend(_ handler: @escaping (AVAudioPCMBuffer, TimeInterval?) -> Void) { self.handler = handler }
         func endLoan() { handler = nil }
     }
 
@@ -45,7 +45,7 @@ final class BorrowedMicTests: XCTestCase {
         try recorder.start()
         XCTAssertNotNil(lender.handler, "recorder should borrow the meeting's mic")
         // One second of meeting mic in 100 ms buffers.
-        for _ in 0..<10 { lender.handler?(buffer(frames: 1_600, value: 0.1)) }
+        for _ in 0..<10 { lender.handler?(buffer(frames: 1_600, value: 0.1), nil) }
         let audio = recorder.stop()
         XCTAssertNil(lender.handler, "loan should end with the recording")
         XCTAssertGreaterThan(audio.count, 14_000, "about a second of 16 kHz audio")
