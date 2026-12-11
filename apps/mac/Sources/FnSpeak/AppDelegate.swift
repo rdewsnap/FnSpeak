@@ -525,6 +525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PasteLast.run(engine: engine, overlay: overlay, copyBar: copyBar)
     }
 
+    /// The same, from the main window: only into `app`, else the copy card.
+    func pasteLastDictationFromWindow(onlyInto app: pid_t?) {
+        lastInsert = nil
+        PasteLast.run(engine: engine, overlay: overlay, copyBar: copyBar, into: .only(app))
+    }
+
     /// `releasedAt`: when the key that ended it went, if one did (see
     /// `AudioRecorder.stop`).
     private func finishRecording(releasedAt: TimeInterval? = nil) {

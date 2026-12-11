@@ -404,10 +404,18 @@ private struct StatTile: View {
 }
 
 /// "Paste last dictation again" from the main window. FnSpeak is in front
-/// then, so step aside first and type into the app that comes forward.
+/// then, so bring back the app that was in front before it and type there,
+/// but only if that app is still in front with a text field focused when
+/// the text goes in. Anything else (no such app, the user switched, FnSpeak
+/// came back) gets the copy card instead.
 enum PasteLastFromWindow {
     static func run() {
         guard let delegate = NSApp.delegate as? AppDelegate else { return }
+        let own = ProcessInfo.processInfo.processIdentifier
+        guard let pid = previousApp(in: onScreenWindows(), own: own, isRegular: isRegularApp),
+              let app = NSRunningApplication(processIdentifier: pid) else {
+            return delegate.pasteLastDictationFromWindow(onlyInto: nil)
+        }
         let center = NSWorkspace.shared.notificationCenter
         var observer: NSObjectProtocol?
         var done = false
@@ -415,15 +423,36 @@ enum PasteLastFromWindow {
             guard !done else { return }
             done = true
             if let observer { center.removeObserver(observer) }
-            delegate.pasteLastDictation()
+            // Checked again at the moment of pasting, so a late or wrong
+            // switch ends on the card, never in another app.
+            delegate.pasteLastDictationFromWindow(onlyInto: pid)
         }
         observer = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
-            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier { paste() }
+            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if activated?.processIdentifier == pid { paste() }
         }
-        NSApp.hide(nil)
-        // Nothing came forward: paste anyway, which offers the text to copy
-        // when there's no text box to type into.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { paste() }
+        NSApp.yieldActivation(to: app)
+        app.activate()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { paste() }
+    }
+
+    /// The app whose window was frontmost before ours: the first normal
+    /// window, front to back, that isn't FnSpeak's. Windows come in the
+    /// window server's order; layer 0 is ordinary app windows.
+    static func previousApp(in windows: [(pid: pid_t, layer: Int)], own: pid_t, isRegular: (pid_t) -> Bool) -> pid_t? {
+        windows.first { $0.layer == 0 && $0.pid != own && isRegular($0.pid) }?.pid
+    }
+
+    /// Owner and layer only: reading those needs no Screen Recording access.
+    private static func onScreenWindows() -> [(pid: pid_t, layer: Int)] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { info in
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, let layer = info[kCGWindowLayer as String] as? Int else { return nil }
+            return (pid, layer)
+        }
+    }
+
+    private static func isRegularApp(_ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
     }
 }

@@ -430,20 +430,44 @@ final class DictationSafetyNet: NSObject {
 
 /// Types the last dictation again, for when it went somewhere it shouldn't have.
 enum PasteLast {
-    static func run(engine: EngineController, overlay: Overlay, copyBar: CopyBar) {
-        if let last = RecentDictations.shared.items.first { return paste(last.text, overlay, copyBar) }
+    /// Where the text may go.
+    enum Destination: Equatable {
+        /// Whatever app is in front: the menu bar item, which leaves it there.
+        case frontmost
+        /// Only this app, and only into a text field it has focused. Nil:
+        /// no app to go back to, so the text goes on the card.
+        case only(pid_t?)
+    }
+
+    static func run(engine: EngineController, overlay: Overlay, copyBar: CopyBar, into destination: Destination = .frontmost) {
+        if let last = RecentDictations.shared.items.first { return paste(last.text, overlay, copyBar, destination) }
         // Nothing since the app started: the history has the one before.
         engine.history(limit: 1) { entries in
             guard let text = entries.first?.text, !text.isEmpty else { return overlay.show(.message(DictationSafetyNet.Words.nothingToPaste)) }
-            paste(text, overlay, copyBar)
+            paste(text, overlay, copyBar, destination)
         }
     }
 
-    private static func paste(_ text: String, _ overlay: Overlay, _ copyBar: CopyBar) {
+    /// How to deliver it, decided at the moment of pasting. With `.only`,
+    /// anything but that app in front with a text field focused (FnSpeak
+    /// itself, another app the user switched to) gets the card instead.
+    static func delivery(to destination: Destination, target: TextInserter.Target, frontmost: pid_t?, own: pid_t) -> TextInserter.Delivery {
+        switch destination {
+        case .frontmost:
+            return TextInserter.delivery(started: .unknown, now: target, sameApp: false)
+        case .only(let pid):
+            guard let pid, pid != own, frontmost == pid, target == .field else { return .card }
+            return .paste
+        }
+    }
+
+    private static func paste(_ text: String, _ overlay: Overlay, _ copyBar: CopyBar, _ destination: Destination) {
         // A menu that's just closed takes a moment to give the keys back.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             let target = TextInserter.target()
-            let delivery = TextInserter.delivery(started: .unknown, now: target, sameApp: false)
+            let delivery = Self.delivery(to: destination, target: target,
+                                         frontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                         own: ProcessInfo.processInfo.processIdentifier)
             guard delivery != .card else { return copyBar.show(text) }
             InsertionMemory.forget()
             TextInserter.insert(text, bundleId: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
