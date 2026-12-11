@@ -247,8 +247,9 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         let known = p.slash.iter().find(|c| c.write[1..].eq_ignore_ascii_case(name) && position_ok(c.position, ctx));
         return match (known, p.slash_any) {
             (Some(c), _) => Some(finish(&c.write, 1)),
-            // A written path ("Farrel/Projects") is left as written.
-            (None, _) if path || name.contains('/') => None,
+            // A written path ("Farrel/Projects", "/Applications") is
+            // left as written.
+            (None, _) if path || name.contains('/') || written_folder(name) => None,
             (None, Some(position)) if position_ok(position, ctx) => Some(finish(&first.to_lowercase(), 1)),
             _ => None,
         };
@@ -278,6 +279,31 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         return None;
     }
     Some(finish(&format!("/{}", name.low()), start + 1))
+}
+
+/// Top folders of a Mac disk, as a written "/Applications" names them.
+const MAC_FOLDERS: &[&str] = &[
+    "Applications",
+    "Users",
+    "Library",
+    "System",
+    "Volumes",
+    "Developer",
+    "Network",
+    "opt",
+    "usr",
+    "etc",
+    "tmp",
+    "var",
+    "private",
+    "bin",
+    "sbin",
+];
+
+/// A folder the speech model wrote after a slash, not a command: a top
+/// folder of the disk as written, or a name with a capital inside ("MyApp").
+fn written_folder(name: &str) -> bool {
+    MAC_FOLDERS.contains(&name) || name.chars().skip(1).any(char::is_uppercase)
 }
 
 /// Top folders of a Mac or Linux disk that a path said without its first

@@ -81,6 +81,15 @@ final class CursorFitTests: XCTestCase {
         let gap = "One.\n\nTwo." as NSString
         let empty = ContextReader.realign(NSRange(location: 4, length: 0), in: gap, prefix: chromium(gap), atLineStart: { true })
         XCTAssertEqual(empty, ContextReader.Caret(range: NSRange(location: 5, length: 0), sure: false))
+        // Review case: before "API endpoints." past a blank line, Chromium
+        // can't say which break the caret is past; what's after it is
+        // still the next line's text, so nothing is glued to it.
+        let blank = "First.\n\nAPI endpoints." as NSString
+        let past = ContextReader.realign(NSRange(location: 6, length: 0), in: blank, prefix: chromium(blank), atLineStart: { true })
+        XCTAssertFalse(past.sure)
+        XCTAssertEqual(ContextReader.unsureAfter(ContextReader.around(blank, selection: past.range).1), "API endpoints.")
+        XCTAssertEqual(ContextReader.unsureAfter("\n\nNext"), "Next")
+        XCTAssertEqual(ContextReader.unsureAfter("same line"), "same line")
         // Mid-line it is sure.
         let mid = ContextReader.realign(NSRange(location: 24, length: 0), in: text, prefix: chromium(text))
         XCTAssertEqual(mid, ContextReader.Caret(range: NSRange(location: 26, length: 0), sure: true))

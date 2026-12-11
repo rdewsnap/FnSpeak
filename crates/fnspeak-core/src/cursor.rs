@@ -604,6 +604,10 @@ mod tests {
             let c = ctx(&format!("Intro.\n{marker}"), "API endpoints must authenticate.");
             assert_eq!(fit("All new.", "All new.", &c).insert, "All new ", "after {marker:?}");
         }
+        // After a line, before the next line's text (an unsure caret in a
+        // Chrome box past a blank line): a space, never glued on.
+        assert_eq!(fit("The new.", "The new.", &ctx("First.\n", "API endpoints.")).insert, "The new. ");
+        assert_eq!(fit("The new.", "The new.", &ctx("First.", "API endpoints.")).insert, " The new. ");
         // Before the next item, the stop stays.
         assert_eq!(fit("All new.", "All new.", &ctx("1. ", "\n2. Next.")).insert, "All new.");
         // A word after a dash inside a sentence still carries it on.

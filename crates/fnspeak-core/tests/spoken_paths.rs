@@ -97,3 +97,13 @@ fn a_written_path_keeps_its_case() {
     // A written command still comes out as the command.
     assert_eq!(typed(T3, "", "/Goal clear."), "/goal clear");
 }
+
+// Final review.
+#[test]
+fn a_written_top_folder_keeps_its_case() {
+    for written in ["/Applications", "/Users", "/Library", "/MyApp"] {
+        assert_eq!(typed(T3, "", written), written, "{written:?}");
+    }
+    assert_eq!(typed(T3, "", "/Goal clear"), "/goal clear");
+    assert_eq!(typed(T3, "", "/Deploy staging"), "/deploy staging");
+}
