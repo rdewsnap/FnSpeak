@@ -91,13 +91,14 @@ struct DictationTab: View {
         .onChange(of: prefs.spareHeadsetMic) { meter.restart() }
     }
 
-    /// A plain warning when the microphone FnSpeak will use is a headset's.
+    /// A plain warning when the microphone dictation would record from now
+    /// (what the recorder itself picks) is a Bluetooth headset's.
     private var headsetNote: String? {
-        let picked = prefs.microphoneId
-        let pickedIsBluetooth = !picked.isEmpty && (AudioDevices.deviceID(forUID: picked).map(AudioDevices.isBluetooth) ?? false)
-        let systemIsBluetooth = AudioDevices.systemInput().map(AudioDevices.isBluetooth) ?? false
-        return HeadsetMicNote.text(picked: !picked.isEmpty, pickedIsBluetooth: pickedIsBluetooth,
-                                   systemIsBluetooth: systemIsBluetooth, spareHeadsetMic: prefs.spareHeadsetMic)
+        let saved = prefs.microphoneId
+        let picked: HeadsetMicNote.Picked = saved.isEmpty ? .system
+            : AudioDevices.deviceID(forUID: saved) == nil ? .disconnected : .connected
+        let recordsFromBluetooth = AudioDevices.chosenInput().map(AudioDevices.isBluetooth) ?? false
+        return HeadsetMicNote.text(recordsFromBluetooth: recordsFromBluetooth, picked: picked, spareHeadsetMic: prefs.spareHeadsetMic)
     }
 
     /// Connected inputs, plus the saved one if it has been unplugged.
@@ -128,12 +129,21 @@ private struct LevelMeterBar: View {
 /// What to say when dictation would record from a Bluetooth headset's
 /// microphone. Words only: which microphone is used doesn't change.
 enum HeadsetMicNote {
-    static func text(picked: Bool, pickedIsBluetooth: Bool, systemIsBluetooth: Bool, spareHeadsetMic: Bool) -> String? {
+    /// What the Input picker is set to.
+    enum Picked { case system, connected, disconnected }
+
+    /// `recordsFromBluetooth`: the microphone dictation would use now, as
+    /// `AudioDevices.chosenInput()` picks it, is a Bluetooth one.
+    static func text(recordsFromBluetooth: Bool, picked: Picked, spareHeadsetMic: Bool) -> String? {
+        guard recordsFromBluetooth else { return nil }
         let cost = "Your headphones' microphone records at call quality, so more words are misheard, and the start sound waits for them to switch over."
-        if picked {
-            return pickedIsBluetooth ? cost + " With System default, FnSpeak uses the Mac's microphone while sound keeps playing in your headphones." : nil
+        switch picked {
+        case .connected:
+            return cost + " With System default, FnSpeak uses the Mac's microphone while sound keeps playing in your headphones."
+        case .disconnected:
+            return "The microphone you picked isn't connected, so FnSpeak is using your headphones'. " + cost
+        case .system:
+            return cost + (spareHeadsetMic ? " Pick another microphone above to avoid it." : " Turn on the switch above to use the Mac's microphone instead.")
         }
-        // With the switch on, FnSpeak already records from another microphone.
-        return systemIsBluetooth && !spareHeadsetMic ? cost + " Turn on the switch above to use the Mac's microphone instead." : nil
     }
 }
