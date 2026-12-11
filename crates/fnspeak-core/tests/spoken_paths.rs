@@ -80,3 +80,20 @@ fn a_written_part_keeps_its_case() {
     // Whisper's sentence capital on a top folder goes.
     assert_eq!(typed(T3, "", "Tmp slash logs"), "/tmp/logs");
 }
+
+// Second review.
+#[test]
+fn a_spoken_first_slash_makes_a_path_with_numbers_in_it() {
+    assert_eq!(typed(T3, "", "slash tmp slash 2026"), "/tmp/2026");
+    assert_eq!(typed(T3, "", "Look in slash var slash log slash 2026 now."), "Look in /var/log/2026 now.");
+    // Without one, numbers stay a date.
+    assert_eq!(typed(T3, "", "It's due 12 slash 11 slash 2026."), "It's due 12 slash 11 slash 2026.");
+}
+
+#[test]
+fn a_written_path_keeps_its_case() {
+    assert_eq!(typed(T3, "", "Farrel/Projects"), "Farrel/Projects");
+    assert_eq!(typed(T3, "", "Farrel slash Projects"), "Farrel/Projects");
+    // A written command still comes out as the command.
+    assert_eq!(typed(T3, "", "/Goal clear."), "/goal clear");
+}

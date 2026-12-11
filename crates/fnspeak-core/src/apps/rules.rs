@@ -247,7 +247,8 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         let known = p.slash.iter().find(|c| c.write[1..].eq_ignore_ascii_case(name) && position_ok(c.position, ctx));
         return match (known, p.slash_any) {
             (Some(c), _) => Some(finish(&c.write, 1)),
-            (None, _) if path => None,
+            // A written path ("Farrel/Projects") is left as written.
+            (None, _) if path || name.contains('/') => None,
             (None, Some(position)) if position_ok(position, ctx) => Some(finish(&first.to_lowercase(), 1)),
             _ => None,
         };
@@ -304,13 +305,25 @@ fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
         _ => 0,
     };
     let shaped = |w: &str| {
-        w.chars().next().is_some_and(char::is_alphanumeric)
-            && w.chars().any(char::is_alphabetic)
-            && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        w.chars().next().is_some_and(char::is_alphanumeric) && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
     };
-    let part = |j: usize| toks.get(j).filter(|t| t.lead.is_empty() && shaped(&t.word) && !t.is_stop() && t.low() != "slash");
     let said_slash = slash_at(i);
-    let written = toks.get(i).and_then(|t| t.word.strip_prefix('/')).filter(|rest| toks[i].lead.is_empty() && shaped(rest));
+    let written = toks
+        .get(i)
+        .and_then(|t| t.word.strip_prefix('/'))
+        .filter(|rest| toks[i].lead.is_empty() && !rest.ends_with('/') && rest.split('/').all(&shaped));
+    // After a spoken or written first slash a part may be a number
+    // ("/tmp/2026"); without one, numbers are dates ("12 slash 11").
+    let rooted = written.is_some() || said_slash > 0;
+    let part = |j: usize| {
+        toks.get(j).filter(|t| {
+            t.lead.is_empty()
+                && shaped(&t.word)
+                && (rooted || t.word.chars().any(char::is_alphabetic))
+                && !t.is_stop()
+                && t.low() != "slash"
+        })
+    };
     let mut parts: Vec<String> = Vec::new();
     let mut j = i;
     if let Some(rest) = written {
@@ -326,7 +339,6 @@ fn spoken_path(toks: &[Tok], i: usize) -> Option<(usize, String)> {
         let only_first = first.word.chars().skip(1).all(|c| !c.is_uppercase());
         parts.push(if ROOT_FOLDERS.contains(&low.as_str()) && only_first { low } else { first.word.clone() });
     }
-    let rooted = written.is_some() || said_slash > 0;
     if !rooted && !ROOT_FOLDERS.contains(&parts[0].as_str()) {
         return None;
     }

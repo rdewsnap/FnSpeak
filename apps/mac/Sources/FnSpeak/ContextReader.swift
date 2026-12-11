@@ -38,9 +38,9 @@ enum ContextReader {
         (context.textBefore, context.textAfter) = around(text, selection: caret.range)
         // With something selected, the full stop isn't right before what
         // gets replaced; with the caret unsure, it may not be either.
-        if caret.range.length == 0, caret.sure {
-            context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused)
-        }
+        let sureCaret = caret.range.length == 0 && caret.sure ? caret.range.location : nil
+        InsertionMemory.noteKeyDown(field: focused, caret: sureCaret)
+        context.lastInsert = InsertionMemory.lastInsert(appId: context.appId, field: focused, caret: sureCaret)
         context.screenNames = ScreenNames.near(focused)
         return context
     }
@@ -63,16 +63,23 @@ enum ContextReader {
     /// early, splitting "ship|." from its full stop. Its own text up to the
     /// caret (`prefix`, asked for by length) uses the same count, so lining
     /// that up with the value finds where the caret really is. The end of
-    /// one line and the start of the next read the same in that count:
-    /// such a caret is put at the end of the line and marked unsure.
-    static func realign(_ selection: NSRange, in text: NSString, prefix: (Int) -> String?) -> Caret {
+    /// one line and the start of the next read the same in that count;
+    /// `atLineStart` tells them apart (nil when it can't), and failing that
+    /// the caret is put at the end of the line and marked unsure.
+    static func realign(_ selection: NSRange, in text: NSString, prefix: (Int) -> String?,
+                        atLineStart: () -> Bool? = { nil }) -> Caret {
         guard text.rangeOfCharacter(from: .newlines).location != NSNotFound else { return Caret(range: selection, sure: true) }
         func offset(_ location: Int) -> (Int, Bool)? {
             if location == 0 { return (0, true) }
             guard location <= lineUpLimit, let prefix = prefix(location) else { return nil }
             return lineUp(prefix as NSString, with: text)
         }
-        guard let (start, startSure) = offset(selection.location) else { return Caret(range: selection, sure: false) }
+        guard var (start, startSure) = offset(selection.location) else { return Caret(range: selection, sure: false) }
+        if !startSure, let lineStart = atLineStart() {
+            // Past the one break; a second one (an empty line) leaves it unsure.
+            if lineStart { start += 1 }
+            startSure = !lineStart || start >= text.length || !isBreak(text.character(at: start))
+        }
         guard selection.length > 0 else { return Caret(range: NSRange(location: start, length: 0), sure: startSure) }
         guard let (end, endSure) = offset(selection.location + selection.length), end >= start else {
             return Caret(range: NSRange(location: start, length: min(selection.length, max(0, text.length - start))), sure: false)
@@ -80,12 +87,29 @@ enum ContextReader {
         return Caret(range: NSRange(location: start, length: end - start), sure: startSure && endSure)
     }
 
+    private static func isBreak(_ unit: unichar) -> Bool {
+        unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029
+    }
+
+    /// Whether Chromium's caret sits at the start of a paragraph: the step
+    /// back from it in Chromium's own text crosses a paragraph boundary,
+    /// which reads as no text, where at the end of a line it is the last
+    /// character. Nil when the app doesn't say.
+    static func caretAtParagraphStart(in element: AXUIElement) -> Bool? {
+        guard let range = AXCalls.copy(element, "AXSelectedTextMarkerRange").value,
+              CFGetTypeID(range) == AXTextMarkerRangeGetTypeID() else { return nil }
+        let start = AXTextMarkerRangeCopyStartMarker(range as! AXTextMarkerRange)
+        guard let previous = AXCalls.copy(element, "AXPreviousTextMarkerForTextMarker", for: start),
+              let step = AXCalls.copy(element, "AXTextMarkerRangeForUnorderedTextMarkers", for: [previous, start] as CFArray),
+              let text = AXCalls.copy(element, "AXStringForTextMarkerRange", for: step) as? String else { return nil }
+        return text.allSatisfy(\.isNewline)
+    }
+
     /// Where `prefix` ends in `text`, when `text` starts with it give or take
     /// line breaks that `prefix` leaves out, and whether a line break right
     /// there leaves it unsure which side the caret is on. Nil when the two
     /// differ otherwise.
     static func lineUp(_ prefix: NSString, with text: NSString) -> (Int, Bool)? {
-        let isBreak = { (unit: unichar) in unit == 0x0A || unit == 0x0D || unit == 0x2028 || unit == 0x2029 }
         var at = 0
         for index in 0..<prefix.length {
             let unit = prefix.character(at: index)
@@ -188,11 +212,11 @@ enum ContextReader {
         let selection = NSRange(location: max(range.location, 0), length: max(range.length, 0))
         guard let pid = AXCalls.pid(of: element), isChromium(pid: pid),
               let text = text ?? value(of: element).map({ $0 as NSString }) else { return Caret(range: selection, sure: true) }
-        return realign(selection, in: text) { length in
+        return realign(selection, in: text, prefix: { length in
             var range = CFRange(location: 0, length: length)
             guard let param = AXValueCreate(.cfRange, &range) else { return nil }
             return AXCalls.copy(element, kAXStringForRangeParameterizedAttribute, for: param) as? String
-        }
+        }, atLineStart: { caretAtParagraphStart(in: element) })
     }
 
     private static func copy(_ element: AXUIElement, _ name: String) -> CFTypeRef? {

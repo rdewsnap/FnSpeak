@@ -68,6 +68,19 @@ final class CursorFitTests: XCTestCase {
         let text = "Intro.\nWhile I was out.\nNext" as NSString
         let caret = ContextReader.realign(NSRange(location: 22, length: 0), in: text, prefix: chromium(text))
         XCTAssertEqual(caret, ContextReader.Caret(range: NSRange(location: 23, length: 0), sure: false))
+        // When the box can say which side it is on, it is sure.
+        let atEnd = ContextReader.realign(NSRange(location: 22, length: 0), in: text, prefix: chromium(text), atLineStart: { false })
+        XCTAssertEqual(atEnd, ContextReader.Caret(range: NSRange(location: 23, length: 0), sure: true))
+        let atStart = ContextReader.realign(NSRange(location: 22, length: 0), in: text, prefix: chromium(text), atLineStart: { true })
+        XCTAssertEqual(atStart, ContextReader.Caret(range: NSRange(location: 24, length: 0), sure: true))
+        // Review case: "draft notes\n|API endpoints." reads as the start of the line.
+        let notes = "draft notes\nAPI endpoints." as NSString
+        let line = ContextReader.realign(NSRange(location: 11, length: 0), in: notes, prefix: chromium(notes), atLineStart: { true })
+        XCTAssertEqual(ContextReader.around(notes, selection: line.range).0, "draft notes\n")
+        // Before an empty line, past the first break is still unsure.
+        let gap = "One.\n\nTwo." as NSString
+        let empty = ContextReader.realign(NSRange(location: 4, length: 0), in: gap, prefix: chromium(gap), atLineStart: { true })
+        XCTAssertEqual(empty, ContextReader.Caret(range: NSRange(location: 5, length: 0), sure: false))
         // Mid-line it is sure.
         let mid = ContextReader.realign(NSRange(location: 24, length: 0), in: text, prefix: chromium(text))
         XCTAssertEqual(mid, ContextReader.Caret(range: NSRange(location: 26, length: 0), sure: true))
@@ -114,15 +127,39 @@ final class CursorFitTests: XCTestCase {
         let field = AXUIElementCreateApplication(getpid())
         let other = AXUIElementCreateApplication(1)
         let typed = Date()
+        // Typed at 10, so it ends at 26.
+        InsertionMemory.noteKeyDown(field: field, caret: 10)
         InsertionMemory.remember("While I was out.", appId: "com.apple.TextEdit", field: field, at: typed)
         let soon = typed.addingTimeInterval(5)
-        let last = InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: AXUIElementCreateApplication(getpid()), now: soon)
+        let last = InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: AXUIElementCreateApplication(getpid()), caret: 26, now: soon)
         XCTAssertEqual(last?.text, "While I was out.")
         XCTAssertEqual(last?.ageMs, 5_000)
-        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.Notes", field: field, now: soon), "another app")
-        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: other, now: soon), "another field")
-        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: nil, now: soon), "no field to compare")
-        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, now: typed.addingTimeInterval(61)), "too long ago")
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.Notes", field: field, caret: 26, now: soon), "another app")
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: other, caret: 26, now: soon), "another field")
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: nil, caret: 26, now: soon), "no field to compare")
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, caret: 26, now: typed.addingTimeInterval(61)), "too long ago")
+    }
+
+    // Review case: "While I was out. Keep this." typed earlier, the same
+    // words dictated on a later line, then the caret moved back after the
+    // first copy. Only the exact spot the dictation ended counts.
+    func testOnlyTheSpotTheLastDictationEndedCounts() {
+        let field = AXUIElementCreateApplication(getpid())
+        // "While I was out. Keep this.\n" is 28 long; dictated at its end.
+        InsertionMemory.noteKeyDown(field: field, caret: 28)
+        InsertionMemory.remember("While I was out.", appId: "com.apple.TextEdit", field: field)
+        XCTAssertNotNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, caret: 44))
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, caret: 16), "the earlier copy")
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, caret: nil), "caret unsure")
+        // Carried on: the full stop went, the comma and the rest came in.
+        InsertionMemory.noteKeyDown(field: field, caret: 44)
+        InsertionMemory.remember(", I saw a cow.", appId: "com.apple.TextEdit", field: field, deleteBefore: 1)
+        XCTAssertEqual(InsertionMemory.last?.end, 57)
+        // No caret noted for the field: never carried on.
+        InsertionMemory.noteKeyDown(field: field, caret: nil)
+        InsertionMemory.remember("Next.", appId: "com.apple.TextEdit", field: field)
+        XCTAssertNil(InsertionMemory.last?.end)
+        XCTAssertNil(InsertionMemory.lastInsert(appId: "com.apple.TextEdit", field: field, caret: 5))
     }
 
     func testForgetsWhenItCantTellWhereTheTextWent() {
