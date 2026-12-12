@@ -113,3 +113,20 @@ fn a_time_heard_as_dollars_is_typed_as_a_time() {
     // A price stays a price.
     assert_eq!(typed("It costs $345. Budget is $1500."), "It costs $345. Budget is $1500.");
 }
+
+#[test]
+fn a_pause_inside_a_sentence_leaves_no_stray_capital() {
+    // The speech model capitalizes the word after a hesitation; joined back
+    // into the sentence, a small word goes lowercase again.
+    assert_eq!(typed("We're mixing it with... Our own on the server."), "We're mixing it with our own on the server.");
+    assert_eq!(typed("I gave it to... The team yesterday."), "I gave it to the team yesterday.");
+    assert_eq!(typed("It's for... Their launch."), "It's for their launch.");
+}
+
+#[test]
+fn a_pause_inside_a_sentence_keeps_real_capitals() {
+    assert_eq!(typed("Send it to... Sarah tomorrow."), "Send it to Sarah tomorrow.");
+    assert_eq!(typed("We built it with... I think Rust."), "We built it with I think Rust.");
+    assert_eq!(typed("We're mixing it with our own."), "We're mixing it with our own.");
+    assert_eq!(typed("We're mixing it with, our own."), "We're mixing it with, our own.");
+}

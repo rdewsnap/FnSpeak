@@ -226,6 +226,13 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
     drop_pauses(text, "")
 }
 
+/// Words that never need a capital inside a sentence: articles,
+/// conjunctions, pronouns and possessives ("I" aside).
+const SMALL_WORDS: &[&str] = &[
+    "a", "an", "the", "and", "but", "or", "nor", "so", "my", "your", "our", "their", "his", "her", "its", "we", "you", "they", "he",
+    "she", "it", "this", "that", "these", "those", "me", "us", "them", "him",
+];
+
 /// The most words a false start can have.
 const FALSE_START_WORDS: usize = 5;
 /// Verbs that need another verb after them, so a sentence can't stop on
@@ -592,6 +599,21 @@ fn drop_pauses(text: &str, end: &'static str) -> String {
             out.push_str(&text[from..m.start()]);
             out.push_str(stop);
             from = m.end();
+            // Joined back into its sentence, a small word the speech model
+            // capitalized after the pause goes lowercase: "with... Our own"
+            // is "with our own". Names, "I" and the rest keep theirs.
+            if stop.is_empty() && after.starts_with(char::is_whitespace) {
+                let lead = after.len() - after.trim_start().len();
+                let word = after.trim_start().split(|c: char| !c.is_alphanumeric() && c != '\'').next().unwrap_or("");
+                if word.chars().next().is_some_and(char::is_uppercase)
+                    && word.chars().skip(1).all(char::is_lowercase)
+                    && SMALL_WORDS.contains(&word.to_lowercase().as_str())
+                {
+                    out.push_str(&after[..lead]);
+                    out.push_str(&word.to_lowercase());
+                    from = m.end() + lead + word.len();
+                }
+            }
         }
     }
     out.push_str(&text[from..]);
