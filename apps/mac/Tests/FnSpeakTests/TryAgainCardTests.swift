@@ -69,6 +69,41 @@ final class TryAgainCardTests: XCTestCase {
         XCTAssertEqual(ran, ["second", "cancel second"])
     }
 
+    /// Pressed on one card and let go once another has taken its place, on
+    /// the same spot: the click goes nowhere. On the same card it goes
+    /// through to the button as before.
+    func testAPressOnOneCardIsntAClickOnTheNext() throws {
+        _ = NSApplication.shared
+        let first = UUID(), second = UUID()
+        XCTAssertEqual(try press(cards: [first, first]), 1, "same card: handed on")
+        XCTAssertEqual(try press(cards: [first, second]), 0, "replaced: dropped")
+        XCTAssertEqual(try press(cards: [nil, nil]), 1, "no card: handed on")
+    }
+
+    /// Press and release on the pill's window through its own mouse
+    /// handling; `cards` is the card shown at the press, then at the release.
+    /// How many presses were handed on to the buttons.
+    private func press(cards: [UUID?]) throws -> Int {
+        let host = ClickThroughHostingView(rootView: Color.black.frame(width: 200, height: 40))
+        host.frame = NSRect(x: 0, y: 0, width: 200, height: 40)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.orderOut(nil) }
+        host.dragFrame = { CGRect(x: 0, y: 0, width: 200, height: 40) }
+        var shown = cards
+        host.shownCard = { shown.count > 1 ? shown.removeFirst() : shown[0] }
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 100, y: 20), modifierFlags: [], timestamp: 0,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
+        host.mouseDown(with: try mouse(.leftMouseDown))
+        // A release handed on is put back on the queue: take it off again.
+        while NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) != nil {}
+        return host.forwardedPresses
+    }
+
     /// PNGs of the card, new and old, and of the note shown when the audio
     /// wasn't kept. Skipped unless FNSPEAK_RENDER_OUT names a folder.
     func testDrawCards() throws {

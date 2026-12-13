@@ -433,6 +433,7 @@ final class Overlay {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let host = ClickThroughHostingView(rootView: PillView(model: model))
         host.dragFrame = { [weak self] in self?.restingPillFrame ?? .zero }
+        host.shownCard = { [weak self] in self?.model.confirmation?.id }
         host.dragMoved = { [weak self] in self?.dragMoved() }
         host.dragEnded = { [weak self] in self?.dragEnded() }
         panel.contentView = host
@@ -1060,9 +1061,14 @@ final class Overlay {
 }
 
 /// The panel never becomes key, so the first click has to count.
-private final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
     /// Where the resting pill is, top-left origin; empty when it can't be moved.
     var dragFrame: (() -> CGRect)?
+    /// The card on the pill now, if any, so a press on one card is never
+    /// a click on another that took its place before the release.
+    var shownCard: (() -> UUID?)?
+    /// Presses handed on to the buttons under them, for tests.
+    private(set) var forwardedPresses = 0
     var dragMoved: (() -> Void)?
     var dragEnded: (() -> Void)?
 
@@ -1079,13 +1085,18 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
             return super.mouseDown(with: event)
         }
         let start = NSEvent.mouseLocation
+        let pressedCard = shownCard?()
         var dragging = false
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
                 if dragging { break }
+                // Another card took the place of the one pressed: the
+                // click was meant for that one, so it goes nowhere.
+                guard shownCard?() == pressedCard else { return }
                 // Never left the spot: put the release back and let the
                 // button under it have the whole click.
                 NSApp.postEvent(next, atStart: true)
+                forwardedPresses += 1
                 return super.mouseDown(with: event)
             }
             let mouse = NSEvent.mouseLocation
