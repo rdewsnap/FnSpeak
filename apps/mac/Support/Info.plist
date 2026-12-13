@@ -25,13 +25,13 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>FnSpeak uses the microphone while you hold the Fn key to turn your speech into text, and to transcribe meetings you choose to record. Audio is processed on your Mac and never stored.</string>
+    <string>FnSpeak uses the microphone while you hold the Fn key to turn your speech into text, and to transcribe meetings you choose to record. Audio is turned into text on your Mac by default and never stored. If you choose FnSpeak Cloud, dictation audio is sent to FnSpeak's servers instead.</string>
     <key>NSContactsUsageDescription</key>
     <string>FnSpeak uses your contacts to spell names correctly when you dictate and to name the people in your meetings. Your contact list stays on your Mac.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>
-    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. If you turn it on in Settings, it also adds a short summary and a link to a recorded meeting's event. Nothing leaves your Mac.</string>
+    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. If you turn it on in Settings, it also adds a short summary and a link to a recorded meeting's event. Your calendar stays on your Mac.</string>
     <key>NSCalendarsUsageDescription</key>
-    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. They stay on your Mac.</string>
+    <string>FnSpeak learns meeting titles and attendee names from your calendar so it spells them correctly. Your calendar stays on your Mac.</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>FnSpeak records the audio of calls you choose to transcribe, so the other side appears in the meeting notes. It captures sound only, never your screen, and stores no audio.</string>
     <key>NSAppleEventsUsageDescription</key>

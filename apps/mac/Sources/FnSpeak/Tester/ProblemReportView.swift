@@ -8,7 +8,7 @@ import SwiftUI
 /// What the tester build tells the tester it records. Shown once in
 /// onboarding and again wherever Report a Problem is.
 enum TesterNotice {
-    static let onboarding = "This is a tester build. It records your dictations (audio and text) and your meetings on this Mac. When you report a problem, they go into a zip that you send us yourself. Nothing is sent automatically."
+    static let onboarding = "This is a tester build. It records your dictations (audio and text) and your meetings on this Mac. When you report a problem, they go into a zip that you send us yourself. None of it is sent automatically."
     static let report = "Tester build: your dictations (audio and text) and meetings are recorded on this Mac. A report puts them in a zip on your Mac for you to send us. Nothing is uploaded."
 
     private static let shownKey = "tester.noticeShown"

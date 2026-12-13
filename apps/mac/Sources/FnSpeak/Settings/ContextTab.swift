@@ -43,7 +43,10 @@ struct ContextTab: View {
                     .onChange(of: prefs.indexCalendar) { if prefs.indexCalendar { indexer.indexCalendar() } }
                 HStack {
                     Button("Re-index now", action: indexer.indexAll)
-                    Text("Names are matched on this Mac and never uploaded.").font(.callout).foregroundStyle(.secondary)
+                    Text(prefs.usesCloud
+                         ? "Names are kept on this Mac. With FnSpeak Cloud, any that help with a dictation are sent along with it."
+                         : "Names are matched on this Mac and never uploaded.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
 

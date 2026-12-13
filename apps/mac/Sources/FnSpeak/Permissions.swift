@@ -37,7 +37,8 @@ enum Permission: String, CaseIterable, Identifiable {
             if Preferences.shared.usesCloud {
                 return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text and is never kept there. Our providers don't store it or train on it. Help improve FnSpeak, if you turn it on, keeps only the text."
             }
-            return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac, then deleted. It's never sent anywhere."
+            // Shown in onboarding before the mode is picked, so it covers both.
+            return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac, then deleted. If you choose FnSpeak Cloud instead, it's sent to FnSpeak's servers to be turned into text."
             #endif
         case .accessibility:
             return "So FnSpeak can notice the hotkey in any app, type the text where your cursor is, and see which field you're in to match its tone. It never reads password fields."

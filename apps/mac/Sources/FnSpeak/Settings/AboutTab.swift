@@ -19,7 +19,7 @@ struct AboutTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("FnSpeak").font(.title2.bold())
                         Text("Version \(AppInfo.version) (\(AppInfo.build))").foregroundStyle(.secondary)
-                        Text("Dictation that stays on your Mac.").foregroundStyle(.secondary)
+                        Text("Dictation that learns how you talk.").foregroundStyle(.secondary)
                         #if FNSPEAK_TESTER
                         Label("Tester build \(BuildFlavor.commit)", systemImage: "ladybug.fill")
                             .foregroundStyle(Theme.warning)
