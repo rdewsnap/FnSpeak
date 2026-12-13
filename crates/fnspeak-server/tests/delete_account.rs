@@ -104,7 +104,7 @@ async fn deletes_everything_for_the_user_and_nothing_else() {
     // Ada's personal team glossary and snippets.
     let (_, me) = app.get("/v1/me", &ada).await;
     let personal = me["teams"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(app.post(&format!("/v1/teams/{personal}/glossary"), &ada, json!({ "terms": ["Corvane"] })).await.0, StatusCode::CREATED);
+    assert_eq!(app.post(&format!("/v1/teams/{personal}/glossary"), &ada, json!({ "terms": ["Binju"] })).await.0, StatusCode::CREATED);
     assert_eq!(
         app.post(&format!("/v1/teams/{personal}/snippets"), &ada, json!({ "trigger": "my address", "text": "1 Main St" })).await.0,
         StatusCode::CREATED
@@ -256,7 +256,7 @@ async fn a_shared_team_with_only_the_owner_goes_with_the_account() {
     let (status, team) = app.post("/v1/teams", &token, json!({ "name": "Side project" })).await;
     assert_eq!(status, StatusCode::CREATED);
     let team_id = team["id"].as_str().unwrap().to_string();
-    app.post(&format!("/v1/teams/{team_id}/glossary"), &token, json!({ "terms": ["Talvik"] })).await;
+    app.post(&format!("/v1/teams/{team_id}/glossary"), &token, json!({ "terms": ["Midfield"] })).await;
     // A pending invite to someone who never answered.
     let (status, _) = app.post(&format!("/v1/teams/{team_id}/invites"), &token, json!({ "email": "later@example.com" })).await;
     assert_eq!(status, StatusCode::CREATED);
