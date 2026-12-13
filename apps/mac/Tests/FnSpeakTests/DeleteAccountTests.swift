@@ -33,9 +33,24 @@ final class DeleteAccountTests: XCTestCase {
         XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 204, data: Data()), .deleted)
     }
 
-    /// The token is already dead, so there is nothing left to stay signed in to.
-    func testUnauthorizedAlsoSignsOut() {
-        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 401, data: error("unauthorized", "missing or invalid API token")), .deleted)
+    /// The token is already dead, so there is nothing left to stay signed in
+    /// to, but the app can't say the account is gone.
+    func testUnauthorizedSignsOutWithoutSayingDeleted() {
+        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 401, data: error("unauthorized", "missing or invalid API token")),
+                       .signedOut("You're signed out. We couldn't confirm your account was deleted; sign in and try again if it still exists."))
+    }
+
+    /// A captive portal or proxy answering 200 must not sign anyone out.
+    func testOnlyNoContentMeansDeleted() {
+        for status in [200, 201, 202] {
+            XCTAssertEqual(ServerClient.deleteAccountOutcome(status: status, data: Data("<html>Welcome to the hotel wifi</html>".utf8)),
+                           .failed(ServerClient.deleteAccountFallback))
+        }
+    }
+
+    func testPayingForATeamShowsTheServersMessage() {
+        let message = "You pay for a team that has other members. Cancel the team plan or have someone else take over billing before deleting your account."
+        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 409, data: error("team_billing", message)), .failed(message))
     }
 
     func testATeamWithMembersShowsTheServersMessage() {
@@ -65,8 +80,14 @@ final class DeleteAccountTests: XCTestCase {
         XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 400, data: Data()), plain)
     }
 
+    /// A 400 would mean the app sent the wrong body; its wording is about the API, not for people.
+    func testABadRequestGetsThePlainMessage() {
+        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 400, data: error("bad_request", "to delete this account, send no body")),
+                       .failed(ServerClient.deleteAccountFallback))
+    }
+
     func testAServerMessageIsCapitalized() {
-        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 400, data: error("bad_request", "send no body")), .failed("Send no body"))
+        XCTAssertEqual(ServerClient.deleteAccountOutcome(status: 409, data: error("conflict", "remove the others first")), .failed("Remove the others first"))
     }
 
     func testTheSheetSaysWhatHappens() {

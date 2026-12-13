@@ -6,6 +6,9 @@ mod common;
 use axum::http::StatusCode;
 use common::{team_with_member, TestApp};
 use fnspeak_server::args;
+use fnspeak_server::auth::delete_account;
+use fnspeak_server::db::Backend;
+use fnspeak_server::error::ApiError;
 use serde_json::{json, Value};
 
 const CONFIRM: &str = "delete my account";
@@ -56,6 +59,19 @@ async fn rows_for(app: &TestApp, user: &str, email: &str) -> Vec<(&'static str, 
     out
 }
 
+/// Rows in the SQLite search indexes that match the word only Ada's note
+/// and meeting use. MATCH reads the index itself, not the notes table, so a
+/// row whose trigger didn't fire would still show. Postgres keeps its search
+/// columns in the rows, so there is nothing separate to check there.
+async fn fts_hits(app: &TestApp) -> (i64, i64) {
+    if app.state.db.backend() != Backend::Sqlite {
+        return (0, 0);
+    }
+    let notes = count(app, "SELECT COUNT(*) FROM notes_fts WHERE notes_fts MATCH $1", "zanzibarquux").await;
+    let meetings = count(app, "SELECT COUNT(*) FROM meetings_fts WHERE meetings_fts MATCH $1", "zanzibarquux").await;
+    (notes, meetings)
+}
+
 fn all_zero(rows: &[(&str, i64)]) -> bool {
     rows.iter().all(|(_, n)| *n == 0)
 }
@@ -92,6 +108,16 @@ async fn deletes_everything_for_the_user_and_nothing_else() {
     // An unused sign-in link for Ada.
     app.call("POST", "/v1/auth/magic-link", None, Some(json!({ "email": "ada@example.com" }))).await;
 
+    // Words only Ada's note and meeting have, to find them in the search index.
+    let n = id();
+    let mut marked = note(&n, "Zanzibarquux");
+    marked["body_md"] = json!("zanzibarquux");
+    assert_eq!(app.put(&format!("/v1/notes/{n}"), &ada, marked).await.0, StatusCode::OK);
+    assert_eq!(app.put(&format!("/v1/meetings/{}", id()), &ada, meeting("Zanzibarquux sync")).await.0, StatusCode::OK);
+    if app.state.db.backend() == Backend::Sqlite {
+        assert_eq!(fts_hits(&app).await, (1, 1));
+    }
+
     let before_bo = rows_for(&app, &bo_id, "bo@example.com").await;
     assert!(!all_zero(&rows_for(&app, &ada_id, "ada@example.com").await));
 
@@ -116,10 +142,8 @@ async fn deletes_everything_for_the_user_and_nothing_else() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"]["code"], "unauthorized");
 
-    // Search finds none of Ada's notes from Bo's side, and Bo's own still work.
-    let (status, hits) = app.get("/v1/search?q=pgvector", &bo).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(hits["results"].as_array().unwrap().len(), 1);
+    // Nothing of Ada's is left in the search index.
+    assert_eq!(fts_hits(&app).await, (0, 0));
 
     // Signing in again starts a fresh account.
     let again = app.sign_in("ada@example.com").await;
@@ -240,4 +264,69 @@ async fn a_shared_team_with_only_the_owner_goes_with_the_account() {
     assert_eq!(count(&app, "SELECT COUNT(*) FROM glossary_terms WHERE team_id = $1", &team_id).await, 0);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM invites WHERE team_id = $1", &team_id).await, 0);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM notes WHERE id = $1", &n).await, 0);
+}
+
+/// The check before the transaction passed, then someone joined: the
+/// transaction itself must refuse, and leave everything in place.
+#[tokio::test]
+async fn someone_joining_after_the_check_stops_the_delete() {
+    let app = TestApp::new().await;
+    let owner = app.sign_in("late@example.com").await;
+    let owner_id = user_id(&app, &owner).await;
+    let joiner = app.sign_in("joiner@example.com").await;
+    let (status, team) = app.post("/v1/teams", &owner, json!({ "name": "Racing" })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let team_id = team["id"].as_str().unwrap().to_string();
+    fill(&app, &owner).await;
+
+    // The handler's check would pass here: the owner is alone. Then the
+    // invite is accepted before the delete runs.
+    assert_eq!(app.post(&format!("/v1/teams/{team_id}/invites"), &owner, json!({ "email": "joiner@example.com" })).await.0, StatusCode::CREATED);
+    let invite = app.last_token_for("joiner@example.com", "/v1/invites/");
+    assert_eq!(app.post(&format!("/v1/invites/{invite}/accept"), &joiner, json!({})).await.0, StatusCode::OK);
+    let before = rows_for(&app, &owner_id, "late@example.com").await;
+
+    let result = delete_account(&app.state.db, &owner_id, "late@example.com").await;
+    assert!(matches!(result, Err(ApiError::TeamHasMembers)), "{result:?}");
+    assert_eq!(rows_for(&app, &owner_id, "late@example.com").await, before);
+    assert_eq!(app.get("/v1/me", &owner).await.0, StatusCode::OK);
+    assert_eq!(app.get(&format!("/v1/teams/{team_id}"), &joiner).await.0, StatusCode::OK);
+}
+
+/// A user already gone (another request deleted them first) rolls the whole
+/// thing back, so nothing keyed to the email is touched either.
+#[tokio::test]
+async fn a_user_who_is_already_gone_changes_nothing() {
+    let app = TestApp::new().await;
+    app.call("POST", "/v1/auth/magic-link", None, Some(json!({ "email": "ghost@example.com" }))).await;
+    let links = || count(&app, "SELECT COUNT(*) FROM login_tokens WHERE email = $1", "ghost@example.com");
+    assert_eq!(links().await, 1);
+    let result = delete_account(&app.state.db, &id(), "ghost@example.com").await;
+    assert!(matches!(result, Err(ApiError::Unauthorized)), "{result:?}");
+    assert_eq!(links().await, 1);
+}
+
+/// An invite the user accepted names the address it was sent to. The server
+/// only lets the invited address accept, but a row can still differ from the
+/// account's email (written before a rule change, or by hand), so it goes with
+/// the account by `accepted_by` too.
+#[tokio::test]
+async fn invites_the_user_accepted_are_deleted() {
+    let app = TestApp::new().await;
+    let (owner, member, team_id) = team_with_member(&app, "lead@example.com", "dev@example.com").await;
+    let owner_id = user_id(&app, &owner).await;
+    let member_id = user_id(&app, &member).await;
+    app.state
+        .db
+        .execute(
+            "INSERT INTO invites (id, team_id, email, role, token_hash, invited_by, created_at, expires_at, accepted_at, accepted_by)
+             VALUES ($1, $2, $3, 'member', $4, $5, 1, 2, 1, $6)",
+            args![id(), &team_id, "dev.alias@example.com", id(), &owner_id, &member_id],
+        )
+        .await
+        .unwrap();
+
+    let (status, _) = app.call("DELETE", "/v1/me", Some(&member), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM invites WHERE email = $1", "dev.alias@example.com").await, 0);
 }

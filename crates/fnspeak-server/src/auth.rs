@@ -19,7 +19,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::args;
-use crate::db::{new_id, now_ms, Batch, Db};
+use crate::db::{new_id, now_ms, Batch, Db, DbError};
 use crate::error::{ApiError, ApiResult};
 use crate::mail::Mail;
 use crate::AppState;
@@ -382,12 +382,34 @@ pub async fn delete_me(State(state): State<AppState>, user: AuthUser, body: axum
     if blocks_deletion(&state.db, &user.user_id).await? {
         return Err(ApiError::TeamHasMembers);
     }
-    let id = &user.user_id;
-    // Teams the user belongs to or created that have nobody else in them.
+    delete_account(&state.db, &user.user_id, &user.email).await?;
+    tracing::info!(user_id = %user.user_id, "account deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The transaction behind `DELETE /v1/me`, after the confirmation and the
+/// first [`blocks_deletion`] check. It checks again inside the transaction,
+/// since someone may have joined a team in between. Returns
+/// [`ApiError::Unauthorized`] if the user is already gone, having changed
+/// nothing.
+pub async fn delete_account(db: &Db, id: &str, email: &str) -> ApiResult<()> {
+    // Teams the user belongs to or created.
+    let mine = "(created_by = $1 OR id IN (SELECT team_id FROM memberships WHERE user_id = $1))";
+    // ...that have nobody else in them.
     let only_me = "NOT EXISTS (SELECT 1 FROM memberships o WHERE o.team_id = teams.id AND o.user_id <> $1)";
     let mut batch = Batch::default();
+    // Postgres runs requests side by side, and each statement below sees
+    // what others committed before it began. Locking the user's teams first
+    // makes anyone joining one wait (adding a membership locks its team for
+    // the foreign key) until this commits or rolls back, so the check below
+    // and the deletes after it see the same members. SQLite has one
+    // connection, so nothing runs in between there.
+    #[cfg(feature = "postgres")]
+    if db.backend() == crate::db::Backend::Postgres {
+        batch.push(format!("SELECT id FROM teams WHERE {mine} FOR UPDATE"), args![id]);
+    }
     batch
-        // If someone joined a blocking team since the check above, this
+        // If someone joined a blocking team since the first check, this
         // breaks the role CHECK constraint and the whole transaction rolls
         // back, rather than leaving that team with no owner.
         .push(
@@ -399,12 +421,7 @@ pub async fn delete_me(State(state): State<AppState>, user: AuthUser, body: axum
         )
         // Cascades to their memberships, glossary, snippets and invites;
         // notes shared with them fall back to private.
-        .push(
-            format!(
-                "DELETE FROM teams WHERE (created_by = $1 OR id IN (SELECT team_id FROM memberships WHERE user_id = $1)) AND {only_me}"
-            ),
-            args![id],
-        )
+        .push(format!("DELETE FROM teams WHERE {mine} AND {only_me}"), args![id])
         // A team the user created but others now run passes to one of them,
         // owners first.
         .push(
@@ -414,25 +431,23 @@ pub async fn delete_me(State(state): State<AppState>, user: AuthUser, body: axum
              ) WHERE created_by = $1",
             args![id],
         )
-        // Invites the user sent or was sent, and unused sign-in links.
-        .push("DELETE FROM invites WHERE invited_by = $1 OR email = $2", args![id, &user.email])
-        .push("UPDATE invites SET accepted_by = NULL WHERE accepted_by = $1", args![id])
-        .push("DELETE FROM login_tokens WHERE email = $1", args![&user.email])
+        // Invites the user sent, was sent or accepted (an accepted one keeps
+        // the address it went to), and unused sign-in links.
+        .push("DELETE FROM invites WHERE invited_by = $1 OR accepted_by = $1 OR email = $2", args![id, email])
+        .push("DELETE FROM login_tokens WHERE email = $1", args![email])
         // Cascades to API tokens, memberships, notes, meetings and their
         // segments, and word pack choices. Glossary terms and snippets the
         // user added to teams that stay keep their text but lose the name.
         .push("DELETE FROM users WHERE id = $1", args![id]);
-    let changed = match state.db.transaction(batch.0).await {
-        Ok(changed) => changed,
-        Err(_) if blocks_deletion(&state.db, id).await? => return Err(ApiError::TeamHasMembers),
-        Err(e) => return Err(e.into()),
-    };
-    if changed.last() != Some(&1) {
-        // Deleted by another request in the meantime.
-        return Err(ApiError::Unauthorized);
+    // No user row means another request deleted them first: roll back, so
+    // nothing keyed only to the email is touched.
+    let last = batch.0.len() - 1;
+    match db.transaction_requiring(batch.0, &[last]).await {
+        Ok(_) => Ok(()),
+        Err(DbError::NothingChanged(_)) => Err(ApiError::Unauthorized),
+        Err(_) if blocks_deletion(db, id).await? => Err(ApiError::TeamHasMembers),
+        Err(e) => Err(e.into()),
     }
-    tracing::info!(user_id = %id, "account deleted");
-    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn user_teams(db: &Db, user_id: &str) -> ApiResult<Vec<Value>> {

@@ -25,6 +25,10 @@ pub enum DbError {
     #[cfg(feature = "postgres")]
     #[error("migration: {0}")]
     Migrate(#[from] sqlx_core::migrate::MigrateError),
+    /// A statement passed to [`Db::transaction_requiring`] changed no rows,
+    /// so the transaction was rolled back.
+    #[error("statement {0} changed no rows")]
+    NothingChanged(usize),
     #[error("{0}")]
     Other(String),
 }
@@ -224,10 +228,18 @@ impl Db {
 
     /// Run statements in one transaction; returns rows changed per statement.
     pub async fn transaction(&self, stmts: Vec<(String, Vec<Value>)>) -> DbResult<Vec<u64>> {
+        self.transaction_requiring(stmts, &[]).await
+    }
+
+    /// Like [`Db::transaction`], but if any statement whose index is in
+    /// `must_change` changes no rows, roll everything back and return
+    /// [`DbError::NothingChanged`] before committing.
+    pub async fn transaction_requiring(&self, stmts: Vec<(String, Vec<Value>)>, must_change: &[usize]) -> DbResult<Vec<u64>> {
+        let must_change = must_change.to_vec();
         match &*self.inner {
-            Inner::Sqlite(db) => db.transaction(stmts).await,
+            Inner::Sqlite(db) => db.transaction(stmts, must_change).await,
             #[cfg(feature = "postgres")]
-            Inner::Postgres(db) => db.transaction(stmts).await,
+            Inner::Postgres(db) => db.transaction(stmts, must_change).await,
         }
     }
 }

@@ -55,12 +55,16 @@ impl Postgres {
         rows.iter().map(decode).collect()
     }
 
-    pub async fn transaction(&self, stmts: Vec<(String, Vec<Value>)>) -> DbResult<Vec<u64>> {
+    pub async fn transaction(&self, stmts: Vec<(String, Vec<Value>)>, must_change: Vec<usize>) -> DbResult<Vec<u64>> {
+        // Dropping `tx` without committing rolls it back.
         let mut tx = self.pool.begin().await?;
         let mut changed = Vec::with_capacity(stmts.len());
-        for (sql, args) in stmts {
-            let result = bind(sqlx::query(AssertSqlSafe(sql)), args).execute(&mut *tx).await?;
-            changed.push(result.rows_affected());
+        for (i, (sql, args)) in stmts.into_iter().enumerate() {
+            let n = bind(sqlx::query(AssertSqlSafe(sql)), args).execute(&mut *tx).await?.rows_affected();
+            if n == 0 && must_change.contains(&i) {
+                return Err(super::DbError::NothingChanged(i));
+            }
+            changed.push(n);
         }
         tx.commit().await?;
         Ok(changed)

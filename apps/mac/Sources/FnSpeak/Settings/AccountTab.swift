@@ -133,6 +133,10 @@ struct AccountTab: View {
             }
             HStack {
                 Spacer()
+                if account.deletingAccount {
+                    ProgressView().controlSize(.small)
+                    Text("Deleting your account…").font(.callout).foregroundStyle(.secondary)
+                }
                 Button("Delete account…", role: .destructive) { confirmingDelete = true }
                     .buttonStyle(KitButtonStyle(kind: .destructive, size: .small))
             }

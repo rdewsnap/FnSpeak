@@ -95,8 +95,11 @@ struct ServerClient {
 
     /// What deleting the account came to.
     enum DeleteAccountOutcome: Equatable {
-        /// Gone, or the token was already dead: sign out here.
+        /// Gone (204): sign out here.
         case deleted
+        /// The token no longer works (401), so sign out here, but the
+        /// account may not be gone. The message says so.
+        case signedOut(String)
         /// Nothing was deleted. The message says why, in words for the user.
         case failed(String)
     }
@@ -120,14 +123,18 @@ struct ServerClient {
 
     static let deleteAccountFallback = "Couldn't delete your account. Try again in a few minutes."
 
-    /// 401 counts as deleted: the token no longer works, so there is no
-    /// account left to stay signed in to. A server from before account
-    /// deletion has no such route. Otherwise the server's own message,
-    /// unless it's an internal error.
+    /// Only 204 means deleted: a captive portal or proxy can answer 200.
+    /// A 401 means the token no longer works, so there is nothing to stay
+    /// signed in to, but not that the account is gone. A server from before
+    /// account deletion has no such route. A 400 would be the app's own
+    /// mistake, in API words. Otherwise the server's own message, unless
+    /// it's an internal error.
     static func deleteAccountOutcome(status: Int, data: Data) -> DeleteAccountOutcome {
         switch status {
-        case 200..<300, 401: return .deleted
+        case 204: return .deleted
+        case 401: return .signedOut("You're signed out. We couldn't confirm your account was deleted; sign in and try again if it still exists.")
         case 404, 405: return .failed("This server doesn't support deleting accounts yet.")
+        case 200..<300, 400: return .failed(deleteAccountFallback)
         default: break
         }
         struct Envelope: Decodable {

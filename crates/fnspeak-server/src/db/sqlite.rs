@@ -76,14 +76,19 @@ impl Sqlite {
         .await
     }
 
-    pub async fn transaction(&self, stmts: Vec<(String, Vec<Value>)>) -> DbResult<Vec<u64>> {
+    pub async fn transaction(&self, stmts: Vec<(String, Vec<Value>)>, must_change: Vec<usize>) -> DbResult<Vec<u64>> {
         self.with_conn(move |conn| {
+            // Dropping `tx` without committing rolls it back.
             let tx = conn.transaction()?;
             let mut changed = Vec::with_capacity(stmts.len());
-            for (sql, args) in &stmts {
+            for (i, (sql, args)) in stmts.iter().enumerate() {
                 let mut stmt = tx.prepare_cached(&numbered_params(sql))?;
                 bind(&mut stmt, args)?;
-                changed.push(stmt.raw_execute()? as u64);
+                let n = stmt.raw_execute()? as u64;
+                if n == 0 && must_change.contains(&i) {
+                    return Err(DbError::NothingChanged(i));
+                }
+                changed.push(n);
             }
             tx.commit()?;
             Ok(changed)

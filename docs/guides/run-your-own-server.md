@@ -63,6 +63,8 @@ Without SMTP the server prints sign-in links in its log, which is fine for tryin
 docker compose -f deploy/docker-compose.yml logs -f server
 ```
 
+Those log lines include each person's email address, and deleting an account doesn't remove them, so clear old logs yourself if that matters.
+
 For a team, fill in the SMTP values in `deploy/.env`:
 
 ```
