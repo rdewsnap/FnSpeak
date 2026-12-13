@@ -539,8 +539,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !self.meetings.isRecording, self.prefs.overlayPosition != "hidden" else {
                 return self.overlay.show(.error(DictationSafetyNet.Words.useMenu))
             }
-            self.overlay.confirm(.init(heading: heading, question: "Try again?", action: "Try again", symbol: "arrow.clockwise", cancel: "Not now"),
-                                 timeout: 20, action: tryAgain)
+            // One line, gone in a few seconds; it stays in the menu for a day.
+            self.overlay.confirm(.tryAgain(heading), timeout: Overlay.Confirmation.briefLifetime, action: tryAgain)
             self.overlay.show(.hidden)
         }
         safetyNet.run = { [weak self] in self?.dictateAgain($0) }

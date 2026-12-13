@@ -243,6 +243,18 @@ final class Overlay {
         let action: String
         var symbol = "record.circle"
         var cancel = "Cancel"
+        /// One line: `heading` and a small `action` button, nothing else.
+        /// Esc or a click anywhere else puts it away. For notes that matter
+        /// less than a question, like a dictation that didn't come through.
+        var brief = false
+
+        /// The one-line card offering to try a dictation again.
+        static func tryAgain(_ heading: String) -> Confirmation {
+            Confirmation(heading: heading, question: "", action: "Try again", symbol: "arrow.clockwise", cancel: "", brief: true)
+        }
+
+        /// How long the one-line card stays when nobody touches it.
+        static let briefLifetime: TimeInterval = 4
     }
 
     /// "Meeting over?", asked on the pill while a meeting records and has
@@ -793,6 +805,40 @@ final class Overlay {
         model.confirmation = confirmation
         refreshIdle()
         expire(token, after: timeout)
+        if confirmation.brief { watchForDismissal() }
+    }
+
+    /// Watching for Esc and clicks away while a brief card is up.
+    private var dismissMonitors: [Any] = []
+
+    /// Esc, or a click anywhere but the card, puts a brief card away. The
+    /// card never takes focus, so Esc is seen through a global monitor,
+    /// which only hears keys while FnSpeak has Accessibility; without it
+    /// the card still goes on its own.
+    private func watchForDismissal() {
+        stopWatchingForDismissal()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let escape: UInt16 = 53
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks.union(.keyDown), handler: { [weak self] event in
+            guard event.type != .keyDown || event.keyCode == escape else { return }
+            self?.endConfirmation()
+        }) { dismissMonitors.append(global) }
+        // Clicks in FnSpeak's own windows, and Esc while one of them has focus.
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown), handler: { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                guard event.keyCode == escape else { return event }
+                self.endConfirmation()
+                return event
+            }
+            if event.window !== self.panel { self.endConfirmation() }
+            return event
+        }) { dismissMonitors.append(local) }
+    }
+
+    private func stopWatchingForDismissal() {
+        dismissMonitors.forEach(NSEvent.removeMonitor)
+        dismissMonitors = []
     }
 
     private func expire(_ token: Int, after delay: TimeInterval) {
@@ -807,6 +853,7 @@ final class Overlay {
     /// Stop asking, if anything was being asked.
     func endConfirmation() {
         confirmToken += 1
+        stopWatchingForDismissal()
         model.confirmAction = nil
         model.cancelConfirmation = nil
         guard model.confirmation != nil else { return }
@@ -1295,7 +1342,53 @@ private struct PillView: View {
 
     /// The idle pill asking before it goes ahead: the reason on top, then
     /// the question with Cancel beside the button that does it.
+    @ViewBuilder
     private func confirmPill(_ confirmation: Overlay.Confirmation) -> some View {
+        if confirmation.brief {
+            briefPill(confirmation)
+        } else {
+            twoLineConfirmPill(confirmation)
+        }
+    }
+
+    /// The one-line card: what happened, and a small button to do something
+    /// about it. The size and shape of the pill's other notes.
+    private func briefPill(_ confirmation: Overlay.Confirmation) -> some View {
+        let scale = model.scale
+        let shape = Capsule()
+        return HStack(spacing: 8 * scale) {
+            Text(confirmation.heading).lineLimit(1).fixedSize()
+            Button { model.confirmAction?() } label: {
+                HStack(spacing: 4 * scale) {
+                    Image(systemName: confirmation.symbol)
+                        .font(.system(size: 10 * scale, weight: .semibold))
+                    Text(confirmation.action).lineLimit(1).fixedSize()
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 8 * scale)
+                .padding(.vertical, 3 * scale)
+                .background(Capsule().fill(Color.white))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            // Its capsule reaches into the pill's padding rather than making
+            // the pill taller.
+            .padding(.vertical, -3 * scale)
+            .padding(.trailing, -7 * scale)
+        }
+        .font(.system(size: 12 * scale, weight: .medium))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14 * scale)
+        .padding(.vertical, 8 * scale)
+        .background(shape.fill(Color.black))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .contentShape(shape)
+        .reportsPillFrame()
+        .padding(Overlay.edgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
+    }
+
+    private func twoLineConfirmPill(_ confirmation: Overlay.Confirmation) -> some View {
         let scale = model.scale
         return twoLinePill {
             // As tall as the meeting prompt's heading with its close button.
