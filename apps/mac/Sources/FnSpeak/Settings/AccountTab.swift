@@ -195,7 +195,7 @@ struct AccountTab: View {
     /// uploads are a separate thing, described with Sync.
     static let cloudPrivacyLine = "FnSpeak Cloud doesn't save your dictations or use them for training unless you turn on Help improve FnSpeak."
 
-    static let improvementExplanation = "When this is on, FnSpeak keeps the text of your Cloud dictations (what it heard, the final text, the style and the app's name) to improve FnSpeak, never the audio. Turning it off deletes what was kept, and so does deleting your account."
+    static let improvementExplanation = "When this is on, FnSpeak keeps the text of your Cloud dictations (what it heard, the final text, the style and the app's name) to improve FnSpeak, never the audio. Shared text is kept for 12 months, then deleted. Turning it off deletes what was kept, and so does deleting your account."
 
     // MARK: - Privacy
 
