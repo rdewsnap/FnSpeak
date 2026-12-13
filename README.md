@@ -4,7 +4,7 @@ Dictation for macOS that runs on your Mac and learns how you talk.
 
 I tried one of the paid dictation apps, loved what it did to my rambling, and couldn't justify a subscription for something my laptop can clearly do itself. So I built the one I wanted. Hold Fn, talk, let go. It drops the ums, fixes "send it to Sam, sorry, Priya", and spells my company's name right because I corrected it once and it remembered.
 
-Speech-to-text never leaves your machine. On most Apple Silicon Macs the cleanup model runs locally too. No account needed. Open source under the AGPL.
+By default speech-to-text runs on your Mac, and on most Apple Silicon Macs the cleanup model does too. No account needed. FnSpeak Cloud is optional: if you choose it, your audio goes to FnSpeak's servers to be transcribed and cleaned up. Open source under the AGPL.
 
 ## What it does
 
@@ -104,7 +104,7 @@ For testing, `FNSPEAK_DATA_DIR` runs FnSpeak on another data folder: its setting
 
 Audio goes to Whisper (whisper.cpp), with your vocabulary passed in as a prompt. A rule-based filter strips um/uh, `I-I`, `the the`. Misheard names get matched by sound against your vocabulary (`PG vector` → `pgvector`). Commands and symbols for the app you're in are written by fixed rules, so they work with cleanup off. Then a small language model handles the judgment calls: `like`, `you know`, restarts, and corrections that reach back a few sentences. Last, a guardrail rejects any rewrite that adds words you didn't say, or that drops, spells out or invents a command or symbol. A dictation that's already clean, with no fillers, corrections or lists in it, skips the model altogether, which is most of them and saves about half the wait.
 
-The cleanup model runs through llama.cpp as a sidecar on localhost. If your Mac can't run it comfortably you can point it at your own API key (Anthropic, Groq, anything OpenAI-compatible), or turn it off and just get the rule-based cleanup, which is instant. In cloud mode only text is sent, never audio, and dictations with no self-corrections go to a cheaper model. Locally you can do the same: drop a second, smaller GGUF into the models folder and pick it under Settings → Advanced → Fast model. FnSpeak also keeps the local model warm while idle so the first dictation after a break isn't slower.
+The cleanup model runs through llama.cpp as a sidecar on localhost. If your Mac can't run it comfortably you can point it at your own API key (Anthropic, Groq, anything OpenAI-compatible), or turn it off and just get the rule-based cleanup, which is instant. With your own key only text is sent, never audio (FnSpeak Cloud is different: it takes the audio and does both steps), and dictations with no self-corrections go to a cheaper model. Locally you can do the same: drop a second, smaller GGUF into the models folder and pick it under Settings → Advanced → Fast model. FnSpeak also keeps the local model warm while idle so the first dictation after a break isn't slower.
 
 ## Is it any good?
 
@@ -128,7 +128,7 @@ Or for Claude Code: `claude mcp add fnspeak -- /Applications/FnSpeak.app/Content
 
 ## Sync and teams
 
-Everything above works with no account. If you want your notes on two Macs, a shared glossary with your team, or cleanup without running a model or managing a key, the app can sign in to a server. The server is in this repo (`crates/fnspeak-server`), one binary, SQLite or Postgres, docker compose in `deploy/`. Run your own or use mine once it's up. Either way audio never leaves your Mac; the server only sees text you choose to sync.
+Everything above works with no account. If you want your notes on two Macs, a shared glossary with your team, or cleanup without running a model or managing a key, the app can sign in to a server. The server is in this repo (`crates/fnspeak-server`), one binary, SQLite or Postgres, docker compose in `deploy/`. Run your own or use mine once it's up. Syncing sends only the text you choose to sync. The one thing that sends audio is FnSpeak Cloud, if you pick it for speech and cleanup: then each dictation's audio goes to FnSpeak's servers to be transcribed and cleaned up.
 
 Signed in, word packs (the lists of names in `wordpacks/`, like the apps on your phone) can be switched on or off separately for your Mac, iPhone and PC: Vocabulary shows a checkbox for each pack on each, and the choices follow you to every device. Signed out, each device has its own switches, as before.
 
