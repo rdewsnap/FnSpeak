@@ -93,6 +93,64 @@ struct ServerClient {
         return link.url
     }
 
+    /// What deleting the account came to.
+    enum DeleteAccountOutcome: Equatable {
+        /// Gone (204): sign out here.
+        case deleted
+        /// The token no longer works (401), so sign out here, but the
+        /// account may not be gone. The message says so.
+        case signedOut(String)
+        /// Nothing was deleted. The message says why, in words for the user.
+        case failed(String)
+    }
+
+    /// `DELETE /v1/me` with the confirmation the server asks for.
+    func deleteAccountRequest() throws -> URLRequest {
+        try prepared("DELETE", "me", query: [:], body: ["confirm": "delete my account"], authorized: true)
+    }
+
+    /// Delete the account and everything the server keeps for it.
+    func deleteAccount() async -> DeleteAccountOutcome {
+        do {
+            let (data, response) = try await Self.session.data(for: deleteAccountRequest())
+            return Self.deleteAccountOutcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+        } catch let error as URLError {
+            return .failed(ServerError.network(error).errorDescription ?? Self.deleteAccountFallback)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    static let deleteAccountFallback = "Couldn't delete your account. Try again in a few minutes."
+
+    /// Only 204 means deleted: a captive portal or proxy can answer 200.
+    /// A 401 means the token no longer works, so there is nothing to stay
+    /// signed in to, but not that the account is gone. A server from before
+    /// account deletion has no such route. A 400 would be the app's own
+    /// mistake, in API words. Otherwise the server's own message, unless
+    /// it's an internal error.
+    static func deleteAccountOutcome(status: Int, data: Data) -> DeleteAccountOutcome {
+        switch status {
+        case 204: return .deleted
+        case 401: return .signedOut("You're signed out. We couldn't confirm your account was deleted; sign in and try again if it still exists.")
+        case 404, 405: return .failed("This server doesn't support deleting accounts yet.")
+        case 200..<300, 400: return .failed(deleteAccountFallback)
+        default: break
+        }
+        struct Envelope: Decodable {
+            struct Body: Decodable {
+                let code: String?
+                let message: String?
+            }
+            let error: Body
+        }
+        guard let body = (try? decoder.decode(Envelope.self, from: data))?.error,
+              body.code != "internal",
+              let message = body.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty
+        else { return .failed(deleteAccountFallback) }
+        return .failed(message.prefix(1).uppercased() + message.dropFirst())
+    }
+
     func revokeToken(id: String) async throws {
         try await sendEmpty("DELETE", "tokens/\(id)")
     }

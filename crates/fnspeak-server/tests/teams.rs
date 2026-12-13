@@ -91,3 +91,36 @@ async fn last_owner_cant_leave() {
     let (status, _) = app.call("DELETE", &format!("/v1/teams/{team_id}/members/{member_id}"), Some(&member), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn a_team_always_keeps_one_owner() {
+    let app = TestApp::new().await;
+    let (owner, member, team_id) = team_with_member(&app, "keep@example.com", "co@example.com").await;
+    let id_of = |v: &serde_json::Value| v["user"]["id"].as_str().unwrap().to_string();
+    let owner_id = id_of(&app.get("/v1/me", &owner).await.1);
+    let member_id = id_of(&app.get("/v1/me", &member).await.1);
+    let path = |id: &str| format!("/v1/teams/{team_id}/members/{id}");
+    let set = |id: String, role: &'static str| {
+        let path = path(&id);
+        let owner = owner.clone();
+        let app = &app;
+        async move { app.call("PATCH", &path, Some(&owner), Some(json!({ "role": role }))).await.0 }
+    };
+
+    // The only owner can't step down, and a non-member is a 404.
+    assert_eq!(set(owner_id.clone(), "admin").await, StatusCode::BAD_REQUEST);
+    assert_eq!(set("nobody".into(), "admin").await, StatusCode::NOT_FOUND);
+    // With a co-owner, one can step down, and then the other can't leave.
+    assert_eq!(set(member_id.clone(), "owner").await, StatusCode::NO_CONTENT);
+    assert_eq!(set(owner_id.clone(), "member").await, StatusCode::NO_CONTENT);
+    let (status, _) = app.call("DELETE", &path(&member_id), Some(&member), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Promoting is always fine, and then the first owner may leave.
+    let (status, _) = app.call("PATCH", &path(&owner_id), Some(&member), Some(json!({ "role": "owner" }))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app.call("DELETE", &path(&owner_id), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, team) = app.get(&format!("/v1/teams/{team_id}"), &member).await;
+    assert_eq!(team["members"].as_array().unwrap().len(), 1);
+    assert_eq!(team["members"][0]["role"], "owner");
+}

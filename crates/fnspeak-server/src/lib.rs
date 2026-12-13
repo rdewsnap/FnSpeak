@@ -63,7 +63,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/providers", get(google::providers))
         .route("/v1/auth/google", get(google::start))
         .route("/v1/auth/google/callback", get(google::callback))
-        .route("/v1/me", get(auth::me))
+        .route("/v1/me", get(auth::me).delete(auth::delete_me))
         .route("/v1/tokens", get(auth::list_tokens).post(auth::create_token))
         .route("/v1/tokens/{id}", delete(auth::delete_token))
         .route("/v1/teams", get(teams::list).post(teams::create))

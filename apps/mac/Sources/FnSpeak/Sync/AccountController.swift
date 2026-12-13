@@ -30,6 +30,8 @@ final class AccountController: ObservableObject {
     /// The server can sign people in with Google.
     @Published private(set) var offersGoogle = false
     @Published private(set) var busy = false
+    /// A delete-account request is on its way.
+    @Published private(set) var deletingAccount = false
     @Published var error: String?
     @Published var notice: String?
 
@@ -244,8 +246,10 @@ final class AccountController: ObservableObject {
         NotificationCenter.default.post(name: .accountChanged, object: self)
     }
 
-    func signOut() {
-        let client = self.client
+    /// `revokeOnServer` is false when the server has already dropped the
+    /// token, as after deleting the account.
+    func signOut(revokeOnServer: Bool = true) {
+        let client = revokeOnServer ? self.client : nil
         let tokenId = prefs.accountTokenId
         Keychain.delete(account: Preferences.accountKeychainAccount)
         prefs.accountEmail = nil
@@ -269,6 +273,34 @@ final class AccountController: ObservableObject {
             Task { try? await client.revokeToken(id: tokenId) }
         }
         Log.info("Signed out")
+    }
+
+    /// Delete the account on the server, then sign out here the way Sign
+    /// out does. If the server says no, stay signed in and show why.
+    func deleteAccount() {
+        guard isSignedIn, !deletingAccount, let client else { return }
+        busy = true
+        deletingAccount = true
+        error = nil
+        notice = nil
+        Task {
+            let outcome = await client.deleteAccount()
+            self.busy = false
+            self.deletingAccount = false
+            switch outcome {
+            case .deleted:
+                Log.info("Account deleted")
+                self.signOut(revokeOnServer: false)
+                self.notice = "Your account was deleted."
+            case .signedOut(let message):
+                Log.info("Account: token rejected while deleting the account, signed out")
+                self.signOut(revokeOnServer: false)
+                self.error = message
+            case .failed(let message):
+                Log.error("Account: couldn't delete the account")
+                self.error = message
+            }
+        }
     }
 
     /// Point the app at another server. Signs out of the current one.

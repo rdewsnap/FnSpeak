@@ -329,9 +329,27 @@ pub struct RoleChange {
     role: String,
 }
 
-async fn owner_count(db: &Db, team_id: &str) -> ApiResult<i64> {
-    Ok(db.query_one("SELECT COUNT(*) FROM memberships WHERE team_id = $1 AND role = 'owner'", args![team_id]).await?.int(0))
+/// Statements that change a membership only if `team_id` keeps an owner.
+/// On Postgres they start by locking the team row, so a co-owner leaving or
+/// being demoted, or an account being deleted, at the same moment waits for
+/// this one, and the owner count below sees what it committed. SQLite has
+/// one connection, so nothing runs in between there.
+fn keeping_an_owner(db: &Db, team_id: &str, change: String, args: Vec<crate::db::Value>) -> Batch {
+    let mut batch = Batch::default();
+    #[cfg(feature = "postgres")]
+    if db.backend() == crate::db::Backend::Postgres {
+        batch.push("SELECT id FROM teams WHERE id = $1 FOR UPDATE", args![team_id]);
+    }
+    #[cfg(not(feature = "postgres"))]
+    let _ = (db, team_id);
+    batch.push(change, args);
+    batch
 }
+
+/// SQL that is true when the membership row being changed (`team_id = $2`)
+/// isn't an owner, or isn't the team's last one.
+const NOT_THE_LAST_OWNER: &str =
+    "(role <> 'owner' OR (SELECT COUNT(*) FROM memberships o WHERE o.team_id = $2 AND o.role = 'owner') > 1)";
 
 /// `PATCH /v1/teams/{id}/members/{user_id}`: change a member's role (owners only).
 pub async fn set_role(
@@ -342,14 +360,20 @@ pub async fn set_role(
 ) -> ApiResult<StatusCode> {
     require(&state.db, &team_id, &user.user_id, Role::Owner).await?;
     let new_role = Role::parse(&req.role)?;
-    let current = role_in(&state.db, &team_id, &member_id).await?;
-    if current == Role::Owner && new_role != Role::Owner && owner_count(&state.db, &team_id).await? <= 1 {
+    role_in(&state.db, &team_id, &member_id).await?;
+    // The owner check is part of the update, so it can't go stale.
+    let guard = if new_role == Role::Owner { "1 = 1".to_string() } else { NOT_THE_LAST_OWNER.to_string() };
+    let batch = keeping_an_owner(
+        &state.db,
+        &team_id,
+        format!("UPDATE memberships SET role = $1 WHERE team_id = $2 AND user_id = $3 AND {guard}"),
+        args![new_role.as_str(), &team_id, &member_id],
+    );
+    if state.db.transaction(batch.0).await?.last() != Some(&1) {
+        // Gone meanwhile (404), or the team's last owner.
+        role_in(&state.db, &team_id, &member_id).await?;
         return Err(ApiError::bad("a team needs at least one owner"));
     }
-    state
-        .db
-        .execute("UPDATE memberships SET role = $1 WHERE team_id = $2 AND user_id = $3", args![new_role.as_str(), &team_id, &member_id])
-        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -368,9 +392,16 @@ pub async fn remove_member(
     if is_personal(&state.db, &team_id).await? {
         return Err(ApiError::bad("you can't leave your personal team"));
     }
-    if their_role == Role::Owner && owner_count(&state.db, &team_id).await? <= 1 {
+    // The owner check is part of the delete, so it can't go stale.
+    let batch = keeping_an_owner(
+        &state.db,
+        &team_id,
+        format!("DELETE FROM memberships WHERE user_id = $1 AND team_id = $2 AND {NOT_THE_LAST_OWNER}"),
+        args![&member_id, &team_id],
+    );
+    if state.db.transaction(batch.0).await?.last() != Some(&1) {
+        role_in(&state.db, &team_id, &member_id).await?;
         return Err(ApiError::bad("a team needs at least one owner; make someone else owner first"));
     }
-    state.db.execute("DELETE FROM memberships WHERE team_id = $1 AND user_id = $2", args![&team_id, &member_id]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
