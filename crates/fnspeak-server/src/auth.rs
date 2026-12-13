@@ -400,13 +400,20 @@ pub async fn delete_account(db: &Db, id: &str, email: &str) -> ApiResult<()> {
     let mut batch = Batch::default();
     // Postgres runs requests side by side, and each statement below sees
     // what others committed before it began. Locking the user's teams first
-    // makes anyone joining one wait (adding a membership locks its team for
-    // the foreign key) until this commits or rolls back, so the check below
-    // and the deletes after it see the same members. SQLite has one
-    // connection, so nothing runs in between there.
+    // makes these wait until this commits or rolls back:
+    // - anyone joining one of them (adding a membership locks its team for
+    //   the foreign key),
+    // - an owner changing a role or removing a member there (`teams.rs`
+    //   locks the team row before counting owners),
+    // - another account deletion that shares a team.
+    // So the check below and the deletes after it see the same members and
+    // owners. Locks are taken in id order, so two deletions sharing teams
+    // queue rather than deadlock. Changes that don't touch the team row
+    // aren't covered. SQLite has one connection, so nothing runs in between
+    // there.
     #[cfg(feature = "postgres")]
     if db.backend() == crate::db::Backend::Postgres {
-        batch.push(format!("SELECT id FROM teams WHERE {mine} FOR UPDATE"), args![id]);
+        batch.push(format!("SELECT id FROM teams WHERE {mine} ORDER BY id FOR UPDATE"), args![id]);
     }
     batch
         // If someone joined a blocking team since the first check, this
