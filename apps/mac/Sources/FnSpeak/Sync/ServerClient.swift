@@ -93,6 +93,57 @@ struct ServerClient {
         return link.url
     }
 
+    /// What deleting the account came to.
+    enum DeleteAccountOutcome: Equatable {
+        /// Gone, or the token was already dead: sign out here.
+        case deleted
+        /// Nothing was deleted. The message says why, in words for the user.
+        case failed(String)
+    }
+
+    /// `DELETE /v1/me` with the confirmation the server asks for.
+    func deleteAccountRequest() throws -> URLRequest {
+        try prepared("DELETE", "me", query: [:], body: ["confirm": "delete my account"], authorized: true)
+    }
+
+    /// Delete the account and everything the server keeps for it.
+    func deleteAccount() async -> DeleteAccountOutcome {
+        do {
+            let (data, response) = try await Self.session.data(for: deleteAccountRequest())
+            return Self.deleteAccountOutcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+        } catch let error as URLError {
+            return .failed(ServerError.network(error).errorDescription ?? Self.deleteAccountFallback)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    static let deleteAccountFallback = "Couldn't delete your account. Try again in a few minutes."
+
+    /// 401 counts as deleted: the token no longer works, so there is no
+    /// account left to stay signed in to. A server from before account
+    /// deletion has no such route. Otherwise the server's own message,
+    /// unless it's an internal error.
+    static func deleteAccountOutcome(status: Int, data: Data) -> DeleteAccountOutcome {
+        switch status {
+        case 200..<300, 401: return .deleted
+        case 404, 405: return .failed("This server doesn't support deleting accounts yet.")
+        default: break
+        }
+        struct Envelope: Decodable {
+            struct Body: Decodable {
+                let code: String?
+                let message: String?
+            }
+            let error: Body
+        }
+        guard let body = (try? decoder.decode(Envelope.self, from: data))?.error,
+              body.code != "internal",
+              let message = body.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty
+        else { return .failed(deleteAccountFallback) }
+        return .failed(message.prefix(1).uppercased() + message.dropFirst())
+    }
+
     func revokeToken(id: String) async throws {
         try await sendEmpty("DELETE", "tokens/\(id)")
     }

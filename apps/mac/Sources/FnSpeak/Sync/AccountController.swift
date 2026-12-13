@@ -244,8 +244,10 @@ final class AccountController: ObservableObject {
         NotificationCenter.default.post(name: .accountChanged, object: self)
     }
 
-    func signOut() {
-        let client = self.client
+    /// `revokeOnServer` is false when the server has already dropped the
+    /// token, as after deleting the account.
+    func signOut(revokeOnServer: Bool = true) {
+        let client = revokeOnServer ? self.client : nil
         let tokenId = prefs.accountTokenId
         Keychain.delete(account: Preferences.accountKeychainAccount)
         prefs.accountEmail = nil
@@ -269,6 +271,28 @@ final class AccountController: ObservableObject {
             Task { try? await client.revokeToken(id: tokenId) }
         }
         Log.info("Signed out")
+    }
+
+    /// Delete the account on the server, then sign out here the way Sign
+    /// out does. If the server says no, stay signed in and show why.
+    func deleteAccount() {
+        guard isSignedIn, let client else { return }
+        busy = true
+        error = nil
+        notice = nil
+        Task {
+            let outcome = await client.deleteAccount()
+            self.busy = false
+            switch outcome {
+            case .deleted:
+                Log.info("Account deleted")
+                self.signOut(revokeOnServer: false)
+                self.notice = "Your account was deleted."
+            case .failed(let message):
+                Log.error("Account: couldn't delete the account")
+                self.error = message
+            }
+        }
     }
 
     /// Point the app at another server. Signs out of the current one.

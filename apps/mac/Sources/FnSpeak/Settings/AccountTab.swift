@@ -11,6 +11,7 @@ struct AccountTab: View {
 
     @State private var email = ""
     @State private var pasted = ""
+    @State private var confirmingDelete = false
 
     var body: some View {
         KitForm {
@@ -130,6 +131,19 @@ struct AccountTab: View {
                 Spacer()
                 Button("Sign out", role: .destructive) { account.signOut() }
             }
+            HStack {
+                Spacer()
+                Button("Delete account…", role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(KitButtonStyle(kind: .destructive, size: .small))
+            }
+        }
+        .sheet(isPresented: $confirmingDelete) {
+            DeleteAccountSheet {
+                confirmingDelete = false
+                account.deleteAccount()
+            } cancel: {
+                confirmingDelete = false
+            }
         }
     }
 
@@ -200,5 +214,40 @@ struct AccountTab: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Asks before deleting the account. Cancel is the default button, so
+/// Return can't delete anything.
+struct DeleteAccountSheet: View {
+    let delete: () -> Void
+    let cancel: () -> Void
+
+    static let title = "Delete your FnSpeak account?"
+    static let lines = [
+        "This deletes your account, your synced notes and meetings, and your team glossary and snippets on the server. It can't be undone.",
+        "If you have a FnSpeak Cloud subscription, it won't renew. You've already paid for this period, so there's no refund, but your account and its data are deleted now.",
+        "Dictation history and notes stored on this Mac stay here. You can delete them in Settings.",
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(Self.title).font(.headline)
+            ForEach(Self.lines, id: \.self) { line in
+                Text(line).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.defaultAction)
+                Button("Delete Account", role: .destructive, action: delete)
+                    .buttonStyle(KitButtonStyle(kind: .destructive))
+            }
+            .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(width: 440)
+        // Escape cancels too.
+        .onExitCommand(perform: cancel)
     }
 }
