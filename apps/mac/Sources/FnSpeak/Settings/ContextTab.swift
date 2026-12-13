@@ -43,7 +43,10 @@ struct ContextTab: View {
                     .onChange(of: prefs.indexCalendar) { if prefs.indexCalendar { indexer.indexCalendar() } }
                 HStack {
                     Button("Re-index now", action: indexer.indexAll)
-                    Text("Names are matched on this Mac and never uploaded.").font(.callout).foregroundStyle(.secondary)
+                    Text(prefs.usesCloud || prefs.mode == "ownModel"
+                         ? "Names are kept on this Mac. With FnSpeak Cloud or your own model, up to 40 of your vocabulary words, which can include these names, go with each request to help spell them."
+                         : "Names are matched on this Mac and never uploaded.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
 

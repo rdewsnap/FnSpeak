@@ -44,7 +44,7 @@ Glossary terms are names and jargon the speech model would otherwise misspell: p
 - Or add one of your own vocabulary words from its menu in **Vocabulary**.
 - Each person can turn the shared glossary off with **Add my teams' glossaries to Vocabulary**.
 
-Nothing from your personal vocabulary is uploaded unless you add it to a team's glossary.
+Your personal vocabulary is only shared if you add it to a team's glossary. Each dictation or cleanup request sent to the server does carry up to 40 of your vocabulary words, to help spell them.
 
 ## Shared snippets
 
@@ -58,7 +58,7 @@ Synced items are private to you. To share one, choose a team from its share menu
 
 ## What the server receives
 
-- **Audio: never.** Speech is transcribed on each Mac.
+- **Audio:** only if the server has hosted dictation set up and you choose it. It's passed to the speech service and not stored. Otherwise speech is transcribed on each Mac.
 - **Notes and meetings:** only while Sync is on.
-- **Dictation text:** only if you choose the server as your cleanup provider. It is forwarded to the model provider and not stored.
+- **Dictation text:** only if you choose the server for dictation or cleanup, with up to 40 of your vocabulary words. It is forwarded to the model provider and not stored.
 - **Your email address,** for sign-in.

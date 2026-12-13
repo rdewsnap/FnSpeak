@@ -16,7 +16,7 @@ struct ConnectorsTab: View {
 
     var body: some View {
         KitForm {
-            CardsSection(title: "Calendars", footer: "Calendars are read through macOS, on this Mac. FnSpeak never signs in to Google or Microsoft, and your events aren't sent anywhere.") {
+            CardsSection(title: "Calendars", footer: "Calendars are read through macOS, on this Mac, and FnSpeak never signs in to Google or Microsoft. With FnSpeak Cloud or your own model, a meeting's title and attendees go with its transcript to write the summary, and names can go with dictations to help spell them. With Sync on, meeting titles sync to your account.") {
                 row(.appleCalendar)
                 row(.googleCalendar)
                 row(.outlookCalendar)

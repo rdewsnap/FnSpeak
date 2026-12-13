@@ -2,7 +2,7 @@
 
 FnSpeak works with no account and no server. A server adds four things: sync between your Macs, teams with a shared glossary and shared snippets, hosted cleanup and meeting summaries, and access for AI assistants over MCP. This guide sets one up with Docker.
 
-Audio never reaches the server. Speech is transcribed on each Mac; the server only sees text people choose to sync or send for cleanup.
+Audio reaches the server only if you set up hosted dictation (`FNSPEAK_STT_API_KEY`) and someone picks it; the server passes it to the speech service and never logs or stores it. Otherwise speech is transcribed on each Mac, and the server only sees text people choose to sync or send for cleanup. Each dictation or cleanup request also carries up to 40 of that person's vocabulary words, to help spell them.
 
 ## What you need
 
