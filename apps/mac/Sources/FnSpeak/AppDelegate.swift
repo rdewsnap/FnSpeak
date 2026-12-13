@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var mainWindow: MainWindowController?
     private var settingsWindow: SettingsWindowController?
+    /// Keeps Settings on the main window while both are open.
+    private let settingsDocking = SettingsDocking()
     private var onboardingWindow: NSWindow?
     private var prefsObserver: AnyCancellable?
     private var signalSources: [DispatchSourceSignal] = []
@@ -1011,13 +1013,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow = MainWindowController(engine: engine, indexer: indexer, actions: actions)
         }
         mainWindow?.show(tab: tab)
+        if let window = mainWindow?.window {
+            settingsDocking.setMain(window)
+            settingsDocking.mainShown()
+        }
     }
 
     private func showSettingsWindow() {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(engine: engine, indexer: indexer)
         }
+        if let window = settingsWindow?.window { settingsDocking.setSettings(window) }
+        if let window = mainWindow?.window { settingsDocking.setMain(window) }
+        settingsDocking.settingsWillShow()
         settingsWindow?.show()
+        settingsDocking.settingsShown()
     }
 
     // MARK: - Meetings on the calendar

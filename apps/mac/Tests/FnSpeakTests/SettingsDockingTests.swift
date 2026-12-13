@@ -1,0 +1,182 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import AppKit
+import SwiftUI
+import XCTest
+@testable import FnSpeak
+
+final class SettingsDockingTests: XCTestCase {
+    private let screen = NSRect(x: 0, y: 0, width: 1512, height: 920)
+    private let size = NSSize(width: 820, height: 620)
+
+    func testSettingsSitsCentredOnTheMainWindow() {
+        let main = NSRect(x: 200, y: 100, width: 1000, height: 700)
+        let frame = SettingsDocking.frame(size: size, over: main, screen: screen)
+        XCTAssertEqual(frame.midX, main.midX, accuracy: 1)
+        XCTAssertEqual(frame.midY, main.midY, accuracy: 1)
+        XCTAssertEqual(frame.size, size)
+    }
+
+    func testSettingsStaysOnScreenWhenTheMainWindowHangsOff() {
+        for main in [NSRect(x: -700, y: 100, width: 1000, height: 700), NSRect(x: 1200, y: -500, width: 1000, height: 700),
+                     NSRect(x: 900, y: 600, width: 1000, height: 700)] {
+            let frame = SettingsDocking.frame(size: size, over: main, screen: screen)
+            XCTAssertTrue(screen.contains(frame), "\(main) put Settings at \(frame)")
+        }
+    }
+
+    func testTooBigForTheScreenKeepsItsTopLeftOnScreen() {
+        let small = NSRect(x: 0, y: 0, width: 700, height: 500)
+        let frame = SettingsDocking.frame(size: size, over: NSRect(x: 300, y: 300, width: 1000, height: 700), screen: small)
+        XCTAssertEqual(frame.minX, small.minX)
+        XCTAssertEqual(frame.maxY, small.maxY)
+    }
+
+    func testDocksOnlyOntoAMainWindowThatsOutOnThisSpace() {
+        let out = SettingsDocking.MainState(visible: true, miniaturized: false, fullScreen: false, onActiveSpace: true)
+        XCTAssertTrue(SettingsDocking.shouldDock(main: out, settingsVisible: true))
+        XCTAssertFalse(SettingsDocking.shouldDock(main: out, settingsVisible: false))
+        var state = out
+        state.visible = false
+        XCTAssertFalse(SettingsDocking.shouldDock(main: state, settingsVisible: true), "closed")
+        state = out
+        state.miniaturized = true
+        XCTAssertFalse(SettingsDocking.shouldDock(main: state, settingsVisible: true), "minimised")
+        state = out
+        state.fullScreen = true
+        XCTAssertFalse(SettingsDocking.shouldDock(main: state, settingsVisible: true), "full screen")
+        state = out
+        state.onActiveSpace = false
+        XCTAssertFalse(SettingsDocking.shouldDock(main: state, settingsVisible: true), "another Space")
+    }
+
+    /// Real windows: Settings docks, moves with the main window, and comes
+    /// off it before the main window closes or minimises, and when it closes.
+    func testDockingRealWindows() {
+        _ = NSApplication.shared
+        let main = window(NSRect(x: 100, y: 100, width: 1000, height: 700))
+        let settings = window(NSRect(x: 0, y: 0, width: 820, height: 620))
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        let docking = SettingsDocking()
+
+        // Settings on its own, with no main window out.
+        docking.setSettings(settings)
+        settings.orderFrontRegardless()
+        docking.settingsShown()
+        XCTAssertNil(settings.parent)
+
+        // The main window comes up: Settings docks onto it.
+        main.orderFrontRegardless()
+        docking.setMain(main)
+        docking.mainShown()
+        XCTAssertTrue(settings.parent === main)
+        XCTAssertEqual(settings.frame.midX, main.frame.midX, accuracy: 1)
+
+        // They move together.
+        let before = settings.frame.origin
+        main.setFrameOrigin(NSPoint(x: main.frame.minX + 40, y: main.frame.minY + 30))
+        XCTAssertEqual(settings.frame.origin.x, before.x + 40, accuracy: 1)
+        XCTAssertEqual(settings.frame.origin.y, before.y + 30, accuracy: 1)
+
+        // Minimising the main window leaves Settings out on its own.
+        NotificationCenter.default.post(name: NSWindow.willMiniaturizeNotification, object: main)
+        XCTAssertNil(settings.parent)
+        XCTAssertTrue(settings.isVisible)
+        docking.mainShown()
+        XCTAssertTrue(settings.parent === main)
+
+        // So does closing it.
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: main)
+        XCTAssertNil(settings.parent)
+        docking.mainShown()
+
+        // Full screen: Settings comes off and stays a window of its own.
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: main)
+        XCTAssertNil(settings.parent)
+        docking.mainShown()
+
+        // The main window put away without closing: Settings can still come up.
+        main.orderOut(nil)
+        docking.settingsWillShow()
+        XCTAssertNil(settings.parent)
+        settings.orderFrontRegardless()
+        docking.settingsShown()
+        XCTAssertTrue(settings.isVisible)
+        XCTAssertNil(settings.parent)
+
+        // Closing Settings takes it off, so it doesn't come back with the main window.
+        main.orderFrontRegardless()
+        docking.mainShown()
+        XCTAssertTrue(settings.parent === main)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: settings)
+        XCTAssertNil(settings.parent)
+    }
+
+    /// A PNG of the real main and Settings windows, docked, drawn where they
+    /// sit on a stand-in for the screen. Skipped unless FNSPEAK_RENDER_OUT
+    /// names a folder; needs FNSPEAK_PREVIEW_SIGNIN and a scratch
+    /// FNSPEAK_DATA_DIR, as in SettingsRenderTests.
+    func testDrawDocked() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let out = env["FNSPEAK_RENDER_OUT"] else { throw XCTSkip("set FNSPEAK_RENDER_OUT") }
+        guard env["FNSPEAK_PREVIEW_SIGNIN"] != nil || env["FNSPEAK_PREVIEW_PLAN"] != nil else {
+            throw XCTSkip("set FNSPEAK_PREVIEW_SIGNIN, so the account never reads the Keychain")
+        }
+        _ = NSApplication.shared
+        let engine = EngineController()
+        let indexer = PersonalIndexer(engine: engine)
+        let main = try XCTUnwrap(MainWindowController(engine: engine, indexer: indexer, actions: MainWindowActions()).window)
+        let settings = try XCTUnwrap(SettingsWindowController(engine: engine, indexer: indexer).window)
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        SettingsRouter.shared.tab = .general
+        let screenFrame = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        main.setFrame(NSRect(x: screenFrame.minX + 160, y: screenFrame.maxY - 760, width: 1000, height: 700), display: false)
+        let docking = SettingsDocking()
+        main.orderFrontRegardless()
+        docking.setMain(main)
+        docking.setSettings(settings)
+        settings.orderFrontRegardless()
+        docking.settingsShown()
+        XCTAssertTrue(settings.parent === main)
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+
+        // Both windows over a grey screen, the main one then Settings on it.
+        let area = main.frame.union(settings.frame).insetBy(dx: -60, dy: -60)
+        let image = NSImage(size: area.size)
+        image.lockFocus()
+        NSColor(white: 0.82, alpha: 1).setFill()
+        NSRect(origin: .zero, size: area.size).fill()
+        for window in [main, settings] {
+            guard let view = window.contentView?.superview ?? window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let frame = window.frame.offsetBy(dx: -area.minX, dy: -area.minY)
+            let shadow = NSShadow()
+            shadow.shadowBlurRadius = 24
+            shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+            shadow.shadowOffset = NSSize(width: 0, height: -8)
+            NSGraphicsContext.saveGraphicsState()
+            shadow.set()
+            NSBezierPath(roundedRect: frame, xRadius: 10, yRadius: 10).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: frame, xRadius: 10, yRadius: 10).addClip()
+            rep.draw(in: frame)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        image.unlockFocus()
+        let folder = URL(fileURLWithPath: out, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let tiff = try XCTUnwrap(image.tiffRepresentation)
+        let png = try XCTUnwrap(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        try png.write(to: folder.appendingPathComponent("settings-docked-on-main.png"))
+    }
+
+    private func window(_ frame: NSRect) -> NSWindow {
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+}
