@@ -41,6 +41,14 @@ final class SettingsDocking {
         return NSRect(origin: origin, size: size)
     }
 
+    /// `frame` made to fit on `screen`: no bigger than it, though never
+    /// under `minSize`, then moved fully onto it.
+    static func fitted(_ frame: NSRect, minSize: NSSize, screen: NSRect) -> NSRect {
+        let size = NSSize(width: max(minSize.width, min(frame.width, screen.width)),
+                          height: max(minSize.height, min(frame.height, screen.height)))
+        return Self.frame(size: size, over: frame, screen: screen)
+    }
+
     /// The main window exists now, or was made again.
     func setMain(_ window: NSWindow) {
         guard window !== main else { return }
@@ -110,10 +118,13 @@ final class SettingsDocking {
         keepOnScreen()
     }
 
-    /// Move Settings fully onto the screen it's mostly on.
+    /// Fit Settings onto the screen it's mostly on, and move it fully on.
     private func keepOnScreen() {
         guard let settings, let screen = (settings.screen ?? NSScreen.main)?.visibleFrame else { return }
-        let frame = Self.frame(size: settings.frame.size, over: settings.frame, screen: screen)
+        let contentMin = settings.frameRect(forContentRect: NSRect(origin: .zero, size: settings.contentMinSize)).size
+        let minSize = NSSize(width: max(settings.minSize.width, contentMin.width),
+                             height: max(settings.minSize.height, contentMin.height))
+        let frame = Self.fitted(settings.frame, minSize: minSize, screen: screen)
         if frame != settings.frame { settings.setFrame(frame, display: false) }
     }
 

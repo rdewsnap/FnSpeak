@@ -139,6 +139,30 @@ final class SettingsDockingTests: XCTestCase {
         _ = docking
     }
 
+    func testWiderThanTheScreenShrinksToFitNoSmallerThanItsMinimum() {
+        let wide = NSRect(x: -200, y: 50, width: screen.width + 400, height: 700)
+        let fitted = SettingsDocking.fitted(wide, minSize: NSSize(width: 760, height: 500), screen: screen)
+        XCTAssertTrue(screen.contains(fitted), "\(fitted)")
+        XCTAssertEqual(fitted.width, screen.width)
+        XCTAssertEqual(fitted.height, 700)
+        let tiny = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let atLeast = SettingsDocking.fitted(wide, minSize: NSSize(width: 760, height: 500), screen: tiny)
+        XCTAssertEqual(atLeast.size, NSSize(width: 760, height: 500), "never under its minimum")
+    }
+
+    /// A real Settings window wider than the screen, coming off the main
+    /// window, ends up fully on screen.
+    func testComingOffWiderThanTheScreenFitsIt() throws {
+        let (main, settings, docking) = docked()
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        defer { withExtendedLifetime(docking) {} }
+        let visible = try XCTUnwrap((settings.screen ?? NSScreen.main)?.visibleFrame)
+        settings.setFrame(NSRect(x: visible.minX - 100, y: visible.minY + 20, width: visible.width + 300, height: 500), display: false)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: main)
+        XCTAssertNil(settings.parent)
+        XCTAssertTrue(visible.contains(settings.frame), "\(settings.frame) not in \(visible)")
+    }
+
     /// Settings minimised, then the main window minimised and restored
     /// first: restoring Settings puts it back on the main window.
     func testSettingsRestoredLaterDocksAgain() {
