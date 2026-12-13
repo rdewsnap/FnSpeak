@@ -35,7 +35,7 @@ enum Permission: String, CaseIterable, Identifiable {
             return "So FnSpeak can hear you while you hold the key. This tester build also saves each dictation's audio on this Mac, for problem reports you choose to send."
             #else
             if Preferences.shared.usesCloud {
-                return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text and is never kept there. Our providers don't store it or train on it. Help improve FnSpeak, if you turn it on, keeps only the text."
+                return "So FnSpeak can hear you while you hold the key. Audio is sent to FnSpeak Cloud to be turned into text and is never kept there. Microsoft, which does the transcribing, doesn't keep it or train on it. Help improve FnSpeak, if you turn it on, keeps only the text, for up to 12 months."
             }
             // Shown in onboarding before the mode is picked, so it covers both.
             return "So FnSpeak can hear you while you hold the key. Audio is turned into text on this Mac, then deleted. If you choose FnSpeak Cloud instead, it's sent to FnSpeak's servers to be turned into text."
