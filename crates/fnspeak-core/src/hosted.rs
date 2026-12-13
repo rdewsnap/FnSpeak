@@ -993,7 +993,7 @@ mod tests {
             app_name: "Mail".into(),
             app_id: "com.apple.mail".into(),
             style: "prose".into(),
-            vocabulary: vec!["Binju".into()],
+            vocabulary: vec!["Tamvo".into()],
             ..Default::default()
         }
     }
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(ctx["app_name"], "Mail");
         assert_eq!(ctx["text_before"], "Dear Sam,");
         assert_eq!(ctx["style"], "prose");
-        assert_eq!(ctx["vocabulary"], json!(["Binju"]));
+        assert_eq!(ctx["vocabulary"], json!(["Tamvo"]));
         assert_eq!(ctx["language"], "en", "cleanup is only tested on English");
         assert_eq!(ctx["app_id"], "com.apple.mail", "the server picks the app's family by it");
         assert!(ctx.get("url").is_none() && ctx.get("window_title").is_none(), "nothing of a page no family needs");

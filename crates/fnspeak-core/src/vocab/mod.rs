@@ -6,7 +6,7 @@
 //! Terms come from sources (project folders, contacts, calendar, the user's
 //! own additions, and what they fixed after dictating) and live in SQLite. Lookup is
 //! phonetic rather than semantic: a misheard name is a sound-alike problem
-//! ("bin ju" → "Binju"), so Double Metaphone codes do the heavy lifting and a
+//! ("tam vo" → "Tamvo"), so Double Metaphone codes do the heavy lifting and a
 //! string-similarity score breaks ties.
 
 pub mod alike;
@@ -928,7 +928,7 @@ mod tests {
 
     fn index() -> VocabIndex {
         let mut v = VocabIndex::in_memory().unwrap();
-        v.add_terms(Source::Project, ["Binju", "Lirescent", "QoSFastRelay", "home", "Papaya Friday"]).unwrap();
+        v.add_terms(Source::Project, ["Tamvo", "Torvalen", "QoSFastRelay", "home", "Copper Lantern"]).unwrap();
         v.add_terms(Source::Contact, ["Priya Raman", "Siobhan"]).unwrap();
         v
     }
@@ -936,19 +936,19 @@ mod tests {
     #[test]
     fn merges_split_names() {
         let v = index();
-        let s = v.suggest("push the bin ju build").unwrap();
+        let s = v.suggest("push the tam vo build").unwrap();
         assert_eq!(s.len(), 1);
-        assert_eq!(s[0].heard, "bin ju");
-        assert_eq!(s[0].term, "Binju");
+        assert_eq!(s[0].heard, "tam vo");
+        assert_eq!(s[0].term, "Tamvo");
         assert!(s[0].score >= AUTO_APPLY_SCORE);
-        assert_eq!(apply_suggestions("push the bin ju build", &s, AUTO_APPLY_SCORE), "push the Binju build");
+        assert_eq!(apply_suggestions("push the tam vo build", &s, AUTO_APPLY_SCORE), "push the Tamvo build");
     }
 
     #[test]
     fn fixes_sound_alike_spelling() {
         let v = index();
-        let s = v.suggest("the lirressent repo").unwrap();
-        assert_eq!(s.first().map(|s| s.term.as_str()), Some("Lirescent"));
+        let s = v.suggest("the torvallen repo").unwrap();
+        assert_eq!(s.first().map(|s| s.term.as_str()), Some("Torvalen"));
     }
 
     #[test]
@@ -975,7 +975,7 @@ mod tests {
         v.replace_source(Source::Team, ["FnSpeak Cloud"]).unwrap();
         let team: Vec<String> = v.terms(Some(Source::Team)).unwrap().into_iter().map(|t| t.text).collect();
         assert_eq!(team, vec!["FnSpeak Cloud".to_string()]);
-        assert!(v.terms(None).unwrap().iter().any(|t| t.text == "Binju" && t.source == Source::Project));
+        assert!(v.terms(None).unwrap().iter().any(|t| t.text == "Tamvo" && t.source == Source::Project));
     }
 
     #[test]
@@ -1084,7 +1084,7 @@ mod tests {
             v.learn_from_fix(a, b, &known).unwrap().into_iter().map(|f| f.outcome).collect::<Vec<_>>()
         };
         // A name is learned at once.
-        assert_eq!(outcome(&mut v, "Tell Benju the build is ready.", "Tell Binju the build is ready.", &[]), [FixOutcome::Learned]);
+        assert_eq!(outcome(&mut v, "Tell Temvo the build is ready.", "Tell Tamvo the build is ready.", &[]), [FixOutcome::Learned]);
         // An ordinary-looking word takes two fixes, and says so.
         assert_eq!(outcome(&mut v, "Use pg vector for search.", "Use pgvector for search.", &[]), [FixOutcome::NeedsAnother]);
         assert_eq!(outcome(&mut v, "Does pg vector need it?", "Does pgvector need it?", &[]), [FixOutcome::Learned]);
@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(v.sound_alikes_in("Is Mike here, or would he rather not?").unwrap(), [("mike".to_string(), "mic".to_string())]);
         assert!(v.forget_sound_alike("mike", "mic").unwrap());
         assert!(v.sound_alikes_in("Is Mike here?").unwrap().is_empty());
-        // Only "Binju" and "pgvector" became rules.
+        // Only "Tamvo" and "pgvector" became rules.
         assert_eq!(v.corrections().unwrap().len(), 2);
     }
 
@@ -1170,7 +1170,7 @@ mod tests {
     #[test]
     fn several_fixed_names_in_one_edit_wait_for_a_second() {
         let mut v = VocabIndex::in_memory().unwrap();
-        let fixes = v.learn_from_fix("Tell Benju and Karpathi hi.", "Tell Binju and Karpathy hi.", &[]).unwrap();
+        let fixes = v.learn_from_fix("Tell Temvo and Karpathi hi.", "Tell Tamvo and Karpathy hi.", &[]).unwrap();
         assert!(fixes.iter().all(|f| f.outcome == FixOutcome::NeedsAnother), "{fixes:?}");
         assert!(v.corrections().unwrap().is_empty());
     }
@@ -1186,12 +1186,12 @@ mod tests {
             conn.execute_batch(
                 "CREATE TABLE corrections (heard TEXT NOT NULL, corrected TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1,
                      last_seen INTEGER NOT NULL, PRIMARY KEY (heard, corrected));
-                 INSERT INTO corrections VALUES ('benju', 'Binju', 1, 1), ('pg vector', 'pgvector', 1, 1);",
+                 INSERT INTO corrections VALUES ('temvo', 'Tamvo', 1, 1), ('pg vector', 'pgvector', 1, 1);",
             )
             .unwrap();
         }
         let v = VocabIndex::open(&dir).unwrap();
-        assert_eq!(v.corrections().unwrap(), [LearnedCorrection { heard: "benju".into(), corrected: "Binju".into() }]);
+        assert_eq!(v.corrections().unwrap(), [LearnedCorrection { heard: "temvo".into(), corrected: "Tamvo".into() }]);
         drop(v);
         // Opening again doesn't trip over the column it added.
         assert_eq!(VocabIndex::open(&dir).unwrap().corrections().unwrap().len(), 1);
@@ -1212,11 +1212,11 @@ mod tests {
     #[test]
     fn names_promote_at_once() {
         let mut v = VocabIndex::in_memory().unwrap();
-        let learned = v.learn_from_edit("Push the bin ju build.", "Push the Binju build.").unwrap();
-        assert_eq!(learned, [LearnedCorrection { heard: "bin ju".into(), corrected: "Binju".into() }]);
+        let learned = v.learn_from_edit("Push the tam vo build.", "Push the Tamvo build.").unwrap();
+        assert_eq!(learned, [LearnedCorrection { heard: "tam vo".into(), corrected: "Tamvo".into() }]);
         assert_eq!(v.terms(None).unwrap()[0].source, Source::Learned);
         // Already trusted: seeing it again isn't news.
-        assert!(v.learn_from_edit("Push the bin ju build.", "Push the Binju build.").unwrap().is_empty());
+        assert!(v.learn_from_edit("Push the tam vo build.", "Push the Tamvo build.").unwrap().is_empty());
     }
 
     #[test]
@@ -1229,7 +1229,7 @@ mod tests {
     #[test]
     fn known_terms_are_not_duplicated() {
         let mut v = index();
-        assert!(v.record_correction("benju", "Binju").unwrap());
+        assert!(v.record_correction("temvo", "Tamvo").unwrap());
         assert!(v.terms(Some(Source::Learned)).unwrap().is_empty());
         assert_eq!(v.corrections().unwrap().len(), 1);
     }
@@ -1246,11 +1246,11 @@ mod tests {
     #[test]
     fn forgetting_removes_the_learned_term() {
         let mut v = VocabIndex::in_memory().unwrap();
-        v.learn_from_edit("Benju is live.", "Binju is live.").unwrap();
-        v.record_correction("bin ju", "Binju").unwrap();
-        assert!(v.forget_correction("benju", "Binju").unwrap());
-        assert_eq!(v.terms(None).unwrap().len(), 1, "still backed by bin ju");
-        v.forget_correction("bin ju", "Binju").unwrap();
+        v.learn_from_edit("Temvo is live.", "Tamvo is live.").unwrap();
+        v.record_correction("tam vo", "Tamvo").unwrap();
+        assert!(v.forget_correction("temvo", "Tamvo").unwrap());
+        assert_eq!(v.terms(None).unwrap().len(), 1, "still backed by tam vo");
+        v.forget_correction("tam vo", "Tamvo").unwrap();
         assert!(v.terms(None).unwrap().is_empty());
         assert!(v.corrections().unwrap().is_empty());
     }
@@ -1258,16 +1258,16 @@ mod tests {
     #[test]
     fn a_second_fix_retargets_the_first() {
         let mut v = VocabIndex::in_memory().unwrap();
-        // "benju" was fixed to "Benjoo", then "Benjoo" itself to "Binju".
-        assert!(v.record_correction("benju", "Benjoo").unwrap());
+        // "temvo" was fixed to "Temvoo", then "Temvoo" itself to "Tamvo".
+        assert!(v.record_correction("temvo", "Temvoo").unwrap());
         // Not a name fix on its own, but it carries the first one's trust.
-        v.record_correction("Benjoo", "Binju").unwrap();
+        v.record_correction("Temvoo", "Tamvo").unwrap();
         let rules = v.corrections().unwrap();
-        assert!(rules.contains(&LearnedCorrection { heard: "benju".into(), corrected: "Binju".into() }));
-        assert!(!rules.iter().any(|c| c.corrected == "Benjoo"));
+        assert!(rules.contains(&LearnedCorrection { heard: "temvo".into(), corrected: "Tamvo".into() }));
+        assert!(!rules.iter().any(|c| c.corrected == "Temvoo"));
         // The rejected spelling doesn't linger in the vocabulary either.
         let terms: Vec<String> = v.terms(None).unwrap().into_iter().map(|t| t.text).collect();
-        assert!(terms.contains(&"Binju".to_string()) && !terms.contains(&"Benjoo".to_string()));
+        assert!(terms.contains(&"Tamvo".to_string()) && !terms.contains(&"Temvoo".to_string()));
     }
 
     #[test]
@@ -1276,15 +1276,15 @@ mod tests {
         v.conn
             .execute_batch(
                 "INSERT INTO corrections (heard, corrected, count, last_seen, once) VALUES
-                     ('benju', 'Benjoo', 1, 100, 1), ('benjoo', 'Binju', 1, 200, 1);",
+                     ('temvo', 'Temvoo', 1, 100, 1), ('temvoo', 'Tamvo', 1, 200, 1);",
             )
             .unwrap();
-        v.add_terms(Source::Learned, ["Benjoo", "Binju"]).unwrap();
+        v.add_terms(Source::Learned, ["Temvoo", "Tamvo"]).unwrap();
         v.settle_correction_chains().unwrap();
         let rules = v.corrections().unwrap();
-        assert!(rules.contains(&LearnedCorrection { heard: "benju".into(), corrected: "Binju".into() }));
-        assert!(!rules.iter().any(|c| c.corrected == "Benjoo"));
-        assert!(!v.terms(None).unwrap().iter().any(|t| t.text == "Benjoo"));
+        assert!(rules.contains(&LearnedCorrection { heard: "temvo".into(), corrected: "Tamvo".into() }));
+        assert!(!rules.iter().any(|c| c.corrected == "Temvoo"));
+        assert!(!v.terms(None).unwrap().iter().any(|t| t.text == "Temvoo"));
     }
 
     #[test]
@@ -1296,10 +1296,10 @@ mod tests {
         let mut v = VocabIndex::in_memory().unwrap();
         v.record_correction("whisper", "Wispr").unwrap();
         v.record_correction("whisper", "Wispr").unwrap();
-        v.record_correction("benju", "Binju").unwrap();
+        v.record_correction("temvo", "Tamvo").unwrap();
         let rules = v.corrections().unwrap();
         assert!(!rules.iter().any(|c| c.heard == "whisper"));
-        assert!(rules.iter().any(|c| c.heard == "benju"));
+        assert!(rules.iter().any(|c| c.heard == "temvo"));
         // The spelling is still learned, for the speech model and the phonetic matcher.
         assert!(v.terms(None).unwrap().iter().any(|t| t.text == "Wispr"));
     }
@@ -1307,16 +1307,16 @@ mod tests {
     #[test]
     fn removing_a_term_drops_its_corrections() {
         let mut v = VocabIndex::in_memory().unwrap();
-        v.learn_from_edit("Benju is live.", "Binju is live.").unwrap();
-        assert!(v.remove_term("Binju").unwrap());
+        v.learn_from_edit("Temvo is live.", "Tamvo is live.").unwrap();
+        assert!(v.remove_term("Tamvo").unwrap());
         assert!(v.corrections().unwrap().is_empty());
     }
 
     #[test]
     fn usage_increments_hits() {
         let mut v = index();
-        v.record_usage("Shipped Binju today").unwrap();
-        let binju = v.terms(Some(Source::Project)).unwrap().into_iter().find(|t| t.text == "Binju").unwrap();
-        assert_eq!(binju.hits, 1);
+        v.record_usage("Shipped Tamvo today").unwrap();
+        let tamvo = v.terms(Some(Source::Project)).unwrap().into_iter().find(|t| t.text == "Tamvo").unwrap();
+        assert_eq!(tamvo.hits, 1);
     }
 }

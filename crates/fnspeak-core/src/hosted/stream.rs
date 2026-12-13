@@ -425,7 +425,7 @@ mod tests {
             app_name: "Mail".into(),
             app_id: "com.apple.mail".into(),
             style: "prose".into(),
-            vocabulary: vec!["Binju".into()],
+            vocabulary: vec!["Tamvo".into()],
             ..Default::default()
         }
     }

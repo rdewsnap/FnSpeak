@@ -35,7 +35,7 @@ The example below only shows the format. It is a different meeting: never copy i
 
 <example>
 <meeting>
-Title: Binju launch sync
+Title: Tamvo launch sync
 Participants: Priya Raman, Sam
 Perspective: the user took part; write as "we".
 </meeting>
@@ -48,7 +48,7 @@ Perspective: the user took part; write as "we".
 </transcript>
 <output>
 ## Summary
-- The Binju build is green; release notes are the only thing left before launch.
+- The Tamvo build is green; release notes are the only thing left before launch.
 
 ## Decisions
 - We're shipping on Friday.

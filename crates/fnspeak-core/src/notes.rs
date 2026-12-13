@@ -893,7 +893,7 @@ mod tests {
     }
 
     fn meeting_with_segments(store: &NotesStore) -> Meeting {
-        let m = store.start_meeting("Binju launch sync", Some("evt-1"), &["Priya".into(), "Sam".into()]).unwrap();
+        let m = store.start_meeting("Tamvo launch sync", Some("evt-1"), &["Priya".into(), "Sam".into()]).unwrap();
         store.append_segment(m.id, 0, 4_000, SPEAKER_ME, "um so the launch is friday", "So the launch is Friday").unwrap();
         store
             .append_segment(m.id, 754_000, 760_000, SPEAKER_OTHERS, "i'll draft the release notes", "I'll draft the release notes")
@@ -1008,10 +1008,10 @@ mod tests {
         let kinds: Vec<HitKind> = hits.iter().map(|h| h.kind).collect();
         assert!(kinds.contains(&HitKind::Note) && kinds.contains(&HitKind::Segment));
         let seg = hits.iter().find(|h| h.kind == HitKind::Segment).unwrap();
-        assert_eq!((seg.meeting_id, seg.started_ms, seg.title.as_str()), (Some(m.id), Some(754_000), "Binju launch sync"));
+        assert_eq!((seg.meeting_id, seg.started_ms, seg.title.as_str()), (Some(m.id), Some(754_000), "Tamvo launch sync"));
         assert!(seg.snippet.contains("**release**"));
 
-        assert_eq!(store.search("binju", 10).unwrap()[0].kind, HitKind::Meeting);
+        assert_eq!(store.search("tamvo", 10).unwrap()[0].kind, HitKind::Meeting);
         assert!(store.search("  \"*(", 10).unwrap().is_empty());
     }
 
@@ -1053,7 +1053,7 @@ mod tests {
 
         let renamed = store.rename_meeting(m.id, "Launch retro").unwrap();
         assert_eq!(renamed.title, "Launch retro");
-        assert!(store.search("binju", 10).unwrap().iter().all(|h| h.kind != HitKind::Meeting));
+        assert!(store.search("tamvo", 10).unwrap().iter().all(|h| h.kind != HitKind::Meeting));
         assert_eq!(store.search("retro", 10).unwrap()[0].meeting_id, Some(m.id));
 
         let m2 = store.set_participants(m.id, &["Priya".into()]).unwrap();
@@ -1108,7 +1108,7 @@ mod tests {
         store.set_summary(m.id, "## Summary\n- The launch is Friday.", &items).unwrap();
 
         let md = store.export_meeting_markdown(m.id).unwrap();
-        assert!(md.starts_with("# Binju launch sync\n\n**Date:** "));
+        assert!(md.starts_with("# Tamvo launch sync\n\n**Date:** "));
         assert!(md.contains("**Participants:** Priya, Sam  \n"));
         assert!(md.contains(
             "## Summary\n- The launch is Friday.\n\n## Action items\n- [ ] Priya: Draft the release notes (Thursday)\n- [x] Book the room\n"

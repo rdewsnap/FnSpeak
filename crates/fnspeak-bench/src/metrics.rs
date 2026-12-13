@@ -112,9 +112,9 @@ mod tests {
 
     #[test]
     fn terms_are_case_sensitive_whole_words() {
-        let terms = vec!["Binju".to_string(), "Priya Raman".to_string()];
-        assert_eq!(terms_correct("ship Binju to Priya Raman", &terms), 2);
-        assert_eq!(terms_correct("ship binju to Priya Ramanujan", &terms), 0);
+        let terms = vec!["Tamvo".to_string(), "Priya Raman".to_string()];
+        assert_eq!(terms_correct("ship Tamvo to Priya Raman", &terms), 2);
+        assert_eq!(terms_correct("ship tamvo to Priya Ramanujan", &terms), 0);
     }
 
     #[test]
@@ -143,8 +143,8 @@ mod tests {
 
     #[test]
     fn layout_terms_can_touch_the_next_word() {
-        let terms = vec!["Hi Sam,\n\n".to_string(), "Binju".to_string()];
-        assert_eq!(checks_passed("Hi Sam,\n\nThanks for Binju", &terms, &[]), (2, 2));
-        assert_eq!(checks_passed("Hi Sam,\n\nThanks for Binjus", &terms, &[]), (1, 2));
+        let terms = vec!["Hi Sam,\n\n".to_string(), "Tamvo".to_string()];
+        assert_eq!(checks_passed("Hi Sam,\n\nThanks for Tamvo", &terms, &[]), (2, 2));
+        assert_eq!(checks_passed("Hi Sam,\n\nThanks for Tamvos", &terms, &[]), (1, 2));
     }
 }

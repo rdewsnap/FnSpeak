@@ -6,5 +6,5 @@ Kubernetes
 Postgres
 pgvector
 QoSFastRelay
-Lirescent
+Torvalen
 Tauri

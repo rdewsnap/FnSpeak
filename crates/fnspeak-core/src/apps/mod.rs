@@ -826,7 +826,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("agents.toml"),
-            "id = \"agents\"\nvocabulary = [\"Binju\"]\n[slash]\ncommands = [\"/ship-it\"]\n[[symbol]]\nsay = [\"dash dash\"]\nwrite = \"\"\nrule = \"long_flag\"\n",
+            "id = \"agents\"\nvocabulary = [\"Tamvo\"]\n[slash]\ncommands = [\"/ship-it\"]\n[[symbol]]\nsay = [\"dash dash\"]\nwrite = \"\"\nrule = \"long_flag\"\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("mine.toml"), "name = \"Mine\"\napps = [\"com.apple.Terminal\"]\nvocabulary = [\"zellij\"]\n")
@@ -837,7 +837,7 @@ mod tests {
         assert!(k.errors[0].starts_with("broken.toml"));
 
         let agent = k.resolve(&ctx("com.anthropic.claudefordesktop", "", None));
-        assert_eq!(agent.vocabulary[0], "Binju");
+        assert_eq!(agent.vocabulary[0], "Tamvo");
         assert!(agent.slash.iter().any(|c| c.write == "/ship-it" && c.words == ["ship", "it"]));
         assert!(agent.slash.iter().any(|c| c.write == "/clear"), "built-in commands are still there");
         assert!(agent.spoken("long_flag").iter().all(|(words, _)| words.join(" ") != "dash dash"));

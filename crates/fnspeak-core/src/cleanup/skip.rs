@@ -137,10 +137,10 @@ mod tests {
 
     #[test]
     fn an_unsure_vocabulary_match_goes_to_the_model() {
-        let unsure = [Suggestion { start: 9, end: 15, heard: "bin ju".into(), term: "Binju".into(), score: 0.8 }];
-        assert!(needs_model("Push the bin ju build.", Style::Professional, &unsure));
-        let applied = [Suggestion { start: 9, end: 14, heard: "Binju".into(), term: "Binju".into(), score: 0.99 }];
-        assert!(!needs_model("Push the Binju build.", Style::Professional, &applied));
+        let unsure = [Suggestion { start: 9, end: 15, heard: "tam vo".into(), term: "Tamvo".into(), score: 0.8 }];
+        assert!(needs_model("Push the tam vo build.", Style::Professional, &unsure));
+        let applied = [Suggestion { start: 9, end: 14, heard: "Tamvo".into(), term: "Tamvo".into(), score: 0.99 }];
+        assert!(!needs_model("Push the Tamvo build.", Style::Professional, &applied));
     }
 
     #[test]

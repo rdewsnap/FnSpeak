@@ -113,8 +113,8 @@ mod tests {
     fn finds_projects_and_groups() {
         let root = tempfile::tempdir().unwrap();
         let p = root.path();
-        fs::create_dir_all(p.join("Binju/.git")).unwrap();
-        fs::write(p.join("Binju/package.json"), r#"{"name": "@binju/binju-web"}"#).unwrap();
+        fs::create_dir_all(p.join("Tamvo/.git")).unwrap();
+        fs::write(p.join("Tamvo/package.json"), r#"{"name": "@tamvo/tamvo-web"}"#).unwrap();
         fs::create_dir_all(p.join("Sidequests/balmo")).unwrap();
         fs::write(p.join("Sidequests/balmo/Cargo.toml"), "[package]\nname = \"balmo-bot\"\n").unwrap();
         fs::write(p.join("Sidequests/balmo/README.md"), "# Balmo Edge\n\nTrading notes.").unwrap();
@@ -122,6 +122,6 @@ mod tests {
         fs::create_dir_all(p.join("node_modules/junk/.git")).unwrap();
 
         let terms = index_projects(p).unwrap();
-        assert_eq!(terms, ["Balmo Edge", "Binju", "Sidequests", "balmo", "balmo-bot", "binju-web"]);
+        assert_eq!(terms, ["Balmo Edge", "Sidequests", "Tamvo", "balmo", "balmo-bot", "tamvo-web"]);
     }
 }

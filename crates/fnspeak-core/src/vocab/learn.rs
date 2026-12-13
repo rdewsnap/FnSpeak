@@ -3,7 +3,7 @@
 
 //! Learning from the user's own fixes. After a dictation is inserted, the
 //! shell reads the field back and hands over both versions; words the user
-//! respelled ("Benju" → "Binju") become corrections.
+//! respelled ("Temvo" → "Tamvo") become corrections.
 //!
 //! A wrong correction rewrites every future dictation, so this errs hard
 //! towards learning nothing: anything that looks like the user changing what
@@ -31,7 +31,7 @@ pub struct LearnedCorrection {
 /// What kind of fix the user made to a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixKind {
-    /// A word FnSpeak can't have meant: "Benju" for "Binju". Becomes a rule.
+    /// A word FnSpeak can't have meant: "Temvo" for "Tamvo". Becomes a rule.
     Respelling,
     /// Both spellings are real and sound the same: "Mike" and "mic". A rule
     /// would cost the user one of the two words, so the sentence decides.
@@ -106,7 +106,7 @@ pub fn find_fixes(inserted: &str, final_text: &str, is_word: &dyn Fn(&str) -> bo
 }
 
 /// A misheard name put right: one capitalised word that sounds like what
-/// FnSpeak wrote ("Karpathi" → "Karpathy", "bin ju" → "Binju") and isn't
+/// FnSpeak wrote ("Karpathi" → "Karpathy", "tam vo" → "Tamvo") and isn't
 /// itself an everyday word. Fixing "legs" to "Lags" says nothing sure about
 /// either word, so it waits for a second fix. (A fix from an everyday word,
 /// "whisper" → "Wispr", is learned as a term but never rewrites the word:
@@ -358,7 +358,7 @@ fn possessive_len(word: &str) -> usize {
     chars.next().map_or(0, |c| 1 + c.len_utf8())
 }
 
-/// The lookup key for what was heard: "Bin, ju" and "bin ju" are the same.
+/// The lookup key for what was heard: "Tam, vo" and "tam vo" are the same.
 pub fn heard_key(text: &str) -> String {
     word_spans(text).iter().map(|&(s, e)| text[s..e].to_lowercase()).collect::<Vec<_>>().join(" ")
 }
@@ -443,7 +443,7 @@ pub(crate) fn is_everyday_word(word: &str) -> bool {
 }
 
 /// Capitalized or mixed-case words, the way names and products are written:
-/// "Binju", "Priya Raman", "QoSFastRelay", "iOS".
+/// "Tamvo", "Priya Raman", "QoSFastRelay", "iOS".
 pub fn looks_like_name(text: &str) -> bool {
     let words = word_spans(text);
     !words.is_empty()
@@ -467,7 +467,7 @@ fn is_respelling(heard: &str, corrected: &str, sentence_start: bool) -> bool {
     if hn == cn {
         // Same letters: spacing or capitalization is what changed.
         if word_spans(corrected).len() < word_spans(heard).len() {
-            return true; // "PG vector" → "pgvector", "bin ju" → "Binju"
+            return true; // "PG vector" → "pgvector", "tam vo" → "Tamvo"
         }
         if !corrected.chars().any(char::is_uppercase) {
             return false;
@@ -575,12 +575,12 @@ mod tests {
 
     #[test]
     fn joins_a_split_name() {
-        assert_eq!(learned("Push the bin ju build tonight.", "Push the Binju build tonight."), [pair("bin ju", "Binju")]);
+        assert_eq!(learned("Push the tam vo build tonight.", "Push the Tamvo build tonight."), [pair("tam vo", "Tamvo")]);
     }
 
     #[test]
     fn respells_a_misheard_name() {
-        assert_eq!(learned("Benju is ready for review.", "Binju is ready for review."), [pair("benju", "Binju")]);
+        assert_eq!(learned("Temvo is ready for review.", "Tamvo is ready for review."), [pair("temvo", "Tamvo")]);
         assert_eq!(learned("Ask Priya about the invoice.", "Ask Pria about the invoice."), [pair("priya", "Pria")]);
     }
 
@@ -610,26 +610,26 @@ mod tests {
     fn ignores_common_word_swaps_and_additions() {
         assert!(learned("We should ship it today.", "We should push it today.").is_empty());
         assert!(learned("Their going to call.", "They're going to call.").is_empty());
-        assert!(learned("The build is green.", "The build is green. I'll merge it after lunch with Binju.").is_empty());
+        assert!(learned("The build is green.", "The build is green. I'll merge it after lunch with Tamvo.").is_empty());
         assert!(learned("The build is green.", "The   build is green!").is_empty());
     }
 
     #[test]
     fn ignores_half_typed_fixes() {
-        assert!(learned("Push the bin ju build.", "Push the Bin build.").is_empty());
+        assert!(learned("Push the tam vo build.", "Push the Tam build.").is_empty());
     }
 
     #[test]
     fn applies_longest_match_ignoring_case() {
         let corrections = [
-            LearnedCorrection { heard: "bin ju".into(), corrected: "Binju".into() },
-            LearnedCorrection { heard: "benju".into(), corrected: "Binju".into() },
+            LearnedCorrection { heard: "tam vo".into(), corrected: "Tamvo".into() },
+            LearnedCorrection { heard: "temvo".into(), corrected: "Tamvo".into() },
             LearnedCorrection { heard: "pg vector".into(), corrected: "pgvector".into() },
         ];
-        assert_eq!(apply_corrections("Bin ju and benju use PG Vector.", &corrections), "Binju and Binju use pgvector.");
-        assert_eq!(apply_corrections("binjugate the bin", &corrections), "binjugate the bin");
-        assert_eq!(apply_corrections("bin ju's build, bin, ju", &corrections), "Binju's build, bin, ju");
-        assert_eq!(apply_corrections("see benju.dev or @benju", &corrections), "see benju.dev or @benju");
+        assert_eq!(apply_corrections("Tam vo and temvo use PG Vector.", &corrections), "Tamvo and Tamvo use pgvector.");
+        assert_eq!(apply_corrections("tamvogate the tam", &corrections), "tamvogate the tam");
+        assert_eq!(apply_corrections("tam vo's build, tam, vo", &corrections), "Tamvo's build, tam, vo");
+        assert_eq!(apply_corrections("see temvo.dev or @temvo", &corrections), "see temvo.dev or @temvo");
     }
 
     #[test]
@@ -651,7 +651,7 @@ mod tests {
             [("karpathi".to_string(), "Karpathy".to_string(), true)]
         );
         // A name the recogniser split in two, joined back up.
-        assert_eq!(one_fix("Push the bin ju build.", "Push the Binju build."), [("bin ju".into(), "Binju".into(), true)]);
+        assert_eq!(one_fix("Push the tam vo build.", "Push the Tamvo build."), [("tam vo".into(), "Tamvo".into(), true)]);
         // Only the capitals were missing.
         assert_eq!(
             one_fix("I dictated this with fnspeak today.", "I dictated this with FnSpeak today."),
@@ -669,7 +669,7 @@ mod tests {
         // Two words in, two words out: a name, but not one word.
         assert!(one_fix("Ask Priya Ramen about it.", "Ask Pria Raman about it.").iter().all(|f| !f.2));
         // Several words fixed in one edit: maybe a rewording, so no shortcut.
-        let both = one_fix("Tell Benju and Karpathi the build is green.", "Tell Binju and Karpathy the build is green.");
+        let both = one_fix("Tell Temvo and Karpathi the build is green.", "Tell Tamvo and Karpathy the build is green.");
         assert_eq!(both.len(), 2);
         assert!(both.iter().all(|f| !f.2), "{both:?}");
     }
@@ -684,16 +684,16 @@ mod tests {
         // An everyday word capitalised: still the everyday word.
         assert!(one_fix("I asked if mark could come.", "I asked if Mark could come.").iter().all(|f| !f.2));
         // Not alike at all: a change of word.
-        assert!(one_fix("Send it to Benju tomorrow.", "Send it to Margaret tomorrow.").iter().all(|f| !f.2));
+        assert!(one_fix("Send it to Temvo tomorrow.", "Send it to Margaret tomorrow.").iter().all(|f| !f.2));
     }
 
     #[test]
     fn name_fix_rules() {
         assert!(is_name_fix("Karpathi", "Karpathy"));
-        assert!(is_name_fix("bin ju", "Binju"));
+        assert!(is_name_fix("tam vo", "Tamvo"));
         assert!(!is_name_fix("karpathi", "karpathy"));
         assert!(!is_name_fix("Priya Ramen", "Priya Raman"));
-        assert!(!is_name_fix("Benju", "Bob"));
+        assert!(!is_name_fix("Temvo", "Bob"));
         assert!(!is_name_fix("a b c d", "Abcd"));
         // Caught mid-fix, with the last letter backspaced.
         assert!(!is_name_fix("Karpathi", "Karpath"));
@@ -702,6 +702,6 @@ mod tests {
     #[test]
     fn names_and_common_words() {
         assert!(looks_like_name("Priya Raman") && looks_like_name("iOS") && !looks_like_name("pgvector"));
-        assert!(is_common_phrase("the build") && !is_common_phrase("the Binju build"));
+        assert!(is_common_phrase("the build") && !is_common_phrase("the Tamvo build"));
     }
 }

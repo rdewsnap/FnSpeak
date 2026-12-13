@@ -80,10 +80,10 @@ mod tests {
             text_before: "did the deploy go out?".into(),
             ..Default::default()
         };
-        let vocab = vec!["Binju".to_string()];
-        let suggestions = vec![Suggestion { start: 4, end: 10, heard: "bin ju".into(), term: "Binju".into(), score: 0.97 }];
+        let vocab = vec!["Tamvo".to_string()];
+        let suggestions = vec![Suggestion { start: 4, end: 10, heard: "tam vo".into(), term: "Tamvo".into(), score: 0.97 }];
         let req = CleanupRequest {
-            transcript: "yep bin ju is live",
+            transcript: "yep tam vo is live",
             context: &ctx,
             vocabulary: &vocab,
             suggestions: &suggestions,
@@ -93,9 +93,9 @@ mod tests {
         let msg = build_user_message(&req);
         assert!(msg.contains("App: Slack"));
         assert!(msg.contains("casual chat"));
-        assert!(msg.contains("<vocabulary>Binju</vocabulary>"));
-        assert!(msg.contains("\"bin ju\" → Binju"));
-        assert!(msg.ends_with("<transcript>yep bin ju is live</transcript>"));
+        assert!(msg.contains("<vocabulary>Tamvo</vocabulary>"));
+        assert!(msg.contains("\"tam vo\" → Tamvo"));
+        assert!(msg.ends_with("<transcript>yep tam vo is live</transcript>"));
     }
 
     #[test]

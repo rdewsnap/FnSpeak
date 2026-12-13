@@ -104,7 +104,7 @@ async fn deletes_everything_for_the_user_and_nothing_else() {
     // Ada's personal team glossary and snippets.
     let (_, me) = app.get("/v1/me", &ada).await;
     let personal = me["teams"][0]["id"].as_str().unwrap().to_string();
-    assert_eq!(app.post(&format!("/v1/teams/{personal}/glossary"), &ada, json!({ "terms": ["Binju"] })).await.0, StatusCode::CREATED);
+    assert_eq!(app.post(&format!("/v1/teams/{personal}/glossary"), &ada, json!({ "terms": ["Tamvo"] })).await.0, StatusCode::CREATED);
     assert_eq!(
         app.post(&format!("/v1/teams/{personal}/snippets"), &ada, json!({ "trigger": "my address", "text": "1 Main St" })).await.0,
         StatusCode::CREATED
