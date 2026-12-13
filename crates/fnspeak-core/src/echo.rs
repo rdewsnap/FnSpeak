@@ -322,7 +322,14 @@ impl EchoCheck {
         let k0 = (span.start / FRAME as u64) as i64;
         let k1 = (span.end.div_ceil(FRAME as u64) as i64).max(k0 + 1);
         let n = (k1 - k0) as usize;
-        let keep = |correlation: f32, lag: i32| Verdict { decision: Decision::Keep, echo_share: 0.0, correlation, lag_ms: lag * 10, own_ms: 0, gain_db: 0.0 };
+        let keep = |correlation: f32, lag: i32| Verdict {
+            decision: Decision::Keep,
+            echo_share: 0.0,
+            correlation,
+            lag_ms: lag * 10,
+            own_ms: 0,
+            gain_db: 0.0,
+        };
 
         let mic: Vec<Bands> = (k0..k1).map(|k| self.mic.get(k)).collect();
         let mic_noise = noise_floor(&self.mic, k0 - NOISE_LOOKBACK as i64, k1);
@@ -551,8 +558,8 @@ pub const ECHO_TEXT_SHARE: f32 = 0.8;
 const COMMON: &[&str] = &[
     "a", "an", "the", "and", "or", "but", "so", "if", "then", "to", "of", "in", "on", "at", "for", "with", "by", "from", "as", "is", "are",
     "was", "were", "be", "been", "it", "its", "it's", "this", "that", "these", "those", "i", "i'm", "you", "we", "they", "he", "she", "me",
-    "my", "our", "your", "um", "uh", "uhm", "er", "ah", "oh", "hmm", "mm", "yeah", "yes", "no", "ok", "okay", "right", "like", "just", "do",
-    "don't", "not", "can", "will", "would", "there", "what", "have", "has", "had", "think", "know", "well",
+    "my", "our", "your", "um", "uh", "uhm", "er", "ah", "oh", "hmm", "mm", "yeah", "yes", "no", "ok", "okay", "right", "like", "just",
+    "do", "don't", "not", "can", "will", "would", "there", "what", "have", "has", "had", "think", "know", "well",
 ];
 
 fn content_words(text: &str) -> Vec<String> {

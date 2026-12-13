@@ -219,8 +219,12 @@ impl Store {
 
     pub fn list_action_items(&self, open_only: bool) -> Result<Vec<MeetingActionItem>> {
         let Some(c) = self.notes()? else { return Ok(vec![]) };
-        let rows =
-            tolerate_missing(query_all(&c, &format!("{MEETING_LIST_COLS} FROM meetings ORDER BY started_at DESC LIMIT 500"), [], meeting_row))?;
+        let rows = tolerate_missing(query_all(
+            &c,
+            &format!("{MEETING_LIST_COLS} FROM meetings ORDER BY started_at DESC LIMIT 500"),
+            [],
+            meeting_row,
+        ))?;
         let mut out = vec![];
         for m in rows {
             for item in parse_action_items(m.action_items_json.as_deref(), m.summary_md.as_deref()) {
@@ -317,8 +321,7 @@ const MEETING_COLS: &str =
     "SELECT id, started_at, ended_at, title, participants_json, status, summary_md, action_items_json, raw_transcript_md";
 /// MEETING_COLS without the stored transcript, which can be megabytes per
 /// meeting and isn't needed for a listing or a summary.
-const MEETING_LIST_COLS: &str =
-    "SELECT id, started_at, ended_at, title, participants_json, status, summary_md, action_items_json, NULL";
+const MEETING_LIST_COLS: &str = "SELECT id, started_at, ended_at, title, participants_json, status, summary_md, action_items_json, NULL";
 
 fn meeting_row(r: &Row<'_>) -> rusqlite::Result<MeetingRow> {
     let started_at: i64 = r.get(1)?;

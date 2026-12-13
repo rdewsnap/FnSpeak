@@ -230,7 +230,8 @@ impl VocabIndex {
     /// fix). Databases from before it trusted any name-like spelling seen
     /// once; those rows keep applying.
     fn add_once_column(&mut self) -> Result<()> {
-        let has: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('corrections') WHERE name = 'once')", [], |r| r.get(0))?;
+        let has: bool =
+            self.conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('corrections') WHERE name = 'once')", [], |r| r.get(0))?;
         if has {
             return Ok(());
         }
@@ -599,11 +600,10 @@ impl VocabIndex {
                  once = max(once, excluded.once)",
             params![heard, corrected, now(), once],
         )?;
-        let (count, once): (i64, bool) = tx.query_row(
-            "SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2",
-            params![heard, corrected],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (count, once): (i64, bool) =
+            tx.query_row("SELECT count, once FROM corrections WHERE heard = ?1 AND corrected = ?2", params![heard, corrected], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
         // An earlier fix pointed at this spelling by the retargeting above may
         // already be trusted, and its spelling needs to stay a term.
         let backed: bool = tx.query_row(
@@ -693,8 +693,7 @@ impl VocabIndex {
                      once = max(once, excluded.once)",
                 params![earlier, corrected, count, now(), once],
             )?;
-            tx
-                .execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(&old), Source::Learned.as_str()])?;
+            tx.execute("DELETE FROM terms WHERE normalized = ?1 AND source = ?2", params![normalize(&old), Source::Learned.as_str()])?;
         }
         Ok(())
     }
@@ -750,8 +749,10 @@ impl VocabIndex {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let n = tx.execute("DELETE FROM terms WHERE normalized = ?1", [&norm])?;
         // Otherwise the corrections would keep writing the removed spelling.
-        let targets: Vec<String> =
-            tx.prepare_cached("SELECT DISTINCT corrected FROM corrections")?.query_map([], |r| r.get(0))?.collect::<std::result::Result<_, _>>()?;
+        let targets: Vec<String> = tx
+            .prepare_cached("SELECT DISTINCT corrected FROM corrections")?
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
         for corrected in targets.iter().filter(|c| normalize(c) == norm) {
             tx.execute("DELETE FROM corrections WHERE corrected = ?1", [corrected])?;
         }
@@ -1110,7 +1111,8 @@ mod tests {
     #[test]
     fn names_on_screen_are_matched_for_this_dictation_only() {
         let mut v = VocabIndex::in_memory().unwrap();
-        let seen: Vec<String> = ["Sure", "The", "Karpathy", "Hugging", "Face", "Karpathy", "GPT", "it", "Sutskever"].map(String::from).to_vec();
+        let seen: Vec<String> =
+            ["Sure", "The", "Karpathy", "Hugging", "Face", "Karpathy", "GPT", "it", "Sutskever"].map(String::from).to_vec();
         let kept = v.set_screen_names(&seen);
         assert!(kept.contains(&"Karpathy".to_string()) && kept.contains(&"Sutskever".to_string()), "{kept:?}");
         assert!(!kept.iter().any(|k| k == "Sure" || k == "The" || k == "it"), "{kept:?}");
@@ -1134,7 +1136,9 @@ mod tests {
     fn karpathi_fixed_once_is_applied_from_the_next_dictation() {
         let mut v = VocabIndex::in_memory().unwrap();
         let ctx = FixContext { seconds_after: Some(9.0), raw: false };
-        let fixes = v.learn_from_fix_in("Karpathi said tokenizers are the root of it.", "Karpathy said tokenizers are the root of it.", &[], &ctx).unwrap();
+        let fixes = v
+            .learn_from_fix_in("Karpathi said tokenizers are the root of it.", "Karpathy said tokenizers are the root of it.", &[], &ctx)
+            .unwrap();
         assert_eq!(fixes.len(), 1);
         assert_eq!(fixes[0].outcome, FixOutcome::Learned);
         assert_eq!(apply_corrections("Did Karpathi post the video?", &v.corrections().unwrap()), "Did Karpathy post the video?");

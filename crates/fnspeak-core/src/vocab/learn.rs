@@ -653,21 +653,19 @@ mod tests {
         // A name the recogniser split in two, joined back up.
         assert_eq!(one_fix("Push the bin ju build.", "Push the Binju build."), [("bin ju".into(), "Binju".into(), true)]);
         // Only the capitals were missing.
-        assert_eq!(one_fix("I dictated this with fnspeak today.", "I dictated this with FnSpeak today."), [(
-            "fnspeak".into(),
-            "FnSpeak".into(),
-            true
-        )]);
+        assert_eq!(
+            one_fix("I dictated this with fnspeak today.", "I dictated this with FnSpeak today."),
+            [("fnspeak".into(), "FnSpeak".into(), true)]
+        );
     }
 
     #[test]
     fn fixes_that_are_not_name_fixes_wait_for_a_second() {
         // Not capitalised.
-        assert_eq!(one_fix("Review the PG vector migration.", "Review the pgvector migration."), [(
-            "pg vector".into(),
-            "pgvector".into(),
-            false
-        )]);
+        assert_eq!(
+            one_fix("Review the PG vector migration.", "Review the pgvector migration."),
+            [("pg vector".into(), "pgvector".into(), false)]
+        );
         // Two words in, two words out: a name, but not one word.
         assert!(one_fix("Ask Priya Ramen about it.", "Ask Pria Raman about it.").iter().all(|f| !f.2));
         // Several words fixed in one edit: maybe a rewording, so no shortcut.

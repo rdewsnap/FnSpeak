@@ -357,7 +357,8 @@ mod tests {
         capture_skip();
         let private = current_epoch();
         let ctx = DictationContext::default();
-        let req = CleanupRequest { transcript: "the secret", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
+        let req =
+            CleanupRequest { transcript: "the secret", context: &ctx, vocabulary: &[], suggestions: &[], hints: &[], sound_alikes: &[] };
         with_epoch(private, || {
             stt.transcribe(&[0.0; 160], &SttHints::default()).unwrap();
             cleaner.clean(&req).unwrap();

@@ -81,7 +81,11 @@ async fn fill(app: &TestApp, token: &str) {
     assert_eq!(app.put(&format!("/v1/notes/{n}"), token, note(&n, "Mine")).await.0, StatusCode::OK);
     assert_eq!(app.put(&format!("/v1/meetings/{}", id()), token, meeting("1:1")).await.0, StatusCode::OK);
     let (status, _) = app
-        .post("/v1/word-pack-choices", token, json!({ "choices": [{ "pack_id": "medical", "platform": "macos", "enabled": true, "updated_at": 1 }] }))
+        .post(
+            "/v1/word-pack-choices",
+            token,
+            json!({ "choices": [{ "pack_id": "medical", "platform": "macos", "enabled": true, "updated_at": 1 }] }),
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
 }
@@ -163,8 +167,13 @@ async fn no_body_is_fine() {
 async fn a_wrong_confirmation_deletes_nothing() {
     let app = TestApp::new().await;
     let token = app.sign_in("di@example.com").await;
-    for body in [json!({ "confirm": "delete my acount" }), json!({ "confirm": "DELETE MY ACCOUNT" }), json!({}), json!({ "confirm": 1 }), json!("x")]
-    {
+    for body in [
+        json!({ "confirm": "delete my acount" }),
+        json!({ "confirm": "DELETE MY ACCOUNT" }),
+        json!({}),
+        json!({ "confirm": 1 }),
+        json!("x"),
+    ] {
         let (status, err) = app.call("DELETE", "/v1/me", Some(&token), Some(body.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(err["error"]["code"], "bad_request");
@@ -281,7 +290,10 @@ async fn someone_joining_after_the_check_stops_the_delete() {
 
     // The handler's check would pass here: the owner is alone. Then the
     // invite is accepted before the delete runs.
-    assert_eq!(app.post(&format!("/v1/teams/{team_id}/invites"), &owner, json!({ "email": "joiner@example.com" })).await.0, StatusCode::CREATED);
+    assert_eq!(
+        app.post(&format!("/v1/teams/{team_id}/invites"), &owner, json!({ "email": "joiner@example.com" })).await.0,
+        StatusCode::CREATED
+    );
     let invite = app.last_token_for("joiner@example.com", "/v1/invites/");
     assert_eq!(app.post(&format!("/v1/invites/{invite}/accept"), &joiner, json!({})).await.0, StatusCode::OK);
     let before = rows_for(&app, &owner_id, "late@example.com").await;

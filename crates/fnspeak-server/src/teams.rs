@@ -348,8 +348,7 @@ fn keeping_an_owner(db: &Db, team_id: &str, change: String, args: Vec<crate::db:
 
 /// SQL that is true when the membership row being changed (`team_id = $2`)
 /// isn't an owner, or isn't the team's last one.
-const NOT_THE_LAST_OWNER: &str =
-    "(role <> 'owner' OR (SELECT COUNT(*) FROM memberships o WHERE o.team_id = $2 AND o.role = 'owner') > 1)";
+const NOT_THE_LAST_OWNER: &str = "(role <> 'owner' OR (SELECT COUNT(*) FROM memberships o WHERE o.team_id = $2 AND o.role = 'owner') > 1)";
 
 /// `PATCH /v1/teams/{id}/members/{user_id}`: change a member's role (owners only).
 pub async fn set_role(

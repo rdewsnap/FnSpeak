@@ -193,7 +193,9 @@ fn context() -> Context {
         url: None,
         text_before: String::new(),
         style: None,
-        screen_names: Vec::new(), text_after: String::new(), last_insert: None,
+        screen_names: Vec::new(),
+        text_after: String::new(),
+        last_insert: None,
     }
 }
 

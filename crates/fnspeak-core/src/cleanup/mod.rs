@@ -19,8 +19,8 @@ pub use cloud::{AnthropicCleaner, OpenAiCompatCleaner};
 pub use fnspeak::FnSpeakCleaner;
 pub use local::{LlamaServer, LocalCleaner, LocalConfig};
 pub use prompt::{build_user_message, SYSTEM_PROMPT};
-pub use route::{needs_repair, RoutedCleaner};
 pub(crate) use route::has_repeated_sentence;
+pub use route::{needs_repair, RoutedCleaner};
 pub use skip::needs_model;
 
 use crate::context::DictationContext;
@@ -465,8 +465,28 @@ fn no_negates(text: &str, said: &[(String, usize)], i: usize) -> bool {
     // What's had or not had, so that the "no" belongs to what follows it
     // ("there was no wait").
     const HAVE: &[&str] = &[
-        "have", "has", "had", "having", "got", "there", "there's", "is", "isn't", "are", "was", "were", "be", "been", "with", "almost",
-        "virtually", "practically", "see", "saw", "found", "expect",
+        "have",
+        "has",
+        "had",
+        "having",
+        "got",
+        "there",
+        "there's",
+        "is",
+        "isn't",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "with",
+        "almost",
+        "virtually",
+        "practically",
+        "see",
+        "saw",
+        "found",
+        "expect",
     ];
     const AFTER: &[&str] =
         &["at", "for", "in", "on", "to", "time", "times", "list", "when", "there", "here", "this", "today", "of", "and", "or"];
@@ -1062,7 +1082,8 @@ mod tests {
         // Taken back along with what it was part of, or said twice.
         assert!(guardrail("Do not send it, scratch that, send it today.", "Send it today.", &[]).is_ok());
         assert!(guardrail("I do not, I do not want to go there.", "I do not want to go there.", &[]).is_ok());
-        let input = "Combine this SVG with the overall schematic. And...oh wait, not the schematic. The uh...yeah, overall schematic. And it.";
+        let input =
+            "Combine this SVG with the overall schematic. And...oh wait, not the schematic. The uh...yeah, overall schematic. And it.";
         assert!(guardrail(input, "Combine this SVG with the overall schematic. And it.", &[]).is_ok());
     }
 

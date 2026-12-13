@@ -229,8 +229,8 @@ pub fn drop_pause_ellipses_casual(text: &str) -> String {
 /// Words that never need a capital inside a sentence: articles,
 /// conjunctions, pronouns and possessives ("I" aside).
 const SMALL_WORDS: &[&str] = &[
-    "a", "an", "the", "and", "but", "or", "nor", "so", "my", "your", "our", "their", "his", "her", "its", "we", "you", "they", "he",
-    "she", "it", "this", "that", "these", "those", "me", "us", "them", "him",
+    "a", "an", "the", "and", "but", "or", "nor", "so", "my", "your", "our", "their", "his", "her", "its", "we", "you", "they", "he", "she",
+    "it", "this", "that", "these", "those", "me", "us", "them", "him",
 ];
 
 /// The most words a false start can have.

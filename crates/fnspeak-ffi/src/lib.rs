@@ -97,8 +97,12 @@ impl From<CleanupMode> for Mode {
 
 #[derive(Clone, Debug, uniffi::Enum)]
 pub enum SpeechEngine {
-    Whisper { model_path: String },
-    Parakeet { model_dir: String },
+    Whisper {
+        model_path: String,
+    },
+    Parakeet {
+        model_dir: String,
+    },
     /// No speech model on this computer: dictations only go through FnSpeak
     /// Cloud (`set_cloud_dictation`). When Cloud can't take one, it fails
     /// with `FnSpeakError::NeedsSpeechModel` instead of falling back.
@@ -978,7 +982,8 @@ impl FnSpeakEngine {
         let (ctx, local_only) = dictation_context(context, local_speech);
         let epoch = capture_epoch();
         let session = with_capture_epoch(epoch, || p.begin_dictation(&ctx)).map_err(dictation_err)?;
-        let recording = Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))), local_only, epoch });
+        let recording =
+            Arc::new(Recording { watch: session.watch(), work: Mutex::new(Some((session, p, local_speech))), local_only, epoch });
         let previous = {
             let mut slot = self.dictation.lock().unwrap_or_else(|e| e.into_inner());
             if self.shutting_down.load(Ordering::SeqCst) {
@@ -2793,9 +2798,7 @@ mod tests {
     fn cloud_out_of_reach_says_so_instead_of_an_empty_transcript() {
         let _tap = tap_turn();
         let (engine, dir) = cloud_only("offline", Mode::Cloud);
-        engine
-            .set_cloud_dictation(Some(CloudDictation { server_url: "http://127.0.0.1:9".into(), token: "fst_test".into() }))
-            .unwrap();
+        engine.set_cloud_dictation(Some(CloudDictation { server_url: "http://127.0.0.1:9".into(), token: "fst_test".into() })).unwrap();
         assert_eq!(needs_model(engine.dictate(speech(), context())), "offline");
         // A dictation transcribed as it's recorded fails the same way at the end.
         engine.begin_dictation(context()).unwrap();

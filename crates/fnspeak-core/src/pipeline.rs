@@ -9,7 +9,10 @@
 //! cleanup model never loses a dictation: the user gets the filtered text.
 
 use crate::apps::{self, AppKnowledge};
-use crate::cleanup::{guardrail_after_breaks, has_repeated_sentence, needs_model, needs_repair, trim_expanded_terms, Cleaner, CleanupError, CleanupMode, CleanupRequest, Llm};
+use crate::cleanup::{
+    guardrail_after_breaks, has_repeated_sentence, needs_model, needs_repair, trim_expanded_terms, Cleaner, CleanupError, CleanupMode,
+    CleanupRequest, Llm,
+};
 use crate::commands::split_trailing;
 use crate::context::{DictationContext, Style};
 use crate::filter::{
@@ -23,7 +26,9 @@ use crate::stt::{
     sanitize, sound_check, unstar_swears, words_match, Abort, SoundCheck, SttEngine, SttError, SttHints, TimedWord, SAMPLE_RATE,
 };
 use crate::style_rules;
-use crate::vocab::{apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE};
+use crate::vocab::{
+    apply_corrections, apply_suggestions, LearnedCorrection, Suggestion, UserVocab, VocabIndex, WordPacks, AUTO_APPLY_SCORE,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -801,14 +806,13 @@ impl Pipeline {
                     && broken.is_empty()
                     && sound_alikes.is_empty()
                     && !needs_model(&result.filtered, ctx.style(), &suggestions)));
-        let model_inputs =
-            if (self.cleaner.is_some() || captured.is_some()) && wants_model && !nothing_to_do && !filtered.is_empty() {
-                let vocabulary = self.vocab.relevant_terms(&ctx.searchable(), &suggestions, VOCAB_PER_DICTATION)?;
-                let swaps = allowed_swaps(&sound_alikes, &self.vocab.taught()?);
-                Some((vocabulary, swaps))
-            } else {
-                None
-            };
+        let model_inputs = if (self.cleaner.is_some() || captured.is_some()) && wants_model && !nothing_to_do && !filtered.is_empty() {
+            let vocabulary = self.vocab.relevant_terms(&ctx.searchable(), &suggestions, VOCAB_PER_DICTATION)?;
+            let swaps = allowed_swaps(&sound_alikes, &self.vocab.taught()?);
+            Some((vocabulary, swaps))
+        } else {
+            None
+        };
         let instruction_names = if applied.verbatim { None } else { self.vocab.spellings_in(crate::filter::INSTRUCTIONS).ok() };
         drop(read);
 
@@ -967,9 +971,7 @@ impl Pipeline {
 
     fn active_snippets(&self) -> Vec<snippets::Snippet> {
         self.snippets()
-            .and_then(|store| {
-                store.active().map_err(|e| log::warn!("couldn't read snippet triggers: {e}")).ok()
-            })
+            .and_then(|store| store.active().map_err(|e| log::warn!("couldn't read snippet triggers: {e}")).ok())
             .unwrap_or_default()
     }
 
@@ -989,11 +991,7 @@ impl Pipeline {
     }
 }
 
-fn reopen_store<T>(
-    store: &Arc<Mutex<T>>,
-    name: &str,
-    reopen: impl FnOnce(&T) -> rusqlite::Result<T>,
-) -> Arc<Mutex<T>> {
+fn reopen_store<T>(store: &Arc<Mutex<T>>, name: &str, reopen: impl FnOnce(&T) -> rusqlite::Result<T>) -> Arc<Mutex<T>> {
     match reopen(&store.lock().unwrap_or_else(|e| e.into_inner())) {
         Ok(opened) => Arc::new(Mutex::new(opened)),
         Err(e) => {
@@ -1247,7 +1245,11 @@ impl DictationSession {
             let end = quiet_from + (self.scanned - quiet_from).min(AHEAD_CUT_SAMPLES);
             self.transcribe_ahead(pipeline, end)?;
             self.commit_if_long_enough(pipeline);
-        } else if self.stitch.is_some() && self.ahead.is_none() && self.scanned - self.cut >= FORCE_SAMPLES && self.scanned >= self.force_after {
+        } else if self.stitch.is_some()
+            && self.ahead.is_none()
+            && self.scanned - self.cut >= FORCE_SAMPLES
+            && self.scanned >= self.force_after
+        {
             self.force_split(pipeline)?;
         } else if self.show_due() {
             self.transcribe_for_show(pipeline);
@@ -1328,7 +1330,8 @@ impl DictationSession {
     fn force_split(&mut self, pipeline: &mut Pipeline) -> Result<(), PipelineError> {
         let first = (self.cut + FORCE_SEARCH_FROM).div_ceil(FRAME_SAMPLES) * FRAME_SAMPLES;
         let level = |at: &usize| rms(&self.audio[*at..at + FRAME_SAMPLES]);
-        let quietest = (first..self.scanned.saturating_sub(FRAME_SAMPLES)).step_by(FRAME_SAMPLES).min_by(|a, b| level(a).total_cmp(&level(b)));
+        let quietest =
+            (first..self.scanned.saturating_sub(FRAME_SAMPLES)).step_by(FRAME_SAMPLES).min_by(|a, b| level(a).total_cmp(&level(b)));
         let gap = 2.0 * (self.peak / 10.0).clamp(PAUSE_RMS_FLOOR, PAUSE_RMS);
         let Some(quietest) = quietest.filter(|at| level(at) < gap) else { return Ok(()) };
         let split = quietest + FRAME_SAMPLES / 2;
@@ -2168,7 +2171,8 @@ mod tests {
     #[test]
     fn a_model_may_take_out_an_opener_the_speaker_gave_up_on() {
         let said = "So I was going to, I wanted to ask if you could cover my shift on Saturday.";
-        let mut p = pipeline(said, CleanupMode::Cloud).with_cleaner(Box::new(Echo("I wanted to ask if you could cover my shift on Saturday.")));
+        let mut p =
+            pipeline(said, CleanupMode::Cloud).with_cleaner(Box::new(Echo("I wanted to ask if you could cover my shift on Saturday.")));
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
         assert_eq!(r.text, "I wanted to ask if you could cover my shift on Saturday.");
         assert_eq!(r.fallback_reason, None);
@@ -2374,8 +2378,8 @@ mod tests {
         let mut vocab = VocabIndex::open(dir.path().join("vocab.db")).unwrap();
         vocab.add_terms(crate::vocab::Source::User, ["Echo"]).unwrap();
         let writer = vocab.reopen().unwrap();
-        let mut p = Pipeline::new(Box::new(FixedTranscript(String::new())), vocab, CleanupMode::Local)
-            .with_cleaner(Box::new(ForgetName(writer)));
+        let mut p =
+            Pipeline::new(Box::new(FixedTranscript(String::new())), vocab, CleanupMode::Local).with_cleaner(Box::new(ForgetName(writer)));
         p.always_model = true;
         let result = p.clean("Okay, Echo back the full plan.", &DictationContext::default()).unwrap();
         assert_eq!(result.text, "Okay, Echo back the full plan.");
@@ -2604,7 +2608,13 @@ mod tests {
         let watch = std::sync::Arc::default();
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let stt = Interrupted { watch: std::sync::Arc::clone(&watch), abort: None, calls: calls.clone(), stopped: stopped.clone(), hear_at: 28_000 };
+        let stt = Interrupted {
+            watch: std::sync::Arc::clone(&watch),
+            abort: None,
+            calls: calls.clone(),
+            stopped: stopped.clone(),
+            hear_at: 28_000,
+        };
         let mut p = Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Raw);
         let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
         *watch.lock().unwrap() = Some(s.watch());
@@ -2649,7 +2659,13 @@ mod tests {
         let watch = std::sync::Arc::default();
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let stt = Interrupted { watch: std::sync::Arc::clone(&watch), abort: None, calls: calls.clone(), stopped: stopped.clone(), hear_at: 200_000 };
+        let stt = Interrupted {
+            watch: std::sync::Arc::clone(&watch),
+            abort: None,
+            calls: calls.clone(),
+            stopped: stopped.clone(),
+            hear_at: 200_000,
+        };
         let mut p = Pipeline::new(Box::new(stt), VocabIndex::in_memory().unwrap(), CleanupMode::Raw);
         let mut s = p.begin_dictation(&DictationContext::default()).unwrap();
         *watch.lock().unwrap() = Some(s.watch());
