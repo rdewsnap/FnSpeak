@@ -200,7 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         meetings.showLibrary = { [weak self] in self?.showSettings(tab: .meetingsPage) }
         // Docking a meeting to the edge takes the place of the main window.
-        meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }
+        meetings.hideApp = { [weak self] in
+            // Settings comes off the main window first, or it goes too.
+            self?.settingsDocking.mainWillHide()
+            self?.mainWindow?.window?.orderOut(nil)
+        }
         // Starts the calendar reads, the pill's Meeting button and (once
         // `begin` has run) the call detector, if meetings are on.
         meetingsObserver = prefs.$meetingsEnabled

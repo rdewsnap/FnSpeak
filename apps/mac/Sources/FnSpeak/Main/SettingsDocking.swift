@@ -57,9 +57,8 @@ final class SettingsDocking {
     /// Settings is about to be brought up. Off a main window that's gone
     /// (put away without closing, say), so it can come up on its own.
     func settingsWillShow() {
-        guard let main, isDocked,
-              !Self.shouldDock(main: mainState(main), settingsVisible: true) else { return }
-        undock()
+        if let main, isDocked, !Self.shouldDock(main: mainState(main), settingsVisible: true) { undock() }
+        if !isDocked { keepOnScreen() }
     }
 
     /// Settings was just brought up: dock it if the main window is there.
@@ -70,6 +69,12 @@ final class SettingsDocking {
     /// The main window was just brought up: Settings, if it's open, docks.
     func mainShown() {
         update(place: true)
+    }
+
+    /// The main window is about to be put away without closing: Settings
+    /// comes off it first, or it would go too.
+    func mainWillHide() {
+        undock()
     }
 
     private var isDocked: Bool {
@@ -97,10 +102,19 @@ final class SettingsDocking {
         }
     }
 
-    /// Settings stands on its own, where it is.
+    /// Settings stands on its own, where it is, or as near as keeps it
+    /// all on screen: the main window may have been hanging off the edge.
     private func undock() {
         guard let settings, let parent = settings.parent else { return }
         parent.removeChildWindow(settings)
+        keepOnScreen()
+    }
+
+    /// Move Settings fully onto the screen it's mostly on.
+    private func keepOnScreen() {
+        guard let settings, let screen = (settings.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let frame = Self.frame(size: settings.frame.size, over: settings.frame, screen: screen)
+        if frame != settings.frame { settings.setFrame(frame, display: false) }
     }
 
     private func observe() {
@@ -123,10 +137,20 @@ final class SettingsDocking {
             }
         }
         if let settings {
-            // A closed child would come back with its parent.
-            observers.append(center.addObserver(forName: NSWindow.willCloseNotification, object: settings, queue: .main) { [weak self] _ in
-                self?.undock()
-            })
+            // A closed child would come back with its parent; a minimised
+            // one goes its own way in the Dock.
+            for name in [NSWindow.willCloseNotification, NSWindow.willMiniaturizeNotification] {
+                observers.append(center.addObserver(forName: name, object: settings, queue: .main) { [weak self] _ in
+                    self?.undock()
+                })
+            }
+            // Brought back on its own, after the main window came back
+            // without it: it docks then.
+            for name in [NSWindow.didDeminiaturizeNotification, NSWindow.didBecomeKeyNotification] {
+                observers.append(center.addObserver(forName: name, object: settings, queue: .main) { [weak self] _ in
+                    self?.update(place: true)
+                })
+            }
         }
     }
 }

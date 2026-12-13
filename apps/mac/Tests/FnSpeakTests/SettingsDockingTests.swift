@@ -113,6 +113,69 @@ final class SettingsDockingTests: XCTestCase {
         XCTAssertNil(settings.parent)
     }
 
+    /// The meeting flow puts the main window away without closing it:
+    /// Settings comes off first and stays out.
+    func testPuttingTheMainWindowAwayLeavesSettingsOut() {
+        let (main, settings, docking) = docked()
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        docking.mainWillHide()
+        main.orderOut(nil)
+        XCTAssertNil(settings.parent)
+        XCTAssertTrue(settings.isVisible)
+    }
+
+    /// Coming off a main window that hangs off the screen, Settings is
+    /// brought back fully onto it.
+    func testComingOffAMainWindowOffScreenBringsSettingsBack() throws {
+        let (main, settings, docking) = docked()
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        let screen = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        main.setFrameOrigin(NSPoint(x: screen.minX - 950, y: main.frame.minY))
+        XCTAssertLessThan(settings.frame.minX, screen.minX, "it went with the main window")
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: main)
+        XCTAssertNil(settings.parent)
+        let visible = try XCTUnwrap((settings.screen ?? NSScreen.main)?.visibleFrame)
+        XCTAssertTrue(visible.contains(settings.frame), "\(settings.frame) not in \(visible)")
+        _ = docking
+    }
+
+    /// Settings minimised, then the main window minimised and restored
+    /// first: restoring Settings puts it back on the main window.
+    func testSettingsRestoredLaterDocksAgain() {
+        let (main, settings, docking) = docked()
+        defer { [settings, main].forEach { $0.orderOut(nil) } }
+        let center = NotificationCenter.default
+        center.post(name: NSWindow.willMiniaturizeNotification, object: settings)
+        settings.orderOut(nil)
+        XCTAssertNil(settings.parent)
+        center.post(name: NSWindow.willMiniaturizeNotification, object: main)
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: main)
+        XCTAssertNil(settings.parent, "Settings is still in the Dock")
+        settings.orderFrontRegardless()
+        center.post(name: NSWindow.didDeminiaturizeNotification, object: settings)
+        XCTAssertTrue(settings.parent === main)
+
+        // Brought forward any other way, it docks too.
+        docking.mainWillHide()
+        XCTAssertNil(settings.parent)
+        center.post(name: NSWindow.didBecomeKeyNotification, object: settings)
+        XCTAssertTrue(settings.parent === main)
+    }
+
+    private func docked() -> (NSWindow, NSWindow, SettingsDocking) {
+        _ = NSApplication.shared
+        let main = window(NSRect(x: 100, y: 100, width: 1000, height: 700))
+        let settings = window(NSRect(x: 0, y: 0, width: 820, height: 620))
+        let docking = SettingsDocking()
+        main.orderFrontRegardless()
+        settings.orderFrontRegardless()
+        docking.setMain(main)
+        docking.setSettings(settings)
+        docking.settingsShown()
+        XCTAssertTrue(settings.parent === main)
+        return (main, settings, docking)
+    }
+
     /// A PNG of the real main and Settings windows, docked, drawn where they
     /// sit on a stand-in for the screen. Skipped unless FNSPEAK_RENDER_OUT
     /// names a folder; needs FNSPEAK_PREVIEW_SIGNIN and a scratch
