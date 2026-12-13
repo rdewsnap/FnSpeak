@@ -49,8 +49,8 @@ ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Priya Sh\r
  ah;X-NUM-GUESTS=0:mailto:priya@example.com\r
 ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=sam@exam\r
  ple.com;X-NUM-GUESTS=0:mailto:sam@example.com\r
-ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Kinj\r
- u Rao;X-NUM-GUESTS=0:mailto:corvane@example.com\r
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Binj\r
+ u Rao;X-NUM-GUESTS=0:mailto:binju@example.com\r
 X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij\r
 CREATED:20260820T160000Z\r
 DESCRIPTION:-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~\r
@@ -287,7 +287,7 @@ fn the_event_on_now_names_the_meeting_without_its_owner() {
     let current = current(&sources, now).unwrap();
     assert_eq!(current.title, "Daily standup");
     assert_eq!(current.id, "standup123@google.com");
-    assert_eq!(current.attendees, ["Priya Shah", "Corvane Rao"]);
+    assert_eq!(current.attendees, ["Priya Shah", "Binju Rao"]);
     // A minute early counts, as on the Mac; free time doesn't.
     assert_eq!(super::current(&sources, utc("2026-11-17 17:59")).unwrap().title, "Design review");
     assert_eq!(super::current(&sources, utc("2026-11-17 21:10")), None);
@@ -343,7 +343,7 @@ fn finds_join_links_like_the_mac() {
 #[test]
 fn names_for_the_vocabulary() {
     let names = names(&[google()], utc("2026-11-17 17:35"));
-    assert!(names.contains(&"Corvane Rao".to_string()));
+    assert!(names.contains(&"Binju Rao".to_string()));
     assert!(names.contains(&"Daily standup".to_string()));
     // Addresses aren't names.
     assert!(!names.iter().any(|n| n.contains('@')));

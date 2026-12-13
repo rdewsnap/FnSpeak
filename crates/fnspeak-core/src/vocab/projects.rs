@@ -113,15 +113,15 @@ mod tests {
     fn finds_projects_and_groups() {
         let root = tempfile::tempdir().unwrap();
         let p = root.path();
-        fs::create_dir_all(p.join("Corvane/.git")).unwrap();
-        fs::write(p.join("Corvane/package.json"), r#"{"name": "@corvane/corvane-web"}"#).unwrap();
-        fs::create_dir_all(p.join("Sidequests/oswyn")).unwrap();
-        fs::write(p.join("Sidequests/oswyn/Cargo.toml"), "[package]\nname = \"oswyn-bot\"\n").unwrap();
-        fs::write(p.join("Sidequests/oswyn/README.md"), "# Oswyn Edge\n\nTrading notes.").unwrap();
+        fs::create_dir_all(p.join("Binju/.git")).unwrap();
+        fs::write(p.join("Binju/package.json"), r#"{"name": "@binju/binju-web"}"#).unwrap();
+        fs::create_dir_all(p.join("Sidequests/balmo")).unwrap();
+        fs::write(p.join("Sidequests/balmo/Cargo.toml"), "[package]\nname = \"balmo-bot\"\n").unwrap();
+        fs::write(p.join("Sidequests/balmo/README.md"), "# Balmo Edge\n\nTrading notes.").unwrap();
         fs::create_dir_all(p.join("Sidequests/notes-not-a-project")).unwrap();
         fs::create_dir_all(p.join("node_modules/junk/.git")).unwrap();
 
         let terms = index_projects(p).unwrap();
-        assert_eq!(terms, ["Oswyn Edge", "Corvane", "Sidequests", "oswyn", "oswyn-bot", "corvane-web"]);
+        assert_eq!(terms, ["Balmo Edge", "Binju", "Sidequests", "balmo", "balmo-bot", "binju-web"]);
     }
 }

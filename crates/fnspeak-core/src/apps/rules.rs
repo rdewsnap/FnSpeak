@@ -247,7 +247,7 @@ fn slash_command(toks: &[Tok], p: &Profile, ctx: &DictationContext) -> Option<St
         let known = p.slash.iter().find(|c| c.write[1..].eq_ignore_ascii_case(name) && position_ok(c.position, ctx));
         return match (known, p.slash_any) {
             (Some(c), _) => Some(finish(&c.write, 1)),
-            // A written path ("Farrel/Projects", "/Applications") is
+            // A written path ("/Users/Sam/Projects", "/Applications") is
             // left as written.
             (None, _) if path || name.contains('/') || written_folder(name) => None,
             (None, Some(position)) if position_ok(position, ctx) => Some(finish(&first.to_lowercase(), 1)),

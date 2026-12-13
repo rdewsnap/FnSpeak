@@ -2,8 +2,8 @@
 // Synthetic voices are cleaner than real speech, so treat these as a smoke test, not the real benchmark.
 {"id": "tts-vocab-01", "category": "vocab", "say": "Push the flow state build to staging tonight.", "reference": "Push the FnSpeak build to staging tonight.", "terms": ["FnSpeak"]}
 {"id": "tts-vocab-02", "category": "vocab", "say": "Can you ask Priya Raman to review the P G vector migration?", "reference": "Can you ask Priya Raman to review the pgvector migration?", "terms": ["Priya Raman", "pgvector"]}
-{"id": "tts-vocab-03", "category": "vocab", "say": "The D O D safe transfer upload is timing out again.", "reference": "The Marrow upload is timing out again.", "terms": ["Marrow"]}
-{"id": "tts-vocab-04", "category": "vocab", "say": "I moved the Tessaly landing page off of Tauri.", "reference": "I moved the Tessaly landing page off of Tauri.", "terms": ["Tessaly", "Tauri"]}
+{"id": "tts-vocab-03", "category": "vocab", "say": "The Q O S fast relay upload is timing out again.", "reference": "The QoSFastRelay upload is timing out again.", "terms": ["QoSFastRelay"]}
+{"id": "tts-vocab-04", "category": "vocab", "say": "I moved the Lirescent landing page off of Tauri.", "reference": "I moved the Lirescent landing page off of Tauri.", "terms": ["Lirescent", "Tauri"]}
 {"id": "tts-vocab-05", "category": "vocab", "say": "Siobhan said the Kubernetes cluster is fine.", "reference": "Siobhan said the Kubernetes cluster is fine.", "terms": ["Siobhan", "Kubernetes"]}
 {"id": "tts-filler-01", "category": "filler", "say": "Um, so, I think, uh, we should probably just ship it on Friday.", "reference": "I think we should probably just ship it on Friday."}
 {"id": "tts-filler-02", "category": "filler", "say": "The tests are, like, mostly passing, you know, except the auth ones.", "reference": "The tests are mostly passing, except the auth ones."}

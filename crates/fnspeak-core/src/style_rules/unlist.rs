@@ -495,9 +495,9 @@ mod tests {
     fn names_and_capitals_stay() {
         check("Invite Sam, Priya, and Dr. Patel.", "Invite:\n- Sam\n- Priya\n- Dr. Patel", "Invite Sam, Priya, and Dr. Patel.");
         check(
-            "We need sso, the iPhone app and kin ju.",
-            "We need:\n- SSO\n- The iPhone app\n- Corvane",
-            "We need SSO, the iPhone app and Corvane.",
+            "We need sso, the iPhone app and bin ju.",
+            "We need:\n- SSO\n- The iPhone app\n- Binju",
+            "We need SSO, the iPhone app and Binju.",
         );
     }
 
@@ -526,7 +526,7 @@ mod tests {
             "- Meet at 5:00 PM\n- Bring the slides\n- Snacks",
             "Meet at 5:00 PM, and bring the slides, and also snacks.",
         );
-        check("We need sso. And kin ju.", "We need:\n- SSO.\n- Corvane.", "We need SSO. And Corvane.");
+        check("We need sso. And bin ju.", "We need:\n- SSO.\n- Binju.", "We need SSO. And Binju.");
     }
 
     #[test]

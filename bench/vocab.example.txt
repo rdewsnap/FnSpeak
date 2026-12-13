@@ -5,6 +5,6 @@ Siobhan
 Kubernetes
 Postgres
 pgvector
-Marrow
-Tessaly
+QoSFastRelay
+Lirescent
 Tauri
