@@ -21,6 +21,9 @@ pub enum ApiError {
     NotFound,
     #[error("{0}")]
     Conflict(String),
+    /// Deleting an account that is the only owner of a team with other people in it.
+    #[error("Remove the other members of your team, or make one of them the owner, before deleting your account.")]
+    TeamHasMembers,
     #[error("too many requests, try again later")]
     TooManyRequests,
     #[error("{0}")]
@@ -55,6 +58,7 @@ impl ApiError {
             ApiError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             ApiError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            ApiError::TeamHasMembers => (StatusCode::CONFLICT, "team_has_members"),
             ApiError::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             ApiError::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream_error"),
             ApiError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),

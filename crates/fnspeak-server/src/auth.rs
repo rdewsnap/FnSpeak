@@ -340,6 +340,101 @@ pub async fn me(State(state): State<AppState>, user: AuthUser) -> ApiResult<Json
     })))
 }
 
+/// What a client sends to confirm `DELETE /v1/me`. The body is optional.
+pub const DELETE_CONFIRMATION: &str = "delete my account";
+
+#[derive(Deserialize)]
+struct DeleteConfirmation {
+    confirm: String,
+}
+
+/// An empty body is fine; any other body must be exactly
+/// `{"confirm":"delete my account"}`, so a mistaken request with some other
+/// payload can't delete an account.
+fn check_delete_confirmation(body: &[u8]) -> ApiResult<()> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    match serde_json::from_slice::<DeleteConfirmation>(body) {
+        Ok(c) if c.confirm == DELETE_CONFIRMATION => Ok(()),
+        _ => Err(ApiError::bad(format!("to delete this account, send no body or {{\"confirm\":\"{DELETE_CONFIRMATION}\"}}"))),
+    }
+}
+
+/// Memberships (aliased `m`) where `$1` is an owner of a team that has
+/// other people in it and no other owner. Deleting the account would leave
+/// those teams without an owner, so they block it.
+const SOLE_OWNER_WITH_OTHERS: &str = "m.user_id = $1 AND m.role = 'owner'
+     AND EXISTS (SELECT 1 FROM memberships o WHERE o.team_id = m.team_id AND o.user_id <> $1)
+     AND NOT EXISTS (SELECT 1 FROM memberships o WHERE o.team_id = m.team_id AND o.user_id <> $1 AND o.role = 'owner')";
+
+async fn blocks_deletion(db: &Db, user_id: &str) -> ApiResult<bool> {
+    let sql = format!("SELECT COUNT(*) FROM memberships m WHERE {SOLE_OWNER_WITH_OTHERS}");
+    Ok(db.query_one(&sql, args![user_id]).await?.int(0) > 0)
+}
+
+/// `DELETE /v1/me`: delete the account and everything the server keeps for
+/// it, in one transaction. Teams the user is the only member of go with it;
+/// teams with other people stay, minus the user. Every API token goes, so
+/// every device is signed out.
+pub async fn delete_me(State(state): State<AppState>, user: AuthUser, body: axum::body::Bytes) -> ApiResult<StatusCode> {
+    check_delete_confirmation(&body)?;
+    if blocks_deletion(&state.db, &user.user_id).await? {
+        return Err(ApiError::TeamHasMembers);
+    }
+    let id = &user.user_id;
+    // Teams the user belongs to or created that have nobody else in them.
+    let only_me = "NOT EXISTS (SELECT 1 FROM memberships o WHERE o.team_id = teams.id AND o.user_id <> $1)";
+    let mut batch = Batch::default();
+    batch
+        // If someone joined a blocking team since the check above, this
+        // breaks the role CHECK constraint and the whole transaction rolls
+        // back, rather than leaving that team with no owner.
+        .push(
+            format!(
+                "UPDATE memberships SET role = 'none' WHERE team_id IN (SELECT m.team_id FROM memberships m WHERE {SOLE_OWNER_WITH_OTHERS})
+                 AND user_id = $1"
+            ),
+            args![id],
+        )
+        // Cascades to their memberships, glossary, snippets and invites;
+        // notes shared with them fall back to private.
+        .push(
+            format!(
+                "DELETE FROM teams WHERE (created_by = $1 OR id IN (SELECT team_id FROM memberships WHERE user_id = $1)) AND {only_me}"
+            ),
+            args![id],
+        )
+        // A team the user created but others now run passes to one of them,
+        // owners first.
+        .push(
+            "UPDATE teams SET created_by = (
+                 SELECT o.user_id FROM memberships o WHERE o.team_id = teams.id AND o.user_id <> $1
+                 ORDER BY CASE o.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, o.created_at LIMIT 1
+             ) WHERE created_by = $1",
+            args![id],
+        )
+        // Invites the user sent or was sent, and unused sign-in links.
+        .push("DELETE FROM invites WHERE invited_by = $1 OR email = $2", args![id, &user.email])
+        .push("UPDATE invites SET accepted_by = NULL WHERE accepted_by = $1", args![id])
+        .push("DELETE FROM login_tokens WHERE email = $1", args![&user.email])
+        // Cascades to API tokens, memberships, notes, meetings and their
+        // segments, and word pack choices. Glossary terms and snippets the
+        // user added to teams that stay keep their text but lose the name.
+        .push("DELETE FROM users WHERE id = $1", args![id]);
+    let changed = match state.db.transaction(batch.0).await {
+        Ok(changed) => changed,
+        Err(_) if blocks_deletion(&state.db, id).await? => return Err(ApiError::TeamHasMembers),
+        Err(e) => return Err(e.into()),
+    };
+    if changed.last() != Some(&1) {
+        // Deleted by another request in the meantime.
+        return Err(ApiError::Unauthorized);
+    }
+    tracing::info!(user_id = %id, "account deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn user_teams(db: &Db, user_id: &str) -> ApiResult<Vec<Value>> {
     let rows = db
         .query(
