@@ -247,6 +247,9 @@ final class Overlay {
         /// Esc or a click anywhere else puts it away. For notes that matter
         /// less than a question, like a dictation that didn't come through.
         var brief = false
+        /// Tells two questions apart, even with the same words, so a click
+        /// meant for one never answers the next.
+        var id = UUID()
 
         /// The one-line card offering to try a dictation again.
         static func tryAgain(_ heading: String) -> Confirmation {
@@ -277,6 +280,13 @@ final class Overlay {
         @Published var confirmation: Confirmation?
         var confirmAction: (() -> Void)?
         var cancelConfirmation: (() -> Void)?
+
+        /// A click on the question `id`: goes ahead, or doesn't. Nothing
+        /// when another question has taken its place.
+        func answer(_ id: UUID, go: Bool) {
+            guard confirmation?.id == id else { return }
+            (go ? confirmAction : cancelConfirmation)?()
+        }
         @Published var level: Float = 0
         /// What the dictation has heard so far, while listening.
         @Published var live = LiveWords.none
@@ -796,6 +806,8 @@ final class Overlay {
     /// `timeout` seconds, does nothing; it waits while the pointer is on it.
     func confirm(_ confirmation: Confirmation, timeout: TimeInterval = 8, action: @escaping () -> Void) {
         confirmToken += 1
+        // The question this replaces stops watching for Esc and clicks.
+        stopWatchingForDismissal()
         let token = confirmToken
         model.confirmAction = { [weak self] in
             self?.endConfirmation()
@@ -810,6 +822,7 @@ final class Overlay {
 
     /// Watching for Esc and clicks away while a brief card is up.
     private var dismissMonitors: [Any] = []
+    var isWatchingForDismissal: Bool { !dismissMonitors.isEmpty }
 
     /// Esc, or a click anywhere but the card, puts a brief card away. The
     /// card never takes focus, so Esc is seen through a global monitor,
@@ -1358,7 +1371,7 @@ private struct PillView: View {
         let shape = Capsule()
         return HStack(spacing: 8 * scale) {
             Text(confirmation.heading).lineLimit(1).fixedSize()
-            Button { model.confirmAction?() } label: {
+            Button { model.answer(confirmation.id, go: true) } label: {
                 HStack(spacing: 4 * scale) {
                     Image(systemName: confirmation.symbol)
                         .font(.system(size: 10 * scale, weight: .semibold))
@@ -1404,7 +1417,7 @@ private struct PillView: View {
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 0)
-                Button { model.cancelConfirmation?() } label: {
+                Button { model.answer(confirmation.id, go: false) } label: {
                     Text(confirmation.cancel)
                         .font(.system(size: 12.5 * scale, weight: .medium))
                         .lineLimit(1).fixedSize()
@@ -1414,7 +1427,7 @@ private struct PillView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white.opacity(0.7))
-                recordButton(confirmation.action) { model.confirmAction?() }
+                recordButton(confirmation.action) { model.answer(confirmation.id, go: true) }
             }
         }
     }

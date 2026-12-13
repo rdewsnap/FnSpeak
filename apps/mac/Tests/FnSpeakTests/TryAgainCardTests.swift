@@ -30,6 +30,45 @@ final class TryAgainCardTests: XCTestCase {
         XCTAssertLessThan(new.width * new.height, old.width * old.height * 0.6, "new \(new), old \(old)")
     }
 
+    /// Another question taking the card's place takes its Esc and
+    /// click-away watch with it, so they can't put the new one away.
+    func testReplacingTheCardStopsWatchingForEsc() {
+        _ = NSApplication.shared
+        let overlay = Overlay()
+        overlay.confirm(.tryAgain(DictationSafetyNet.Words.failed)) {}
+        XCTAssertTrue(overlay.isWatchingForDismissal)
+        overlay.confirm(Overlay.Confirmation(heading: "No call detected", question: "Transcribe anyway?", action: "Transcribe")) {}
+        XCTAssertFalse(overlay.isWatchingForDismissal)
+        overlay.confirm(.tryAgain(DictationSafetyNet.Words.failed)) {}
+        overlay.endConfirmation()
+        XCTAssertFalse(overlay.isWatchingForDismissal)
+        overlay.confirm(.tryAgain(DictationSafetyNet.Words.failed)) {}
+        overlay.confirm(.tryAgain(DictationSafetyNet.Words.lastTime)) {}
+        XCTAssertTrue(overlay.isWatchingForDismissal, "the new card watches for itself")
+        overlay.endConfirmation()
+    }
+
+    /// A click meant for one card does nothing once another has taken its
+    /// place: it can't try a different recording again.
+    func testAButtonOnlyAnswersItsOwnCard() {
+        let model = Overlay.Model()
+        var ran: [String] = []
+        let first = Overlay.Confirmation.tryAgain(DictationSafetyNet.Words.failed)
+        model.confirmation = first
+        model.confirmAction = { ran.append("first") }
+        let second = Overlay.Confirmation.tryAgain(DictationSafetyNet.Words.failed)
+        XCTAssertNotEqual(first, second, "two cards with the same words are still two cards")
+        model.confirmation = second
+        model.confirmAction = { ran.append("second") }
+        model.cancelConfirmation = { ran.append("cancel second") }
+        model.answer(first.id, go: true)
+        model.answer(first.id, go: false)
+        XCTAssertEqual(ran, [])
+        model.answer(second.id, go: true)
+        model.answer(second.id, go: false)
+        XCTAssertEqual(ran, ["second", "cancel second"])
+    }
+
     /// PNGs of the card, new and old, and of the note shown when the audio
     /// wasn't kept. Skipped unless FNSPEAK_RENDER_OUT names a folder.
     func testDrawCards() throws {
