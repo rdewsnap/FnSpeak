@@ -28,9 +28,9 @@ If the cleanup model is slow, missing or makes something up, you get the rule-cl
 
 ## Install
 
-Grab the dmg from [Releases](https://github.com/rdewsnap/FnSpeak/releases/latest), drag FnSpeak to Applications and open it. It's signed and notarized. You need an Apple Silicon Mac on macOS 14 or later.
+Grab the dmg from the newest `vX.Y.Z` release on [Releases](https://github.com/rdewsnap/FnSpeak/releases), drag FnSpeak to Applications and open it. It's signed and notarized. You need an Apple Silicon Mac on macOS 14 or later.
 
-First launch asks for microphone and Accessibility access, picks a cleanup mode based on your hardware, and downloads the speech model (about 550 MB, plus 2.5 GB if you want cleanup to run locally). After that nothing needs the network.
+First launch asks for microphone and Accessibility access, picks a cleanup mode based on your hardware, and downloads the speech model (about 550 MB, plus 2.5 GB if you want cleanup to run locally). After that, dictating on your Mac needs no network. FnSpeak Cloud, your own cleanup model and Sync do.
 
 To build it yourself you need Rust (rustup), Xcode 16 and CMake:
 
