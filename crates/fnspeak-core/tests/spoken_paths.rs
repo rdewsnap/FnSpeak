@@ -92,8 +92,8 @@ fn a_spoken_first_slash_makes_a_path_with_numbers_in_it() {
 
 #[test]
 fn a_written_path_keeps_its_case() {
-    assert_eq!(typed(T3, "", "Farrel/Projects"), "Farrel/Projects");
-    assert_eq!(typed(T3, "", "Farrel slash Projects"), "Farrel/Projects");
+    assert_eq!(typed(T3, "", "/Users/Sam/Projects"), "/Users/Sam/Projects");
+    assert_eq!(typed(T3, "", "/Users/Sam slash Projects"), "/Users/Sam/Projects");
     // A written command still comes out as the command.
     assert_eq!(typed(T3, "", "/Goal clear."), "/goal clear");
 }

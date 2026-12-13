@@ -2075,7 +2075,7 @@ mod tests {
 
     fn pipeline(transcript: &str, mode: CleanupMode) -> Pipeline {
         let mut vocab = VocabIndex::in_memory().unwrap();
-        vocab.add_terms(Source::Project, ["Corvane"]).unwrap();
+        vocab.add_terms(Source::Project, ["Binju"]).unwrap();
         Pipeline::new(Box::new(FixedTranscript(transcript.into())), vocab, mode)
     }
 
@@ -2138,7 +2138,7 @@ mod tests {
         for same in [
             "Echo back the full plan.",
             "Okay, Rose the florist called.",
-            "Okay, Corvane the app is ready.",
+            "Okay, Binju the app is ready.",
             "I gave it to Mark the other day.",
             "Turn off Apple Echo Cancellation.",
             "Okay, Mark is here.",
@@ -2151,9 +2151,9 @@ mod tests {
 
     #[test]
     fn filter_only_applies_filter_and_vocab() {
-        let mut p = pipeline("um so the kin ju build is is green", CleanupMode::FilterOnly);
+        let mut p = pipeline("um so the bin ju build is is green", CleanupMode::FilterOnly);
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
-        assert_eq!(r.text, "So the Corvane build is green");
+        assert_eq!(r.text, "So the Binju build is green");
         assert!(r.fallback_reason.is_none());
     }
 
@@ -2232,10 +2232,10 @@ mod tests {
     #[test]
     fn learned_corrections_survive_the_model() {
         let mut p =
-            pipeline("um tell kenju the build is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Tell Kenju the build is green.")));
-        p.vocab.learn_from_edit("Tell Kenju hi.", "Tell Corvane hi.").unwrap();
+            pipeline("um tell benju the build is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Tell Benju the build is green.")));
+        p.vocab.learn_from_edit("Tell Benju hi.", "Tell Binju hi.").unwrap();
         let r = p.dictate(&speech(), &DictationContext::default()).unwrap();
-        assert_eq!(r.text, "Tell Corvane the build is green.");
+        assert_eq!(r.text, "Tell Binju the build is green.");
         assert_eq!(r.cleaner.as_deref(), Some("echo"));
     }
 
@@ -2305,10 +2305,10 @@ mod tests {
 
     #[test]
     fn verbatim_transcription_skips_the_model() {
-        let mut p = pipeline("um so the kin ju build is is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Rewritten.")));
+        let mut p = pipeline("um so the bin ju build is is green", CleanupMode::Cloud).with_cleaner(Box::new(Echo("Rewritten.")));
         let (raw, text) = p.transcribe_verbatim(&speech(), "").unwrap();
-        assert_eq!(raw, "um so the kin ju build is is green");
-        assert_eq!(text, "So the Corvane build is green");
+        assert_eq!(raw, "um so the bin ju build is is green");
+        assert_eq!(text, "So the Binju build is green");
         assert_eq!(p.transcribe_verbatim(&vec![0.0; 16_000], "").unwrap().0, "");
     }
 
@@ -3188,7 +3188,7 @@ mod tests {
     fn short_session_matches_dictate() {
         let audio = [speech(), quiet(0.2)].concat();
         let ctx = DictationContext { text_before: "I think ".into(), ..Default::default() };
-        let mut p = pipeline("um so the kin ju build is is green", CleanupMode::FilterOnly);
+        let mut p = pipeline("um so the bin ju build is is green", CleanupMode::FilterOnly);
         let expected = p.dictate(&audio, &ctx).unwrap();
         let mut s = p.begin_dictation(&ctx).unwrap();
         feed(&mut p, &mut s, &audio);
@@ -3314,7 +3314,7 @@ mod tests {
         let p = pipeline("", CleanupMode::FilterOnly);
         let editor = p.dictation_hints(&in_app("com.microsoft.VSCode")).unwrap().vocabulary;
         // The user's own terms first, then the keywords.
-        assert_eq!(&editor[..4], ["Corvane", "def", "const", "let"], "{editor:?}");
+        assert_eq!(&editor[..4], ["Binju", "def", "const", "let"], "{editor:?}");
         // The family's own terms still follow.
         assert!(editor.contains(&"TypeScript".to_string()), "{editor:?}");
         let mail = p.dictation_hints(&in_app("com.apple.mail")).unwrap().vocabulary;
@@ -3422,11 +3422,11 @@ mod tests {
     fn the_speech_engine_hears_about_the_app_and_the_user() {
         let p = pipeline("", CleanupMode::FilterOnly);
         let hints = p.dictation_hints(&in_app("com.apple.Terminal")).unwrap().vocabulary;
-        assert_eq!(hints[0], "Corvane");
+        assert_eq!(hints[0], "Binju");
         assert!(hints.contains(&"kubectl".to_string()));
         assert!(hints.len() <= VOCAB_PER_DICTATION);
         // Nothing from a family in an app no family lists.
-        assert_eq!(p.dictation_hints(&in_app("com.example.unknown")).unwrap().vocabulary, ["Corvane"]);
+        assert_eq!(p.dictation_hints(&in_app("com.example.unknown")).unwrap().vocabulary, ["Binju"]);
     }
 
     #[test]

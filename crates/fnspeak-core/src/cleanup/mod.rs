@@ -235,7 +235,7 @@ const NUMBER_WORDS: &[&str] = &[
 /// Words the speaker said that are missing from the output, leaving out the
 /// ones any cleanup may drop. A word counts as kept if the output has it,
 /// has a respelling of it ("Rahman" → "Raman"), has it merged into a
-/// longer word ("kin ju" → "Corvane"), or has a word that sounds the same in
+/// longer word ("bin ju" → "Binju"), or has a word that sounds the same in
 /// its place ("wood" → "would").
 fn dropped_words(input_words: &[String], output_words: &[String], alike: &dyn Fn(&str, &str) -> bool) -> Vec<String> {
     let output: HashSet<&str> = output_words.iter().map(String::as_str).collect();
@@ -851,7 +851,7 @@ pub fn guardrail_after_breaks(
         .chain(vocabulary.iter().flat_map(|t| words(t)))
         .chain(GLUE_WORDS.iter().map(|w| w.to_string()))
         .collect();
-    // Vocabulary fixes can merge spoken pieces ("kin ju" → "Corvane").
+    // Vocabulary fixes can merge spoken pieces ("bin ju" → "Binju").
     let joined_input: String = input_words.concat();
 
     let novel: Vec<&String> = output_words
@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn guardrail_accepts_vocab_merges() {
-        assert!(guardrail("push the kin ju build", "Push the Corvane build.", &[]).is_ok());
+        assert!(guardrail("push the bin ju build", "Push the Binju build.", &[]).is_ok());
         assert!(guardrail("ask siobhan", "Ask Siobhán.", &["Siobhán".into()]).is_ok());
     }
 
@@ -1339,8 +1339,8 @@ mod tests {
         assert!(guardrail("Unk and O Jo sat on a fallen tree trunk.", "Unk and Ojo sat on a fallen tree-trunk.", &[]).is_ok());
         assert!(guardrail("ask Priya Rahman about it", "Ask Priya Raman about it.", &["Priya Raman".into()]).is_ok());
         // A misheard word replaced by the vocabulary term it was.
-        let fixed = "I moved the Tessaly landing page off of Tauri.";
-        assert!(guardrail("I moved the varescent landing page off of Tori.", fixed, &["Tessaly".into(), "Tauri".into()]).is_ok());
+        let fixed = "I moved the Lirescent landing page off of Tauri.";
+        assert!(guardrail("I moved the laressent landing page off of Tori.", fixed, &["Lirescent".into(), "Tauri".into()]).is_ok());
         // Stutters.
         assert!(guardrail("I I think the the build is fine", "I think the build is fine.", &[]).is_ok());
         // Spoken formatting and, in code, spoken symbols.
@@ -1454,11 +1454,11 @@ mod tests {
 
     #[test]
     fn trims_names_the_speaker_did_not_say() {
-        let vocab = vec!["Priya Raman".to_string(), "Brindle Ashdown".to_string()];
+        let vocab = vec!["Priya Raman".to_string(), "Papaya Friday".to_string()];
         assert_eq!(trim_expanded_terms("send it to priya", "Send it to Priya Raman.", &vocab), "Send it to Priya.");
         assert_eq!(trim_expanded_terms("ask priya raman", "Ask Priya Raman.", &vocab), "Ask Priya Raman.");
         assert_eq!(trim_expanded_terms("ask Priya Rahman", "Ask Priya Raman.", &vocab), "Ask Priya Raman.");
-        assert_eq!(trim_expanded_terms("the brindle ashdown repo", "The Brindle Ashdown repo.", &vocab), "The Brindle Ashdown repo.");
+        assert_eq!(trim_expanded_terms("the papaya friday repo", "The Papaya Friday repo.", &vocab), "The Papaya Friday repo.");
     }
 
     #[test]

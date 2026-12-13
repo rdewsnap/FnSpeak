@@ -1,8 +1,8 @@
 // Transcript-only examples: they test cleanup without audio. Record your own clips for real numbers.
 {"id": "vocab-01", "category": "vocab", "transcript": "Push the flow state build to staging tonight.", "reference": "Push the FnSpeak build to staging tonight.", "terms": ["FnSpeak"]}
 {"id": "vocab-02", "category": "vocab", "transcript": "Can you ask pria ramen to review the PG vector migration", "reference": "Can you ask Priya Raman to review the pgvector migration?", "terms": ["Priya Raman", "pgvector"]}
-{"id": "vocab-03", "category": "vocab", "transcript": "The pellam fenwick transfer upload is timing out again.", "reference": "The Marrow upload is timing out again.", "terms": ["Marrow"], "context": {"app_id": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}
-{"id": "vocab-04", "category": "vocab", "transcript": "I moved the viressent landing page off of towery.", "reference": "I moved the Tessaly landing page off of Tauri.", "terms": ["Tessaly", "Tauri"]}
+{"id": "vocab-03", "category": "vocab", "transcript": "The qos fast relay upload is timing out again.", "reference": "The QoSFastRelay upload is timing out again.", "terms": ["QoSFastRelay"], "context": {"app_id": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}
+{"id": "vocab-04", "category": "vocab", "transcript": "I moved the lirressent landing page off of towery.", "reference": "I moved the Lirescent landing page off of Tauri.", "terms": ["Lirescent", "Tauri"]}
 {"id": "filler-01", "category": "filler", "transcript": "Um so I think uh we should probably just ship it on Friday.", "reference": "I think we should probably just ship it on Friday."}
 {"id": "filler-02", "category": "filler", "transcript": "Hmm, the the tests are, like, mostly passing, you know, except the auth ones.", "reference": "The tests are mostly passing, except the auth ones."}
 {"id": "filler-03", "category": "filler", "transcript": "Uh, can you, um, send me the deck before the meeting?", "reference": "Can you send me the deck before the meeting?"}

@@ -95,7 +95,6 @@
     {"term": "CommBank", "sounds_like": ["comm bank"], "category": "banking", "fix_case": true},
     {"term": "Westpac", "sounds_like": ["west pac"], "category": "banking", "fix_case": true},
     {"term": "Wealthsimple", "sounds_like": ["wealth simple"], "category": "banking", "fix_case": true},
-    {"term": "Oswyn", "category": "banking", "fix_case": true},
     {"term": "DraftKings", "sounds_like": ["draft kings"], "category": "banking", "fix_case": true},
     {"term": "FanDuel", "sounds_like": ["fan duel"], "category": "banking", "fix_case": true},
     {"term": "Amazon", "category": "shopping", "hint": true},

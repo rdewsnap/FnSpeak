@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn thin_clips_get_no_vocabulary() {
-        let vocab: Vec<String> = vec!["Corvane".into(), "PR".into()];
+        let vocab: Vec<String> = vec!["Binju".into(), "PR".into()];
         assert!(prompt_vocabulary(&vocab, true).is_empty());
         assert_eq!(prompt_vocabulary(&vocab, false), &vocab[..]);
         // The text before a chunk still goes in: it is what was said.
@@ -388,10 +388,10 @@ mod tests {
 
     #[test]
     fn a_short_clip_that_copies_the_hint_is_heard_again() {
-        let terms = vocab(&["Claude", "CLAUDE.md", "Corvane", "pgvector", "GitHub"]);
+        let terms = vocab(&["Claude", "CLAUDE.md", "Binju", "pgvector", "GitHub"]);
         // From the history: 0.9 s of "Claude".
         assert!(copies_hint("Claude.md, G: Claude.", &terms));
-        assert!(copies_hint("Corvane, pgvector, GitHub.", &terms));
+        assert!(copies_hint("Binju, pgvector, GitHub.", &terms));
         assert!(copies_hint("Terms: Claude.", &terms));
         assert!(needs_plain_retry(0.9, &terms, "Claude.md, G: Claude."));
         // Not on a longer clip, or with no vocabulary in the prompt.
@@ -401,13 +401,13 @@ mod tests {
 
     #[test]
     fn short_clips_that_sound_said_are_kept() {
-        let terms = vocab(&["Claude", "CLAUDE.md", "Corvane", "pgvector", "GitHub", "Sarah"]);
+        let terms = vocab(&["Claude", "CLAUDE.md", "Binju", "pgvector", "GitHub", "Sarah"]);
         for said in [
             "Claude.",
-            "Corvane",
+            "Binju",
             "Yes.",
             "Ship it.",
-            "Ask Claude about Corvane.",
+            "Ask Claude about Binju.",
             "Sarah, yes.",
             "CLAUDE.md, yes.",
             "At 3:30.",

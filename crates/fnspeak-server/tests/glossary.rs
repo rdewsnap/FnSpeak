@@ -13,7 +13,7 @@ async fn members_share_a_glossary() {
     let (owner, member, team_id) = team_with_member(&app, "gl-owner@example.com", "gl-member@example.com").await;
     let path = format!("/v1/teams/{team_id}/glossary");
 
-    let (status, body) = app.post(&path, &owner, json!({ "terms": ["pgvector", "Corvane", "  Priya   Raman "] })).await;
+    let (status, body) = app.post(&path, &owner, json!({ "terms": ["pgvector", "Binju", "  Priya   Raman "] })).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["added"].as_array().unwrap().len(), 3);
 
@@ -23,11 +23,11 @@ async fn members_share_a_glossary() {
 
     let (_, mine) = app.get("/v1/glossary", &member).await;
     let terms: Vec<&str> = mine["terms"].as_array().unwrap().iter().map(|t| t["term"].as_str().unwrap()).collect();
-    assert_eq!(terms, vec!["FnSpeak", "Corvane", "pgvector", "Priya Raman"]);
+    assert_eq!(terms, vec!["Binju", "FnSpeak", "pgvector", "Priya Raman"]);
 
     // A member can't remove someone else's term, but the owner can.
-    let corvane = mine["terms"].as_array().unwrap().iter().find(|t| t["term"] == "Corvane").unwrap();
-    let del = format!("{path}/{}", corvane["id"].as_str().unwrap());
+    let binju = mine["terms"].as_array().unwrap().iter().find(|t| t["term"] == "Binju").unwrap();
+    let del = format!("{path}/{}", binju["id"].as_str().unwrap());
     assert_eq!(app.call("DELETE", &del, Some(&member), None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(app.call("DELETE", &del, Some(&owner), None).await.0, StatusCode::NO_CONTENT);
 

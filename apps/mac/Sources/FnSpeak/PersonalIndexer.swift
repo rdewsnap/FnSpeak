@@ -57,7 +57,7 @@ final class PersonalIndexer {
             let predicate = self.events.predicateForEvents(withStart: start, end: end, calendars: nil)
             var terms = Set<String>()
             for event in self.events.events(matching: predicate) {
-                // Short titles are usually names ("Corvane standup"); long ones are sentences.
+                // Short titles are usually names ("Binju standup"); long ones are sentences.
                 if let title = event.title, title.split(separator: " ").count <= 4 { terms.insert(title) }
                 for attendee in event.attendees ?? [] {
                     if let name = attendee.name, name.contains(" "), !name.contains("@") { terms.insert(name) }

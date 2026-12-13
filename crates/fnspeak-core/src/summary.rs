@@ -322,12 +322,12 @@ mod tests {
     fn short_meeting_is_one_call() {
         let (store, id) = store_with_meeting(10);
         let llm = Fake::new(200_000);
-        let m = summarize_meeting(&store, Some(&llm), &["Corvane".into()], id).unwrap();
+        let m = summarize_meeting(&store, Some(&llm), &["Binju".into()], id).unwrap();
         let calls = llm.calls();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].contains("Participants: Priya"));
         assert!(calls[0].contains("write as \"we\""));
-        assert!(calls[0].contains("<vocabulary>Corvane</vocabulary>"));
+        assert!(calls[0].contains("<vocabulary>Binju</vocabulary>"));
         assert!(calls[0].contains("[00:00:05] Others: Line 1"));
         assert_eq!(m.status, crate::notes::MeetingStatus::Done);
         assert_eq!(m.action_items[0].owner.as_deref(), Some("Priya"));

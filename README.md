@@ -10,7 +10,7 @@ Speech-to-text never leaves your machine. On most Apple Silicon Macs the cleanup
 
 Hold Fn and talk. When you let go, the text lands in whatever field you were in, cleaned up: fillers gone, stutters and repeats gone, and if you corrected yourself mid-sentence ("book it for Monday, actually Tuesday") you get the corrected version. It reads the field you're typing into, so Slack gets casual, Mail gets prose, and the terminal gets exactly what you said. It also knows each app's own words: say "slash goal clear" in a coding agent and it types `/goal clear`, "git rebase dash i" in a terminal types `git rebase -i`, and "pound general" in Slack types `#general`. In Mail, "I had to slash the budget" stays a sentence. The lists are plain files you can add to; see [the format](crates/fnspeak-core/src/apps/families/README.md).
 
-It knows your words. It picks names up from your projects folder, contacts and calendar, and it learns from you: if it hears "kin ju" and you retype it to Corvane, next time it's Corvane. There's an undo on the pill if it guessed wrong.
+It knows your words. It picks names up from your projects folder, contacts and calendar, and it learns from you: if it hears "bin ju" and you retype it to Binju, next time it's Binju. There's an undo on the pill if it guessed wrong.
 
 Say "scratch that" to drop the last sentence, "new line" or "new paragraph" for what you'd expect, and "send it" to press Return if you've turned that on.
 

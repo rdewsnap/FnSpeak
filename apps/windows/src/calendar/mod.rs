@@ -227,7 +227,7 @@ pub fn next(meetings: &[Upcoming], now: i64) -> Option<&Upcoming> {
 
 /// Names for the vocabulary from the last and next 30 days, as
 /// PersonalIndexer.indexCalendar picks them: short titles (usually names,
-/// like "Corvane standup") and attendees' full names.
+/// like "Binju standup") and attendees' full names.
 pub fn names(sources: &[Source], now: DateTime<Utc>) -> Vec<String> {
     let from = now - chrono::Duration::days(30);
     let to = now + chrono::Duration::days(30);

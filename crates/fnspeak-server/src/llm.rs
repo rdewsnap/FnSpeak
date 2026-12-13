@@ -458,20 +458,20 @@ mod tests {
     #[test]
     fn cleanup_message_matches_the_app_layout() {
         let req = CleanupRequest {
-            transcript: "yep kin ju is live".into(),
+            transcript: "yep bin ju is live".into(),
             app_name: "Slack".into(),
             window_title: "#eng".into(),
             text_before: "did the deploy go out?".into(),
             style: "Casual chat.".into(),
-            vocabulary: vec!["Corvane".into()],
-            likely_fixes: vec![LikelyFix { heard: "kin ju".into(), term: "Corvane".into() }],
+            vocabulary: vec!["Binju".into()],
+            likely_fixes: vec![LikelyFix { heard: "bin ju".into(), term: "Binju".into() }],
         };
         let msg = cleanup_message(&req);
         assert!(msg.starts_with("<context>\nApp: Slack\nWindow: #eng\nText before cursor: did the deploy go out?\n</context>"));
         assert!(msg.contains("<style>Casual chat.</style>"));
-        assert!(msg.contains("<vocabulary>Corvane</vocabulary>"));
-        assert!(msg.contains("\"kin ju\" → Corvane"));
-        assert!(msg.ends_with("<transcript>yep kin ju is live</transcript>"));
+        assert!(msg.contains("<vocabulary>Binju</vocabulary>"));
+        assert!(msg.contains("\"bin ju\" → Binju"));
+        assert!(msg.ends_with("<transcript>yep bin ju is live</transcript>"));
     }
 
     #[test]
@@ -482,11 +482,11 @@ mod tests {
             title: "Launch sync".into(),
             participants: vec!["Priya Raman".into(), "Sam".into()],
             user_took_part: None,
-            vocabulary: vec!["Corvane".into()],
+            vocabulary: vec!["Binju".into()],
         };
         let msg = summary_message(&req);
         assert!(msg.starts_with("<meeting>\nTitle: Launch sync\nParticipants: Priya Raman, Sam\nPerspective: the user took part"));
-        assert!(msg.contains("</meeting>\n<vocabulary>Corvane</vocabulary>\n<transcript>\n[00:00:04]"));
+        assert!(msg.contains("</meeting>\n<vocabulary>Binju</vocabulary>\n<transcript>\n[00:00:04]"));
     }
 
     #[test]
