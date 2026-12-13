@@ -243,6 +243,21 @@ final class Overlay {
         let action: String
         var symbol = "record.circle"
         var cancel = "Cancel"
+        /// One line: `heading` and a small `action` button, nothing else.
+        /// Esc or a click anywhere else puts it away. For notes that matter
+        /// less than a question, like a dictation that didn't come through.
+        var brief = false
+        /// Tells two questions apart, even with the same words, so a click
+        /// meant for one never answers the next.
+        var id = UUID()
+
+        /// The one-line card offering to try a dictation again.
+        static func tryAgain(_ heading: String) -> Confirmation {
+            Confirmation(heading: heading, question: "", action: "Try again", symbol: "arrow.clockwise", cancel: "", brief: true)
+        }
+
+        /// How long the one-line card stays when nobody touches it.
+        static let briefLifetime: TimeInterval = 4
     }
 
     /// "Meeting over?", asked on the pill while a meeting records and has
@@ -265,6 +280,13 @@ final class Overlay {
         @Published var confirmation: Confirmation?
         var confirmAction: (() -> Void)?
         var cancelConfirmation: (() -> Void)?
+
+        /// A click on the question `id`: goes ahead, or doesn't. Nothing
+        /// when another question has taken its place.
+        func answer(_ id: UUID, go: Bool) {
+            guard confirmation?.id == id else { return }
+            (go ? confirmAction : cancelConfirmation)?()
+        }
         @Published var level: Float = 0
         /// What the dictation has heard so far, while listening.
         @Published var live = LiveWords.none
@@ -411,6 +433,7 @@ final class Overlay {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let host = ClickThroughHostingView(rootView: PillView(model: model))
         host.dragFrame = { [weak self] in self?.restingPillFrame ?? .zero }
+        host.shownCard = { [weak self] in self?.model.confirmation?.id }
         host.dragMoved = { [weak self] in self?.dragMoved() }
         host.dragEnded = { [weak self] in self?.dragEnded() }
         panel.contentView = host
@@ -784,6 +807,8 @@ final class Overlay {
     /// `timeout` seconds, does nothing; it waits while the pointer is on it.
     func confirm(_ confirmation: Confirmation, timeout: TimeInterval = 8, action: @escaping () -> Void) {
         confirmToken += 1
+        // The question this replaces stops watching for Esc and clicks.
+        stopWatchingForDismissal()
         let token = confirmToken
         model.confirmAction = { [weak self] in
             self?.endConfirmation()
@@ -793,6 +818,41 @@ final class Overlay {
         model.confirmation = confirmation
         refreshIdle()
         expire(token, after: timeout)
+        if confirmation.brief { watchForDismissal() }
+    }
+
+    /// Watching for Esc and clicks away while a brief card is up.
+    private var dismissMonitors: [Any] = []
+    var isWatchingForDismissal: Bool { !dismissMonitors.isEmpty }
+
+    /// Esc, or a click anywhere but the card, puts a brief card away. The
+    /// card never takes focus, so Esc is seen through a global monitor,
+    /// which only hears keys while FnSpeak has Accessibility; without it
+    /// the card still goes on its own.
+    private func watchForDismissal() {
+        stopWatchingForDismissal()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let escape: UInt16 = 53
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks.union(.keyDown), handler: { [weak self] event in
+            guard event.type != .keyDown || event.keyCode == escape else { return }
+            self?.endConfirmation()
+        }) { dismissMonitors.append(global) }
+        // Clicks in FnSpeak's own windows, and Esc while one of them has focus.
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown), handler: { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                guard event.keyCode == escape else { return event }
+                self.endConfirmation()
+                return event
+            }
+            if event.window !== self.panel { self.endConfirmation() }
+            return event
+        }) { dismissMonitors.append(local) }
+    }
+
+    private func stopWatchingForDismissal() {
+        dismissMonitors.forEach(NSEvent.removeMonitor)
+        dismissMonitors = []
     }
 
     private func expire(_ token: Int, after delay: TimeInterval) {
@@ -807,6 +867,7 @@ final class Overlay {
     /// Stop asking, if anything was being asked.
     func endConfirmation() {
         confirmToken += 1
+        stopWatchingForDismissal()
         model.confirmAction = nil
         model.cancelConfirmation = nil
         guard model.confirmation != nil else { return }
@@ -1000,9 +1061,14 @@ final class Overlay {
 }
 
 /// The panel never becomes key, so the first click has to count.
-private final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
     /// Where the resting pill is, top-left origin; empty when it can't be moved.
     var dragFrame: (() -> CGRect)?
+    /// The card on the pill now, if any, so a press on one card is never
+    /// a click on another that took its place before the release.
+    var shownCard: (() -> UUID?)?
+    /// Presses handed on to the buttons under them, for tests.
+    private(set) var forwardedPresses = 0
     var dragMoved: (() -> Void)?
     var dragEnded: (() -> Void)?
 
@@ -1019,13 +1085,18 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
             return super.mouseDown(with: event)
         }
         let start = NSEvent.mouseLocation
+        let pressedCard = shownCard?()
         var dragging = false
         while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
             if next.type == .leftMouseUp {
                 if dragging { break }
+                // Another card took the place of the one pressed: the
+                // click was meant for that one, so it goes nowhere.
+                guard shownCard?() == pressedCard else { return }
                 // Never left the spot: put the release back and let the
                 // button under it have the whole click.
                 NSApp.postEvent(next, atStart: true)
+                forwardedPresses += 1
                 return super.mouseDown(with: event)
             }
             let mouse = NSEvent.mouseLocation
@@ -1295,7 +1366,53 @@ private struct PillView: View {
 
     /// The idle pill asking before it goes ahead: the reason on top, then
     /// the question with Cancel beside the button that does it.
+    @ViewBuilder
     private func confirmPill(_ confirmation: Overlay.Confirmation) -> some View {
+        if confirmation.brief {
+            briefPill(confirmation)
+        } else {
+            twoLineConfirmPill(confirmation)
+        }
+    }
+
+    /// The one-line card: what happened, and a small button to do something
+    /// about it. The size and shape of the pill's other notes.
+    private func briefPill(_ confirmation: Overlay.Confirmation) -> some View {
+        let scale = model.scale
+        let shape = Capsule()
+        return HStack(spacing: 8 * scale) {
+            Text(confirmation.heading).lineLimit(1).fixedSize()
+            Button { model.answer(confirmation.id, go: true) } label: {
+                HStack(spacing: 4 * scale) {
+                    Image(systemName: confirmation.symbol)
+                        .font(.system(size: 10 * scale, weight: .semibold))
+                    Text(confirmation.action).lineLimit(1).fixedSize()
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 8 * scale)
+                .padding(.vertical, 3 * scale)
+                .background(Capsule().fill(Color.white))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            // Its capsule reaches into the pill's padding rather than making
+            // the pill taller.
+            .padding(.vertical, -3 * scale)
+            .padding(.trailing, -7 * scale)
+        }
+        .font(.system(size: 12 * scale, weight: .medium))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14 * scale)
+        .padding(.vertical, 8 * scale)
+        .background(shape.fill(Color.black))
+        .overlay(shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.5))
+        .contentShape(shape)
+        .reportsPillFrame()
+        .padding(Overlay.edgeInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: model.alignment)
+    }
+
+    private func twoLineConfirmPill(_ confirmation: Overlay.Confirmation) -> some View {
         let scale = model.scale
         return twoLinePill {
             // As tall as the meeting prompt's heading with its close button.
@@ -1311,7 +1428,7 @@ private struct PillView: View {
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 0)
-                Button { model.cancelConfirmation?() } label: {
+                Button { model.answer(confirmation.id, go: false) } label: {
                     Text(confirmation.cancel)
                         .font(.system(size: 12.5 * scale, weight: .medium))
                         .lineLimit(1).fixedSize()
@@ -1321,7 +1438,7 @@ private struct PillView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.white.opacity(0.7))
-                recordButton(confirmation.action) { model.confirmAction?() }
+                recordButton(confirmation.action) { model.answer(confirmation.id, go: true) }
             }
         }
     }

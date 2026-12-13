@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var mainWindow: MainWindowController?
     private var settingsWindow: SettingsWindowController?
+    /// Keeps Settings on the main window while both are open.
+    private let settingsDocking = SettingsDocking()
     private var onboardingWindow: NSWindow?
     private var prefsObserver: AnyCancellable?
     private var signalSources: [DispatchSourceSignal] = []
@@ -198,7 +200,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         meetings.showLibrary = { [weak self] in self?.showSettings(tab: .meetingsPage) }
         // Docking a meeting to the edge takes the place of the main window.
-        meetings.hideApp = { [weak self] in self?.mainWindow?.window?.orderOut(nil) }
+        meetings.hideApp = { [weak self] in
+            // Settings comes off the main window first, or it goes too.
+            self?.settingsDocking.mainWillHide()
+            self?.mainWindow?.window?.orderOut(nil)
+        }
         // Starts the calendar reads, the pill's Meeting button and (once
         // `begin` has run) the call detector, if meetings are on.
         meetingsObserver = prefs.$meetingsEnabled
@@ -539,8 +545,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !self.meetings.isRecording, self.prefs.overlayPosition != "hidden" else {
                 return self.overlay.show(.error(DictationSafetyNet.Words.useMenu))
             }
-            self.overlay.confirm(.init(heading: heading, question: "Try again?", action: "Try again", symbol: "arrow.clockwise", cancel: "Not now"),
-                                 timeout: 20, action: tryAgain)
+            // One line, gone in a few seconds; it stays in the menu for a day.
+            self.overlay.confirm(.tryAgain(heading), timeout: Overlay.Confirmation.briefLifetime, action: tryAgain)
             self.overlay.show(.hidden)
         }
         safetyNet.run = { [weak self] in self?.dictateAgain($0) }
@@ -1011,13 +1017,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mainWindow = MainWindowController(engine: engine, indexer: indexer, actions: actions)
         }
         mainWindow?.show(tab: tab)
+        if let window = mainWindow?.window {
+            settingsDocking.setMain(window)
+            settingsDocking.mainShown()
+        }
     }
 
     private func showSettingsWindow() {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(engine: engine, indexer: indexer)
         }
+        if let window = settingsWindow?.window { settingsDocking.setSettings(window) }
+        if let window = mainWindow?.window { settingsDocking.setMain(window) }
+        settingsDocking.settingsWillShow()
         settingsWindow?.show()
+        settingsDocking.settingsShown()
     }
 
     // MARK: - Meetings on the calendar
