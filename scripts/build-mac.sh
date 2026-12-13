@@ -181,6 +181,11 @@ assemble_bundle() {
     # Which flavour this is, and the commit, for About and the captures.
     /usr/libexec/PlistBuddy -c "Add :FnSpeakBuildFlavor string $FNSPEAK_BUILD" "$OUT/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :FnSpeakCommit string $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" "$OUT/Contents/Info.plist"
+    # Developer and tester builds keep each dictation's audio, so their
+    # microphone prompt has to say so.
+    if [[ "$FNSPEAK_BUILD" != "customer" ]]; then
+        plutil -replace NSMicrophoneUsageDescription -string "FnSpeak uses the microphone while you hold the Fn key to turn your speech into text, and to transcribe meetings you choose to record. This $FNSPEAK_BUILD build also saves each dictation's audio on your Mac. If you choose FnSpeak Cloud, dictation audio is sent to FnSpeak's servers too." "$OUT/Contents/Info.plist"
+    fi
     cp "$APP_SRC/Support/AppIcon.icns" "$OUT/Contents/Resources/AppIcon.icns"
     # Opt-in Liquid Glass icon for macOS 26: compile the Icon Composer file
     # into Assets.car and point CFBundleIconName at it. Needs Xcode 26's actool;

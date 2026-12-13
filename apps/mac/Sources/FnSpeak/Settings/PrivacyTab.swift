@@ -43,7 +43,7 @@ struct PrivacyTab: View {
                 }
                 if prefs.usesCloud {
                     fact("mic.fill", "Your voice", "Sent to FnSpeak Cloud", stays: cloudIsSafe,
-                         "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some on-screen context goes with it: the app name, the text before your cursor and any of your vocabulary that helps. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. \(Self.keptAudio) Meetings are always transcribed on this Mac; their summaries are written by FnSpeak Cloud from the transcript text.")
+                         "Each dictation's audio goes to FnSpeak Cloud, which turns it into text, tidies it and sends the text back. Some context goes with it: the app name, the website's host or a few words of the window title, the text before your cursor, and up to 40 of your vocabulary words, which can include names from Contacts and Calendar, to help spell them. If FnSpeak Cloud can't be reached, the dictation is done on this Mac instead. \(Self.keptAudio) Meetings are always transcribed on this Mac; FnSpeak Cloud writes their summaries from the transcript, the event's title and who's in it.")
                 } else {
                     #if FNSPEAK_TESTER
                     fact("mic.fill", "Your voice", "Never leaves", stays: true,
@@ -59,7 +59,7 @@ struct PrivacyTab: View {
                          "The text comes back from FnSpeak Cloud with the cleanup done there. Apps you've excluded and password fields are never read.")
                 case "ownModel":
                     fact("text.bubble", "Dictation text", "Sent for cleanup", stays: false,
-                         "After transcription, the text goes to \(prefs.cloudProvider.label) to be tidied: the transcript, any of your vocabulary it mentions, and some on-screen context (app name, window title and the text before your cursor). Apps you've excluded and password fields are never read.")
+                         "After transcription, the text goes to \(prefs.cloudProvider.label) to be tidied: the transcript, up to 40 of your vocabulary words, which can include names from Contacts and Calendar, and some on-screen context (app name, window title and the text before your cursor). Apps you've excluded and password fields are never read.")
                 case "local":
                     fact("text.bubble", "Dictation text", "Stays here", stays: true,
                          "Cleanup runs in a model on this Mac.")
@@ -72,15 +72,15 @@ struct PrivacyTab: View {
                 }
                 if syncing {
                     fact("note.text", "Notes and meetings", "Synced to your account", stays: false,
-                         "Titles, text, summaries and transcript text go to your account's server so your other Macs have them. Turn Sync off in Account to stop.")
+                         "Titles, text, summaries and transcript text go to your account's server so your other Macs have them. Turn Sync off in Account to stop.\(notesAlsoSent)")
                 } else {
-                    fact("note.text", "Notes and meetings", "Stay here", stays: true,
-                         "Kept in a folder on this Mac. They only sync if you sign in and turn Sync on.")
+                    fact("note.text", "Notes and meetings", notesStay ? "Stay here" : "Kept here", stays: notesStay,
+                         "Kept in a folder on this Mac. They only sync if you sign in and turn Sync on.\(notesAlsoSent)")
                 }
-                fact("person.crop.circle", "Contacts, calendar and projects", "Stay here", stays: true,
-                     "Names are read on this Mac and kept in a local list. One only leaves inside a cloud cleanup request, and only when you say it.")
+                fact("person.crop.circle", "Contacts, calendar and projects", namesStay ? "Stay here" : "Some names sent", stays: namesStay,
+                     namesDetail)
                 fact("chart.bar.xaxis", "Analytics", "None collected", stays: true,
-                     "No tracking, telemetry or crash reports. The app also goes online for a model download or an update check, when you click the button for one.")
+                     "No tracking, telemetry or crash reports. The app also goes online to download models (when you ask, when you turn on Meetings, or in the background after you choose FnSpeak Cloud) and to check for updates when you click the button.")
             }
 
             #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
@@ -160,17 +160,53 @@ struct PrivacyTab: View {
     private var cloudIsSafe: Bool { prefs.usesCloud && account.isSignedIn && account.usesCloud }
 
     /// The only thing leaving is dictation to FnSpeak Cloud.
-    private var onlyCloudLeaves: Bool { cloudIsSafe && !syncing }
+    private var onlyCloudLeaves: Bool { cloudIsSafe && !syncing && !webhookOn }
+
+    private var webhookOn: Bool { Webhook.endpoint != nil }
+
+    /// A model off this Mac writes summaries and titles: FnSpeak Cloud or
+    /// the user's own provider.
+    private var summariesLeave: Bool { prefs.usesCloud || prefs.mode == "ownModel" }
+
+    private var summaryPlace: String { prefs.usesCloud ? "FnSpeak Cloud" : prefs.cloudProvider.label }
+
+    private var notesStay: Bool { !summariesLeave && !webhookOn }
+
+    /// What else happens to notes and meetings, after a leading space.
+    private var notesAlsoSent: String {
+        var out = ""
+        if summariesLeave {
+            out += " Meeting transcripts go to \(summaryPlace) for summaries, and an untitled note's text for a title."
+        }
+        if webhookOn { out += " New and changed notes and finished meetings are posted to your webhook." }
+        return out
+    }
+
+    private var namesStay: Bool { !summariesLeave && !prefs.calendarAppendSummary }
+
+    private var namesDetail: String {
+        var out = "Names are read on this Mac and kept in a local list."
+        if summariesLeave {
+            out += " With \(summaryPlace), \(Self.vocabularySent) go with each request to help spell them, whether you say them or not. Meeting summaries also get the event's title and who's in it."
+        }
+        if prefs.calendarAppendSummary {
+            out += " A recorded meeting's summary is added to its calendar event, which your calendar service then syncs."
+        }
+        return out
+    }
+
+    static let vocabularySent = "up to 40 of your vocabulary words, which can include names from Contacts and Calendar,"
 
     /// What is leaving this Mac right now, in a few words each.
     private var leaving: [String] {
         var out: [String] = []
         if prefs.usesCloud {
-            out.append("dictation audio and context, to FnSpeak Cloud")
+            out.append("dictation audio and context, meeting transcripts and untitled notes, to FnSpeak Cloud")
         } else if prefs.mode == "ownModel" {
-            out.append("dictation text, for cleanup")
+            out.append("dictation text, meeting transcripts and untitled notes, to \(prefs.cloudProvider.label)")
         }
         if syncing { out.append("notes and meetings, to sync them") }
+        if webhookOn { out.append("notes and meetings, to your webhook") }
         return out
     }
 

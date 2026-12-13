@@ -184,12 +184,12 @@ struct AccountTab: View {
     private var privacySection: some View {
         KitSection(title: "What is sent") {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Signed out, nothing is sent and FnSpeak works entirely on this Mac.")
+                Text("Signed out, nothing is sent to FnSpeak's servers.")
                 Text("Signed in, the server gets your email address and, when you use them:")
                 Text("• **Dictation audio** goes to FnSpeak Cloud's speech host only when FnSpeak runs on FnSpeak Cloud, and isn't kept. Otherwise speech is transcribed on this Mac.")
                 Text("• **Notes and meetings** (titles, text, summaries, action items and transcript text) only while **Sync** is on. They're private to you unless you share one with a team.")
                 Text("• **Shared items** are readable by every member of that team. Only you can change or delete them.")
-                Text("• **Your teams' glossaries** are downloaded into your vocabulary. Nothing from your own vocabulary is uploaded unless you add it to a team's glossary.")
+                Text("• **Your teams' glossaries** are downloaded into your vocabulary. Your own vocabulary is only shared if you add it to a team's glossary, but up to 40 of its words go with each Cloud request to help spell them.")
                 if account.usesCloud {
                     Text("• **Dictation text** when FnSpeak runs on FnSpeak Cloud, and **meeting transcripts** for summaries. The server stores token counts, not the text, unless you turn on **Help improve FnSpeak**, which keeps the text of your Cloud dictations.")
                 } else {

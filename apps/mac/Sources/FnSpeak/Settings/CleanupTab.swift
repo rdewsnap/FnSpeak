@@ -158,7 +158,7 @@ struct CleanupTab: View {
 
     private var placeExplanation: String {
         if prefs.usesCloud {
-            return "Your audio is sent to FnSpeak Cloud, which turns it into text and tidies it, along with the app name, the text before your cursor and any of your vocabulary that helps. Fast on any Mac. If FnSpeak Cloud can't be reached, that dictation is done on this Mac instead, so nothing is lost."
+            return "Your audio is sent to FnSpeak Cloud, which turns it into text and tidies it, along with the app name, the website's host or a few words of the window title, the text before your cursor, and up to 40 of your vocabulary words, which can include names from Contacts and Calendar. Fast on any Mac. If FnSpeak Cloud can't be reached, that dictation is done on this Mac instead, so nothing is lost."
         }
         if prefs.mode == "ownModel" {
             return "Speech is turned into text on this Mac and the audio never leaves it. The text goes to your own model to be tidied, set up below."
