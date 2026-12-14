@@ -7,8 +7,10 @@ import Foundation
 /// copy of `crates/fnspeak-server`. Every call is optional; the app works
 /// the same without an account.
 struct ServerClient {
-    /// The hosted service. Self-hosters type their own URL in Settings.
-    static let cloudURL = "https://cloud.fnspeak.com"
+    /// The hosted service, from `cloud_api_base` in Cargo.toml
+    /// (Generated/BuildSettings.swift). Self-hosters type their own URL in
+    /// Settings.
+    static let cloudURL = BuildSettings.cloudAPIBase
 
     let baseURL: URL
     var token: String?

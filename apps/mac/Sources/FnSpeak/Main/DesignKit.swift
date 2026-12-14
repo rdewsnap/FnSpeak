@@ -63,7 +63,7 @@ struct Skin {
 }
 
 extension Skin {
-    /// The look of fnspeak.com: warm paper, near-black ink, serif titles and
+    /// The look of the FnSpeak website: warm paper, near-black ink, serif titles and
     /// one clay accent.
     static let paper = Skin(
         page: Pair(light: 0xfcfcfb, dark: 0x15161a),

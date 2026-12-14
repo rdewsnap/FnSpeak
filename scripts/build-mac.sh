@@ -140,14 +140,18 @@ generate_settings() {
     # scripts/app-settings.sh), compiled into the app so `swift test` sees
     # them too.
     echo "==> Writing build settings"
-    local version
+    local version site_base cloud_api_base
     version="$("$ROOT/scripts/app-settings.sh" version)"
+    site_base="$("$ROOT/scripts/app-settings.sh" site-base)"
+    cloud_api_base="$("$ROOT/scripts/app-settings.sh" cloud-api-base)"
     mkdir -p "$APP_SRC/Sources/FnSpeak/Generated"
     cat > "$APP_SRC/Sources/FnSpeak/Generated/BuildSettings.swift" <<SWIFT
 // Written by scripts/build-mac.sh from Cargo.toml. Don't edit: change
 // Cargo.toml and rebuild.
 enum BuildSettings {
     static let version = "$version"
+    static let siteBase = "$site_base"
+    static let cloudAPIBase = "$cloud_api_base"
 }
 SWIFT
 }

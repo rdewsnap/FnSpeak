@@ -11,6 +11,14 @@ version = "1.0.0-beta.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
+# The Mac app's other release settings, next to the version and read the same
+# way. Each is one line here and a rebuild.
+[workspace.metadata.fnspeak]
+# The website every link in the app opens (download page and the like).
+site_base = "https://fnspeak.tech"
+# FnSpeak Cloud's API, which is not the website.
+cloud_api_base = "https://cloud.fnspeak.com"
+
 [workspace.dependencies]
 fnspeak-core = { path = "crates/fnspeak-core" }
 anyhow = "1"

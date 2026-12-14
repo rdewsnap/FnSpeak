@@ -4,12 +4,25 @@
 import Foundation
 
 enum AppInfo {
-    static let repoURL = URL(string: "https://github.com/rdewsnap/FnSpeak")!
-    static let helpURL = URL(string: "https://github.com/rdewsnap/FnSpeak#readme")!
-    static let releasesURL = URL(string: "https://github.com/rdewsnap/FnSpeak/releases")!
+    // Every website link is a page on `site_base` in Cargo.toml
+    // (Generated/BuildSettings.swift), so moving the site is one line there.
+
+    /// A page on the website: `path` starts with a slash.
+    static func site(_ path: String) -> URL { URL(string: BuildSettings.siteBase + path)! }
+
+    static let repoURL = site("/source")
+    static let helpURL = site("/faq")
+    /// This version's release notes.
+    static var releasesURL: URL { site("/changelog#" + releaseAnchor(version)) }
 
     /// Where anyone gets the app, for a copy that has to be replaced.
-    static let downloadURL = URL(string: "https://fnspeak.com/#get")!
+    static let downloadURL = site("/dl/latest")
+
+    /// The changelog's anchor for a version: `v1.0.0-beta` for any 1.0.0
+    /// beta, `v1.0.0` for the release.
+    static func releaseAnchor(_ version: String) -> String {
+        "v" + display(version).replacingOccurrences(of: " ", with: "-")
+    }
 
     /// The full SemVer version, e.g. `1.0.0-beta.1`: what the update checker
     /// compares and diagnostics report. Set in Cargo.toml and compiled in by

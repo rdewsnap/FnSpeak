@@ -29,8 +29,8 @@ struct AboutTab: View {
                         #endif
                     }
                 }
-                Link("FnSpeak on GitHub", destination: AppInfo.repoURL)
-                Link("Release notes and downloads", destination: AppInfo.releasesURL)
+                Link("Source code", destination: AppInfo.repoURL)
+                Link("Release notes", destination: AppInfo.releasesURL)
             }
 
             KitSection(title: "License") {

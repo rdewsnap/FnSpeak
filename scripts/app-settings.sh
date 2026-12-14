@@ -8,6 +8,8 @@
 #   scripts/app-settings.sh version         # [workspace.package] version, e.g. 1.0.0-beta.1
 #   scripts/app-settings.sh bundle-version  # its numeric part, e.g. 1.0.0, for
 #                                           # CFBundleShortVersionString and CFBundleVersion
+#   scripts/app-settings.sh site-base       # [workspace.metadata.fnspeak] site_base
+#   scripts/app-settings.sh cloud-api-base  # [workspace.metadata.fnspeak] cloud_api_base
 #
 # scripts/build-mac.sh writes them into the app (Info.plist and
 # Generated/BuildSettings.swift); the release scripts read them from here.
@@ -32,8 +34,21 @@ version() {
     echo "$v"
 }
 
+# A URL setting: https, no trailing slash.
+url() {
+    local v
+    v="$(read_toml workspace.metadata.fnspeak "$1")"
+    if [[ ! "$v" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^\"[:space:]]*[^/\"[:space:]])?$ ]]; then
+        echo "app-settings: Cargo.toml's $1 '$v' isn't an https URL without a trailing slash" >&2
+        exit 1
+    fi
+    echo "$v"
+}
+
 case "${1:-}" in
     version) version ;;
     bundle-version) v="$(version)"; echo "${v%%-*}" ;;
-    *) sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    site-base) url site_base ;;
+    cloud-api-base) url cloud_api_base ;;
+    *) sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
