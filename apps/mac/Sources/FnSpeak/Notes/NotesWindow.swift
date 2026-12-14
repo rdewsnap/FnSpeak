@@ -281,7 +281,12 @@ struct NotesRootView: View {
     }
 
     private var empty: some View {
-        Text(model.isSearching ? "Pick a result" : "Pick a note").foregroundStyle(.secondary)
+        Text(model.isSearching ? "Pick a result"
+             : model.notes.isEmpty ? "No notes yet. Search finds what was said in your meetings."
+             : "Pick a note")
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Theme.Space.l)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
