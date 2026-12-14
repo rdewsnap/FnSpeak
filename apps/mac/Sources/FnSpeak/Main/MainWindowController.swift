@@ -14,7 +14,7 @@ final class MainWindowController: NSWindowController {
         let root = MainView(engine: engine, indexer: indexer, actions: actions)
         let host = NSHostingController(rootView: root)
         host.sizingOptions = [.minSize]
-        let window = NSWindow(contentViewController: host)
+        let window = UntitledWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -36,6 +36,16 @@ final class MainWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// The main window keeps its name out of the title bar: the sidebar already
+/// says FnSpeak. The split views on the Notes and Meetings pages turn the
+/// title back on when they appear, and it then stayed on every page.
+final class UntitledWindow: NSWindow {
+    override var titleVisibility: NSWindow.TitleVisibility {
+        get { .hidden }
+        set { super.titleVisibility = .hidden }
     }
 }
 
