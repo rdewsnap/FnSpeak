@@ -63,8 +63,12 @@ struct SnippetsTab: View {
             }
 
             List {
-                if !lists.personal.isEmpty || lists.team.isEmpty {
-                    Section(lists.team.isEmpty ? "" : "Yours") {
+                // A header only to tell yours from a team's: an empty one
+                // still draws a blank strip across the top of the list.
+                if lists.team.isEmpty {
+                    ForEach(lists.personal, id: \.id) { row($0) }
+                } else if !lists.personal.isEmpty {
+                    Section("Yours") {
                         ForEach(lists.personal, id: \.id) { row($0) }
                     }
                 }
