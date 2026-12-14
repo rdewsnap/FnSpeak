@@ -392,7 +392,7 @@ extension KitGallery {
                     host.cacheDisplay(in: host.bounds, to: rep)
                     let suffix = appearance == .darkAqua ? "-dark" : ""
                     try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("\(Theme.skin.name)-\(sheet.rawValue)\(suffix).png"))
+                        .snapshot(named: "\(Theme.skin.name)-\(sheet.rawValue)\(suffix).png", in: directory)
                 }
                 window.close()
                 shoot(remaining.dropFirst())

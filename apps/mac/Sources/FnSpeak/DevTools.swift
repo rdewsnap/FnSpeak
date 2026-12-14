@@ -54,8 +54,7 @@ enum DevTools {
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {
         if let refusal = snapshotRefusal(environment: ProcessInfo.processInfo.environment) {
             if TestData.refusalNoteFolder(environment: ProcessInfo.processInfo.environment) != nil {
-                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try? refusal.write(to: directory.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+                try? refusal.snapshot(named: "refused.txt", in: directory)
             }
             FileHandle.standardError.write(Data(refusal.utf8))
             return NSApp.terminate(nil)
@@ -65,7 +64,7 @@ enum DevTools {
         // onboarding until it's been finished once), and which build this is.
         let opens = Preferences.shared.onboarded ? "home" : "onboarding"
         try? "build \(BuildFlavor.name)\nonboarded \(Preferences.shared.onboarded)\nlaunch opens \(opens)\ndata \(ModelLocator.supportDirectory.path)\n"
-            .write(to: directory.appendingPathComponent("launch.txt"), atomically: true, encoding: .utf8)
+            .snapshot(named: "launch.txt", in: directory)
         NSApp.setActivationPolicy(.regular)
         // Just the pill and its card: no engine, no windows, done in seconds.
         if ProcessInfo.processInfo.environment["FNSPEAK_SNAPSHOT_ONLY"] == "pill" {
@@ -76,7 +75,7 @@ enum DevTools {
           engine.load()
           waitForEngine(engine) {
             let loadMs = Int(Date().timeIntervalSince(loadStarted) * 1000)
-            try? "engine \(engine.status) after \(loadMs) ms\n".write(to: directory.appendingPathComponent("load.txt"), atomically: true, encoding: .utf8)
+            try? "engine \(engine.status) after \(loadMs) ms\n".snapshot(named: "load.txt", in: directory)
             fixCleanup(engine: engine, directory: directory) {
              selfTest(engine: engine, directory: directory) {
                 // With a meeting controller, so the Meetings page draws what's stored.
@@ -135,7 +134,7 @@ enum DevTools {
             if case .failed(let message) = ModelDownloader.shared.state(.cleanup) { lines.append("download failed: \(message)") }
             // The other buttons open a web page or a window.
             guard pressed < 4, let problem = engine.cleanupProblem, problem != .appIncomplete, problem != .notSetUp else {
-                try? (lines.joined(separator: "\n") + "\n").write(to: directory.appendingPathComponent("cleanup.txt"), atomically: true, encoding: .utf8)
+                try? (lines.joined(separator: "\n") + "\n").snapshot(named: "cleanup.txt", in: directory)
                 return work()
             }
             problem.fix(engine)
@@ -164,8 +163,7 @@ enum DevTools {
             if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                 view.cacheDisplay(in: view.bounds, to: rep)
                 let suffix = appearance == .darkAqua ? "-dark" : ""
-                let file = directory.appendingPathComponent("\(tab.rawValue)\(suffix).png")
-                try? rep.representation(using: .png, properties: [:])?.write(to: file)
+                try? rep.representation(using: .png, properties: [:])?.snapshot(named: "\(tab.rawValue)\(suffix).png", in: directory)
             }
             capture(shots.dropFirst(), windows: windows, directory: directory, done: done)
         }
@@ -187,7 +185,7 @@ enum DevTools {
             if waiting { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: poll) }
             let seconds = Int(Date().timeIntervalSince(started))
             try? "\(name): \(state), present \(item.isPresent), \(seconds) s\n"
-                .write(to: directory.appendingPathComponent("download.txt"), atomically: true, encoding: .utf8)
+                .snapshot(named: "download.txt", in: directory)
             work()
         }
         poll()
@@ -288,7 +286,7 @@ enum DevTools {
                 if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("\(name).png"))
+                        .snapshot(named: "\(name).png", in: directory)
                 }
                 window.close()
                 overlay(index + 1)
@@ -307,7 +305,7 @@ enum DevTools {
                 if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("pill-\(name).png"))
+                        .snapshot(named: "pill-\(name).png", in: directory)
                 }
                 window.close()
                 shoot(index + 1)
@@ -344,7 +342,7 @@ enum DevTools {
                     view.cacheDisplay(in: view.bounds, to: rep)
                     let suffix = appearance == .darkAqua ? "-dark" : ""
                     try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("dock-\(name)\(suffix).png"))
+                        .snapshot(named: "dock-\(name)\(suffix).png", in: directory)
                 }
                 window.close()
                 shoot(index + 1)
@@ -368,7 +366,7 @@ enum DevTools {
                 if let content = window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
                     content.cacheDisplay(in: content.bounds, to: rep)
                     try? rep.representation(using: .png, properties: [:])?
-                        .write(to: directory.appendingPathComponent("onboarding-\(step).png"))
+                        .snapshot(named: "onboarding-\(step).png", in: directory)
                 }
                 window.close()
                 shoot(step + 1)
@@ -379,9 +377,8 @@ enum DevTools {
 
     private static func selfTest(engine: EngineController, directory: URL, done: @escaping () -> Void) {
         guard let path = ProcessInfo.processInfo.environment["FNSPEAK_SELFTEST"], !path.isEmpty else { return done() }
-        let out = directory.appendingPathComponent("selftest.txt")
         func finish(_ text: String) {
-            try? text.write(to: out, atomically: true, encoding: .utf8)
+            try? text.snapshot(named: "selftest.txt", in: directory)
             done()
         }
         guard engine.isReady else { return finish("engine: \(engine.status)\n") }

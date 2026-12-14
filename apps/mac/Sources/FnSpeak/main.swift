@@ -11,8 +11,7 @@ if let refusal = TestData.launchRefusal(environment: environment, mode: TestData
     FileHandle.standardError.write(Data(refusal.utf8))
     // Leave a note beside the pictures, unless that folder is itself real.
     if let dir = TestData.refusalNoteFolder(environment: environment) {
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? refusal.write(to: dir.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+        try? refusal.snapshot(named: "refused.txt", in: dir)
     }
     exit(2)
 }
