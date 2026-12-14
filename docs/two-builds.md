@@ -464,3 +464,30 @@ asking for it is expected. Accessibility and Input Monitoring are the same:
 the copy has to be allowed separately, and `tccutil reset` only clears the
 microphone; remove the copy from the other two lists in System Settings by
 hand if it was added.
+
+### Live checks without a person
+
+The developer build, and only it, has two hooks for checking a running app
+on stand-in data (`FNSPEAK_DATA_DIR`); a real run ignores both, and
+`scripts/check-build-flavor.sh` fails a customer or tester build that has
+either (or `DevTools`' `FNSPEAK_SELFTEST`) in it.
+
+- `FNSPEAK_TEST_AUDIO=clip.wav` (16-bit, 16 kHz mono: `say -o c.aiff "..."`
+  then `afconvert -f WAVE -d LEI16@16000 -c 1 c.aiff clip.wav`) plays the
+  clip in place of the microphone, in real time, for every dictation and
+  meeting; no microphone permission is needed and none is opened. A meeting
+  records no system audio on such a run.
+- `FNSPEAK_DRIVER=/some/dir` takes commands appended to `/some/dir/inbox` and
+  answers in `/some/dir/outbox` (`TestDriver.swift` lists them): list, move,
+  minimise and close windows; click and type into them; switch light and
+  dark; run app actions (open a page, the notes bar, start and stop a
+  meeting or a dictation, show the try-again card); report the pill's state.
+  Events go straight to the app's windows, so it works without
+  Accessibility for the script and with the screen locked. To find a
+  button, capture the window (`screencapture -l <window id>`) and read the
+  text's position from it.
+
+What it can't stand in for: the hotkey itself and pasting into another app
+need real key events through the window server, so an unlocked screen, and
+borderless icon buttons and list rows in a window that isn't key ignore its
+clicks.

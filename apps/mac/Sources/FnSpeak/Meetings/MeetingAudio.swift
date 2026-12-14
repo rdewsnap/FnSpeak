@@ -46,6 +46,10 @@ final class MeetingAudio: NSObject, MicLender {
     var onLevel: ((AudioSource, Float) -> Void)?
 
     private let mic = AVAudioEngine()
+    #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+    /// The WAV playing in place of the microphone.
+    private var testPlayer: TestAudioInput.Player?
+    #endif
     private var micResampler: Resampler?
     private var stream: SCStream?
     private let systemQueue = DispatchQueue(label: "com.fnspeak.meeting.system-audio", qos: .userInitiated)
@@ -130,6 +134,13 @@ final class MeetingAudio: NSObject, MicLender {
     }
 
     private func stopMicEngine() {
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        if let player = testPlayer {
+            player.stop()
+            testPlayer = nil
+            return
+        }
+        #endif
         mic.inputNode.removeTap(onBus: 0)
         mic.stop()
         try? mic.inputNode.setVoiceProcessingEnabled(false)
@@ -220,6 +231,20 @@ final class MeetingAudio: NSObject, MicLender {
     }
 
     private func startEngine() throws {
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        if AudioRecorder.usesTestAudio {
+            micResampler = Resampler(from: TestAudioInput.format)
+            let generation = lock.withLock { () -> Int in
+                micGeneration += 1
+                return micGeneration
+            }
+            testPlayer = TestAudioInput.play(on: systemQueue) { [weak self] buffer, end in
+                self?.handleMic(buffer, end: end, generation: generation)
+            }
+            if testPlayer != nil { return }
+            throw MicFault(reason: "the test audio couldn't be read")
+        }
+        #endif
         AudioDevices.apply(selected: Preferences.shared.microphoneId, to: mic)
         let input = mic.inputNode
         // Off is the default, but an engine keeps the mode it was last in.
@@ -263,6 +288,9 @@ final class MeetingAudio: NSObject, MicLender {
     /// which needs System Audio Recording permission, else ScreenCaptureKit,
     /// which needs Screen Recording.
     func startSystemAudio() async throws {
+        // A test run plays its clip as the microphone; what this Mac is
+        // playing has no place in it.
+        if AudioRecorder.usesTestAudio { throw SystemAudioError.failed("not recorded on a test-audio run") }
         if #available(macOS 14.2, *) {
             try startTap()
         } else {

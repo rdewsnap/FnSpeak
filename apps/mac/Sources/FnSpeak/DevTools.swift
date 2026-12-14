@@ -11,9 +11,11 @@ import SwiftUI
 ///                                 there (light and dark), then quit; always
 ///                                 needs FNSPEAK_DATA_DIR, and a folder outside
 ///                                 the real FnSpeak, FnSpeak and log folders
-///   FNSPEAK_SELFTEST=clip.wav     with the above: also run that 16 kHz mono
-///                                 WAV through the loaded engine and write the
-///                                 result to selftest.txt
+///   FNSPEAK_SELFTEST=clip.wav     with the above, developer build only: also
+///                                 run that 16 kHz mono WAV through the loaded
+///                                 engine and write the result to selftest.txt
+///   FNSPEAK_TEST_AUDIO=clip.wav   developer build, stand-in run: play that WAV
+///                                 in place of the microphone (TestAudioInput)
 ///   FNSPEAK_DOWNLOAD=whisper      with the above: download that model first,
 ///                                 the way the Download button would
 ///   FNSPEAK_PREVIEW_PERMISSIONS=off   draw everything as if the microphone
@@ -376,6 +378,7 @@ enum DevTools {
     }
 
     private static func selfTest(engine: EngineController, directory: URL, done: @escaping () -> Void) {
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
         guard let path = ProcessInfo.processInfo.environment["FNSPEAK_SELFTEST"], !path.isEmpty else { return done() }
         func finish(_ text: String) {
             try? text.snapshot(named: "selftest.txt", in: directory)
@@ -383,7 +386,7 @@ enum DevTools {
         }
         guard engine.isReady else { return finish("engine: \(engine.status)\n") }
         if let code = engine.blockedReason { return finish("blocked: \(code)\n") }
-        guard let samples = wavSamples(URL(fileURLWithPath: path)) else { return finish("could not read \(path)\n") }
+        guard let samples = TestAudioInput.samples(URL(fileURLWithPath: path)) else { return finish("could not read \(path)\n") }
         let context = Context(appId: "com.apple.TextEdit", appName: "TextEdit", windowTitle: "Untitled", url: nil, textBefore: "", style: nil)
         let started = Date()
         engine.dictate(samples, context: context) { result in
@@ -399,25 +402,9 @@ enum DevTools {
                 finish("failed in \(ms) ms: \(error.localizedDescription)\n")
             }
         }
-    }
-
-    /// The samples of a 16-bit PCM WAV, as the engine wants them.
-    private static func wavSamples(_ url: URL) -> [Float]? {
-        guard let data = try? Data(contentsOf: url), data.count > 44 else { return nil }
-        let bytes = [UInt8](data)
-        var offset = 12
-        while offset + 8 <= bytes.count {
-            let id = String(bytes: bytes[offset..<offset + 4], encoding: .ascii)
-            let size = Int(bytes[offset + 4]) | Int(bytes[offset + 5]) << 8 | Int(bytes[offset + 6]) << 16 | Int(bytes[offset + 7]) << 24
-            if id == "data" {
-                let end = min(offset + 8 + size, bytes.count)
-                return stride(from: offset + 8, to: end - 1, by: 2).map { i in
-                    Float(Int16(bitPattern: UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8)) / 32768
-                }
-            }
-            offset += 8 + size + (size & 1)
-        }
-        return nil
+        #else
+        done()
+        #endif
     }
 }
 

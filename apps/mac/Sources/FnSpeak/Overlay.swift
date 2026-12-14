@@ -574,6 +574,13 @@ final class Overlay {
         place(side)
     }
 
+    #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+    /// For `TestDriver`: what the pill is showing.
+    var testSummary: String {
+        "state \(model.state), question \(model.confirmation.map { "\($0.heading) [\($0.action)]" } ?? "none"), window \(panel.isVisible ? "shown" : "hidden")"
+    }
+    #endif
+
     /// Nothing in progress, so a toast won't cover anything.
     var isIdle: Bool {
         switch model.state {

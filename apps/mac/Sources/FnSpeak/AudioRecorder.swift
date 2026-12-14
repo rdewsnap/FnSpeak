@@ -115,6 +115,10 @@ final class AudioRecorder {
     /// it has been replaced and stands down, so two checks can never take
     /// turns reopening the microphone under each other.
     private var currentTap: Tap?
+    #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+    /// The WAV playing in place of the microphone. Audio queue only.
+    private var testPlayer: TestAudioInput.Player?
+    #endif
 
     /// The microphone this recording is on. A dictation stays on one
     /// microphone from start to finish: following the system's choice as it
@@ -198,6 +202,17 @@ final class AudioRecorder {
 
     static var hasPermission: Bool {
         AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    }
+
+    /// Developer builds on a stand-in run: a WAV file stands in for the
+    /// microphone (`TestAudioInput`), which then needs no permission.
+    /// Always false in the customer and tester builds.
+    static var usesTestAudio: Bool {
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        return TestAudioInput.isActive
+        #else
+        return false
+        #endif
     }
 
     // MARK: - Main thread
@@ -358,6 +373,17 @@ final class AudioRecorder {
     /// often isn't on the first ask.
     private func open(_ session: Int, attempt: Int) {
         guard isLive(session) else { return }
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        if Self.usesTestAudio {
+            closeInput()
+            let tap = Tap(session: session)
+            currentTap = tap
+            testPlayer = TestAudioInput.play(on: work) { [weak self] buffer, end in self?.append(buffer, tap, end: end) }
+            if testPlayer != nil { return }
+            DispatchQueue.main.async { self.fail(session) }
+            return
+        }
+        #endif
         // Choose once per recording; after that only a microphone that has
         // gone away is replaced.
         if pinned?.session != session || !AudioDevices.isAlive(pinned!.device) {
@@ -550,6 +576,10 @@ final class AudioRecorder {
     /// down waits on its internal queue, which can be busy for seconds.
     private func closeInput() {
         currentTap = nil
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        testPlayer?.stop()
+        testPlayer = nil
+        #endif
         guard let old = engine else { return }
         engine = nil
         _ = FNSCatch {

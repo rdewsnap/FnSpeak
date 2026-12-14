@@ -933,6 +933,7 @@ enum AVCaptureAuthorization {
     case notDetermined, denied, authorized
 
     static var microphone: AVCaptureAuthorization {
+        if AudioRecorder.usesTestAudio { return .authorized }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return .authorized
         case .notDetermined: return .notDetermined

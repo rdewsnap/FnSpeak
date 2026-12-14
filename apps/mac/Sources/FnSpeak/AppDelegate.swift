@@ -180,6 +180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if FNSPEAK_CAPTURE
         capture.start()
         #endif
+        #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+        startTestDriver()
+        #endif
         #if FNSPEAK_TESTER
         ProblemReportContext.engine = engine
         ProblemReportContext.meetingState = { [weak self] in self.map { String(describing: $0.meetings.phase) } ?? "unknown" }
@@ -429,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlay.show(.message("Dictation is paused"))
             return false
         }
-        guard AudioRecorder.hasPermission else {
+        guard AudioRecorder.hasPermission || AudioRecorder.usesTestAudio else {
             startRefusal = "no microphone permission"
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 // Never asked, e.g. settings carried over from another Mac or
@@ -1181,6 +1184,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(.separator())
     }
+
+    #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
+    /// Developer build on a stand-in run: what a test script may do through
+    /// `TestDriver`, the same calls the hotkey, menu and pill make.
+    private func startTestDriver() {
+        guard TestDriver.folder() != nil else { return }
+        TestDriver.actions = [
+            "page": { [weak self] args in
+                guard let tab = args.first.flatMap(SettingsTab.init(rawValue:)) else { return "pages: \(SettingsTab.allCases.map(\.rawValue))" }
+                self?.showSettings(tab: tab)
+                return nil
+            },
+            "settings": { [weak self] _ in self?.showSettings(tab: .general); return nil },
+            "notesbar": { [weak self] _ in self?.notes.bar.toggle(); return nil },
+            "newnote": { [weak self] _ in self?.notes.newNote(); return nil },
+            "meetings": { [weak self] _ in self?.showMeetings(nil); return nil },
+            "meeting-start": { [weak self] _ in self?.meetings.requestStart(title: "Test meeting"); return nil },
+            "meeting-begin": { [weak self] _ in self?.meetings.beginRecording(); return nil },
+            "meeting-stop": { [weak self] _ in self?.meetings.stop(); return nil },
+            "dictate-start": { [weak self] _ in
+                guard let self else { return nil }
+                return self.hotkeys.onStart?() == true ? "recording" : "refused: \(self.startRefusal)"
+            },
+            "dictate-finish": { [weak self] _ in self?.hotkeys.onFinish?(nil); return nil },
+            "tryagain-card": { [weak self] args in
+                self?.safetyNet.ask(args.first ?? "That one didn't come through.", {})
+                return nil
+            },
+        ]
+        TestDriver.report = [
+            "phase": { [weak self] in self.map { "\($0.phase)" } ?? "-" },
+            "pill": { [weak self] in self?.overlay.testSummary ?? "-" },
+            "onboarded": { "\(Preferences.shared.onboarded)" },
+            "meeting": { [weak self] in self.map { "\($0.meetings.phase)" } ?? "-" },
+            "front": { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-" },
+        ]
+        TestDriver.start()
+    }
+    #endif
 
     private func showOnboarding() {
         let view = OnboardingView(
