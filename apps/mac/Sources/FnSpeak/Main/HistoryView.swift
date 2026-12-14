@@ -106,7 +106,9 @@ struct HistoryView: View {
         engine.history(matching: query, limit: Self.limit) { result in
             guard asked == query else { return }
             entries = result
-            if engine.isReady { loaded = true }
+            // A failed engine (no speech model yet) has no history to give:
+            // say there's nothing, not "Loading…" for good.
+            if engine.status != .loading { loaded = true }
         }
     }
 }
