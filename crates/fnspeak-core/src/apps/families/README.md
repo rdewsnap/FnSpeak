@@ -22,7 +22,7 @@ Add two commands of your own to the coding agents, and a misheard name:
 id = "agents"
 
 [heard]
-"flow state" = "FnSpeak"
+"bright water" = "Brightwater"
 
 [slash]
 commands = ["/ship-it", "/review-pr"]

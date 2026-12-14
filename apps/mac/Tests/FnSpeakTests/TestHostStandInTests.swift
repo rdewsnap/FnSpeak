@@ -15,7 +15,6 @@ final class TestHostStandInTests: XCTestCase {
         XCTAssertTrue(TestData.isSameOrInside(TestData.resolved(Log.directory), TestData.resolved(standIn)))
         XCTAssertNotEqual(Keychain.service(mode: TestData.current), Keychain.service(mode: .real))
         XCTAssertFalse(AppDefaults.shared === UserDefaults.standard)
-        XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: TestData.current))
         XCTAssertFalse(TestData.allowsOutsideWrites())
     }
 

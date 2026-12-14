@@ -5,7 +5,7 @@ import XCTest
 @testable import FnSpeak
 
 /// Developer runs on a stand-in data folder never touch the real data,
-/// Keychain, logs or old FnSpeak items; a "stand-in" that is really the
+/// Keychain or logs; a "stand-in" that is really the
 /// real folder stops the launch; snapshots need a stand-in.
 final class StandInDataTests: XCTestCase {
     private var home: URL!
@@ -36,7 +36,6 @@ final class StandInDataTests: XCTestCase {
         for path in [support.appendingPathComponent("FnSpeak").path,
                      support.appendingPathComponent("FnSpeak").path + "/",
                      support.appendingPathComponent("FnSpeak/Models").path,
-                     support.appendingPathComponent("FnSpeak").path,
                      support.appendingPathComponent("fnspeak").path,
                      support.appendingPathComponent("Other/../FnSpeak").path,
                      home.appendingPathComponent("Library/Logs/FnSpeak").path] {
@@ -156,12 +155,6 @@ final class StandInDataTests: XCTestCase {
         XCTAssertFalse(TestData.isScratch(ok.appendingPathComponent("Models"), mode: .real, realFolders: real))
     }
 
-    func testFnSpeakMigrationRunsOnlyOnTheRealData() {
-        XCTAssertTrue(ModelLocator.runsLegacyMigration(mode: .real))
-        XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: mode(home.appendingPathComponent("x").path)))
-        XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: .refused("no")))
-    }
-
     func testARefusedStandInStopsTheLaunch() {
         XCTAssertNotNil(TestData.launchRefusal(environment: [:], mode: .refused("no")))
         XCTAssertNil(TestData.launchRefusal(environment: [:], mode: .real))
@@ -187,7 +180,6 @@ final class StandInDataTests: XCTestCase {
         let link = home.appendingPathComponent("shots-link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: support.appendingPathComponent("FnSpeak"))
         for folder in [support.appendingPathComponent("FnSpeak/shots"),
-                       support.appendingPathComponent("FnSpeak"),
                        home.appendingPathComponent("Library/Logs/FnSpeak/shots"),
                        support,                                   // holds the real folder
                        link, link.appendingPathComponent("new")] {
@@ -199,14 +191,14 @@ final class StandInDataTests: XCTestCase {
     }
 
     /// `..` after a link steps back from where the link went, as the file
-    /// system does: `L/../FnSpeak` with L linked to FnSpeak is the real
+    /// system does: `L/../FnSpeak` with L linked to a sibling is the real
     /// FnSpeak folder, and is refused, and what's written is what's checked.
     func testDotDotAfterALinkIsFollowedLikeTheFileSystem() throws {
         let fm = FileManager.default
         let support = home.appendingPathComponent("Library/Application Support")
-        try fm.createDirectory(at: support.appendingPathComponent("FnSpeak"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: support.appendingPathComponent("Sibling"), withIntermediateDirectories: true)
         let link = home.appendingPathComponent("L")
-        try fm.createSymbolicLink(at: link, withDestinationURL: support.appendingPathComponent("FnSpeak"))
+        try fm.createSymbolicLink(at: link, withDestinationURL: support.appendingPathComponent("Sibling"))
         let sneaky = link.path + "/../FnSpeak"
         XCTAssertEqual(TestData.resolved(URL(fileURLWithPath: sneaky)).path, support.appendingPathComponent("FnSpeak").path)
         XCTAssertFalse(TestData.isSafeSnapshotFolder(URL(fileURLWithPath: sneaky), realFolders: real))

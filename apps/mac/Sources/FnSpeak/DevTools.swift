@@ -10,7 +10,7 @@ import SwiftUI
 ///   FNSPEAK_SNAPSHOTS=/some/dir   draw every page of the main window to PNGs
 ///                                 there (light and dark), then quit; always
 ///                                 needs FNSPEAK_DATA_DIR, and a folder outside
-///                                 the real FnSpeak, FnSpeak and log folders
+///                                 the real FnSpeak and log folders
 ///   FNSPEAK_SELFTEST=clip.wav     with the above, developer build only: also
 ///                                 run that 16 kHz mono WAV through the loaded
 ///                                 engine and write the result to selftest.txt
@@ -36,9 +36,9 @@ import SwiftUI
 ///   FNSPEAK_FIX_CLEANUP=1         with FNSPEAK_SNAPSHOTS: press the button that fixes AI cleanup
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
 ///                                 (see ModelLocator), to leave real data alone;
-///                                 also keeps its own Keychain items and log,
-///                                 and skips the FnSpeak migration; doesn't
-///                                 read Contacts or Calendar for vocabulary
+///                                 also keeps its own Keychain items and log;
+///                                 doesn't read Contacts or Calendar for
+///                                 vocabulary
 ///   FNSPEAK_STANDIN_PERSONAL_DATA=1  with FNSPEAK_DATA_DIR: read them anyway
 enum DevTools {
     static var snapshotDirectory: URL? {

@@ -5,7 +5,7 @@ import AppKit
 
 // First, before anything reads or writes: a stand-in data folder that is
 // really the real one, or snapshots without a stand-in, stop here. Nothing
-// has touched the FnSpeak folder, the Keychain or the logs yet.
+// has touched the data folder, the Keychain or the logs yet.
 let environment = ProcessInfo.processInfo.environment
 if let refusal = TestData.launchRefusal(environment: environment, mode: TestData.current) {
     FileHandle.standardError.write(Data(refusal.utf8))
@@ -20,9 +20,6 @@ if let refusal = TestData.launchRefusal(environment: environment, mode: TestData
 // (KitTip, 0.35 s). Registered, so a delay set with `defaults` still wins,
 // and before anything shows a tooltip: AppKit reads it once.
 UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
-if ModelLocator.runsLegacyMigration(mode: TestData.current) {
-    LegacyMigration.run()
-}
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

@@ -7,12 +7,6 @@ import Foundation
 /// ~/Library/Application Support/FnSpeak/Models (scripts/fetch-models.sh
 /// puts them there).
 enum ModelLocator {
-    /// The one-time move from FnSpeak reads, writes and deletes real
-    /// Keychain items and settings: only on a run of the real data.
-    static func runsLegacyMigration(mode: TestData.Mode) -> Bool {
-        mode == .real
-    }
-
     static var supportDirectory: URL {
         // For development: keep a test run away from your real notes and
         // history. A stand-in that's really the real folder never gets
@@ -93,10 +87,9 @@ enum ModelLocator {
         return (files.first { isFineTune($0) } ?? files.first)?.lastPathComponent ?? "none found"
     }
 
-    /// A model trained for cleanup, under the app's current or former name.
+    /// FnSpeak's own cleanup model, made only for cleanup.
     static func isFineTune(_ url: URL) -> Bool {
-        let name = url.lastPathComponent.lowercased()
-        return name.contains("fnspeak") || name.contains("fnspeak")
+        url.lastPathComponent.lowercased().contains("fnspeak")
     }
 
     /// The model meeting summaries are written with, when the cleanup model

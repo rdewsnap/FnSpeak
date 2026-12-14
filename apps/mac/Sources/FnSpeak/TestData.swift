@@ -18,13 +18,11 @@ enum TestData {
     }
 
     /// The folders a stand-in may never be, sit inside or link into: the
-    /// real data folder, the old FnSpeak one it was moved from, the real
-    /// logs, and where the app's settings (every one of its defaults
+    /// real data folder, the real logs, and where the app's settings (every one of its defaults
     /// domains) and Keychain items are kept.
     static func realFolders(home: URL = realHome()) -> [URL] {
         let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
         return [support.appendingPathComponent("FnSpeak", isDirectory: true),
-                support.appendingPathComponent("FnSpeak", isDirectory: true),
                 home.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true),
                 home.appendingPathComponent("Library/Preferences", isDirectory: true),
                 home.appendingPathComponent("Library/Keychains", isDirectory: true)]
@@ -335,8 +333,7 @@ extension TestData.Mode {
 /// chosen models, onboarding) are never read, moved or removed.
 enum AppDefaults {
     /// This process's settings. Everything but AppKit's own keys (the
-    /// tooltip delay in main.swift) and the one-time FnSpeak move, which
-    /// never runs on a stand-in, goes through here.
+    /// tooltip delay in main.swift) goes through here.
     static let shared: UserDefaults = make(for: TestData.current)
 
     /// The file a stand-in's settings are kept in.

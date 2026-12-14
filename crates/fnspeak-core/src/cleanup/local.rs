@@ -66,7 +66,7 @@ pub struct LlamaServer {
 /// used for summaries may need to think.
 fn no_thinking(model: &Path) -> Vec<(&'static str, &'static str)> {
     let name = model.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if name.contains("fnspeak-cleanup") || name.contains("fnspeak-cleanup") {
+    if name.contains("fnspeak-cleanup") {
         vec![("LLAMA_ARG_REASONING", "off")]
     } else {
         Vec::new()
@@ -356,7 +356,6 @@ mod tests {
     fn only_our_cleanup_models_are_told_not_to_think() {
         let ours = std::path::Path::new("/m/fnspeak-cleanup-qwen3-1.7b-Q4_K_M.gguf");
         assert_eq!(no_thinking(ours), vec![("LLAMA_ARG_REASONING", "off")]);
-        assert_eq!(no_thinking(std::path::Path::new("/m/FnSpeak-Cleanup-qwen3-1.7b-Q4_K_M.gguf")).len(), 1);
         assert!(no_thinking(std::path::Path::new("/m/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")).is_empty());
     }
     #[test]

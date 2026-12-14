@@ -97,14 +97,14 @@ final class RealRunSettingsTests: XCTestCase {
 
     /// Nothing reads or writes the app's settings around AppDefaults, so a
     /// real run's domain is the only one in play. The tooltip delay is
-    /// AppKit's own key and the FnSpeak move never runs on a stand-in.
+    /// AppKit's own key.
     func testSettingsOnlyGoThroughAppDefaults() throws {
         let walk = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         var offenders: [String] = []
         for case let file as URL in walk where file.pathExtension == "swift" {
             let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
             for line in lines where line.contains("UserDefaults.standard") || line.contains("UserDefaults = .standard") {
-                let allowed = line.contains("NSInitialToolTipDelay") || file.lastPathComponent == "LegacyMigration.swift"
+                let allowed = line.contains("NSInitialToolTipDelay")
                     || line.contains("com.apple.keyboard.fnState") || file.lastPathComponent == "TestData.swift"
                 if !allowed { offenders.append("\(file.lastPathComponent): \(line.trimmingCharacters(in: .whitespaces))") }
             }

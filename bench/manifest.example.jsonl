@@ -1,5 +1,5 @@
 // Transcript-only examples: they test cleanup without audio. Record your own clips for real numbers.
-{"id": "vocab-01", "category": "vocab", "transcript": "Push the flow state build to staging tonight.", "reference": "Push the FnSpeak build to staging tonight.", "terms": ["FnSpeak"]}
+{"id": "vocab-01", "category": "vocab", "transcript": "Push the bright water build to staging tonight.", "reference": "Push the Brightwater build to staging tonight.", "terms": ["Brightwater"]}
 {"id": "vocab-02", "category": "vocab", "transcript": "Can you ask pria ramen to review the PG vector migration", "reference": "Can you ask Priya Raman to review the pgvector migration?", "terms": ["Priya Raman", "pgvector"]}
 {"id": "vocab-03", "category": "vocab", "transcript": "The qos fast relay upload is timing out again.", "reference": "The QoSFastRelay upload is timing out again.", "terms": ["QoSFastRelay"], "context": {"app_id": "com.tinyspeck.slackmacgap", "app_name": "Slack"}}
 {"id": "vocab-04", "category": "vocab", "transcript": "I moved the torvallen landing page off of towery.", "reference": "I moved the Torvalen landing page off of Tauri.", "terms": ["Torvalen", "Tauri"]}

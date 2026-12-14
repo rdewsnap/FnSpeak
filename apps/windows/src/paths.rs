@@ -98,10 +98,10 @@ pub fn cleanup_model_candidates() -> Vec<PathBuf> {
     contents(&models_dir()).into_iter().filter(|f| name(f).to_lowercase().ends_with(".gguf")).collect()
 }
 
-/// A model trained for cleanup, under the app's current or former name.
+/// FnSpeak's own cleanup model, made only for cleanup.
 pub fn is_fine_tune(path: &Path) -> bool {
     let n = name(path).to_lowercase();
-    n.contains("fnspeak") || n.contains("fnspeak")
+    n.contains("fnspeak")
 }
 
 /// What "Automatic" picks: a FnSpeak fine-tune if present, else any GGUF.
