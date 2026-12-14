@@ -50,9 +50,6 @@ The record format is `CaptureRecord` in
 - The folder is readable only by the user's account, excluded from Time
   Machine and Spotlight, and never uploaded or synced. Retention defaults to
   90 days, and Settings can delete everything.
-- `fnspeak-capture-export` (in `crates/fnspeak-bench`) turns captures into a
-  bench manifest for `fnspeak-bench`, plus before-and-after pairs from
-  dictations that were corrected by hand.
 
 ## Report a Problem (tester build)
 

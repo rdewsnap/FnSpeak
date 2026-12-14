@@ -32,9 +32,9 @@ To ask for a commercial licence, get in touch through fnspeak.com.
 
 ## 3. Notices
 
-Every copy of the Model, changed or not, must come with this licence and the notices below.
+Every copy of the Model, changed or not, must come with this licence and the notice below.
 
-The Model is based on Qwen3 by Alibaba Cloud, used under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0), and was modified by the Licensor.
+The Model is a fine-tune of Qwen3 by Alibaba Cloud, used under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). It was changed by training it to clean up dictated text.
 
 ## 4. Name
 

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Ryan Dewsnap
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Rule-based filler filter.
+//! Rule-based filler and repair filter.
 //!
 //! This is the first cleanup layer: instant, deterministic, and always on
 //! (outside raw mode). It only removes things that are never meaningful in

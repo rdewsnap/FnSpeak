@@ -4,9 +4,8 @@
 #if FNSPEAK_CAPTURE
 import Foundation
 
-/// One captured dictation: a line of a day's `index.jsonl`. The format is
-/// described in docs/build-flavors.md.
-/// Keys are written in snake_case.
+/// One captured dictation: a line of a day's `index.jsonl`. Keys are
+/// written in snake_case.
 struct CaptureRecord: Codable, Equatable {
     var schema = 1
     var id: String
