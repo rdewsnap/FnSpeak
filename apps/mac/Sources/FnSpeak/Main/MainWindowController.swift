@@ -24,8 +24,7 @@ final class MainWindowController: NSWindowController {
         window.titlebarSeparatorStyle = .none
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 1000, height: 700))
-        if !window.setFrameUsingName("FnSpeakMain") { window.center() }
-        window.setFrameAutosaveName("FnSpeakMain")
+        WindowFrames.remember(window, as: "FnSpeakMain")
         super.init(window: window)
     }
 
@@ -190,8 +189,7 @@ final class SettingsWindowController: NSWindowController {
         window.backgroundColor = Theme.pageNSColor
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 820, height: 620))
-        if !window.setFrameUsingName("FnSpeakSettingsWindow") { window.center() }
-        window.setFrameAutosaveName("FnSpeakSettingsWindow")
+        WindowFrames.remember(window, as: "FnSpeakSettingsWindow")
         super.init(window: window)
     }
 

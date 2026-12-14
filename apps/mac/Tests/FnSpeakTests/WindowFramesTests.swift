@@ -1,0 +1,61 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import AppKit
+import XCTest
+@testable import FnSpeak
+
+/// A stand-in run keeps window positions in its own settings; a real run
+/// keeps AppKit's autosave names, so existing positions survive an upgrade.
+final class WindowFramesTests: XCTestCase {
+    private let suiteName = "com.fnspeak.FnSpeak.tests.windowframes"
+
+    override func tearDown() {
+        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+    }
+
+    private func window() -> NSWindow {
+        NSWindow(contentRect: NSRect(x: 100, y: 100, width: 400, height: 300), styleMask: [.titled, .resizable],
+                 backing: .buffered, defer: true)
+    }
+
+    func testAStandInNeverAutosavesToTheAppsDefaults() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let standIn = TestData.Mode.standIn(URL(fileURLWithPath: "/tmp/standin"))
+        let first = window()
+        WindowFrames.remember(first, as: "FnSpeakMain", mode: standIn, defaults: defaults)
+        XCTAssertEqual(first.frameAutosaveName, "")
+        first.setFrame(NSRect(x: 220, y: 180, width: 500, height: 360), display: false)
+        XCTAssertNotNil(defaults.string(forKey: WindowFrames.key("FnSpeakMain")))
+
+        let second = window()
+        WindowFrames.remember(second, as: "FnSpeakMain", mode: standIn, defaults: defaults)
+        XCTAssertEqual(second.frame.size, NSSize(width: 500, height: 360))
+        XCTAssertEqual(second.frameAutosaveName, "")
+    }
+
+    func testARealRunKeepsTheAutosaveName() {
+        let name = "FnSpeakTestsWindow-\(UUID().uuidString)"
+        let real = window()
+        WindowFrames.remember(real, as: name, mode: .real)
+        XCTAssertEqual(real.frameAutosaveName, name)
+        real.setFrameAutosaveName("")
+        UserDefaults.standard.removeObject(forKey: WindowFrames.key(name))
+    }
+
+    /// Every window that remembers its place goes through WindowFrames,
+    /// under the names it always had.
+    func testTheWindowsKeepTheirNames() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/FnSpeak")
+        var names: [String] = []
+        let walk = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let file as URL in walk where file.pathExtension == "swift" && file.lastPathComponent != "WindowFrames.swift" {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            XCTAssertFalse(text.contains("setFrameAutosaveName"), file.lastPathComponent)
+            names += text.components(separatedBy: "WindowFrames.remember(window, as: \"").dropFirst()
+                .map { $0.components(separatedBy: "\"")[0] }
+        }
+        XCTAssertEqual(Set(names), ["FnSpeakMain", "FnSpeakSettingsWindow", "FnSpeakNotes", "FnSpeakMeetings"])
+    }
+}

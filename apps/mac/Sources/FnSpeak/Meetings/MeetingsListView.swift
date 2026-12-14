@@ -14,8 +14,7 @@ final class MeetingsListWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.title = "Meetings"
         window.setContentSize(NSSize(width: 900, height: 620))
-        if !window.setFrameUsingName("FnSpeakMeetings") { window.center() }
-        window.setFrameAutosaveName("FnSpeakMeetings")
+        WindowFrames.remember(window, as: "FnSpeakMeetings")
         super.init(window: window)
     }
 

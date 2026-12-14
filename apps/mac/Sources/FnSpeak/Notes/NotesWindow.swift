@@ -18,8 +18,7 @@ final class NotesWindowController: NSWindowController, NSWindowDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.isReleasedWhenClosed = false
         window.setContentSize(NSSize(width: 860, height: 560))
-        if !window.setFrameUsingName("FnSpeakNotes") { window.center() }
-        window.setFrameAutosaveName("FnSpeakNotes")
+        WindowFrames.remember(window, as: "FnSpeakNotes")
         super.init(window: window)
         window.delegate = self
     }
