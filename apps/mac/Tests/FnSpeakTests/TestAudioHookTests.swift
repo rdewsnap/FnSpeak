@@ -16,15 +16,21 @@ final class TestAudioHookTests: XCTestCase {
         let strings = try Self.run("/usr/bin/strings", ["-a", image])
         let hasType = symbols.contains(["7FnSpeak14", "TestAudioInput"].joined()) || symbols.contains(["7FnSpeak10", "TestDriver"].joined())
         // Put together here, so this test's own text isn't what it finds.
-        let names = [["FNSPEAK", "TEST", "AUDIO"], ["FNSPEAK", "SELFTEST"], ["FNSPEAK", "DRIVER"]].map { $0.joined(separator: "_") }
-        let hasVariable = names.contains { strings.contains($0) }
+        // FNSPEAK_DRIVER is short enough that Swift keeps it inside the code,
+        // out of strings' sight, so the driver is found by its log line.
+        let names = [["FNSPEAK", "TEST", "AUDIO"], ["FNSPEAK", "SELFTEST"]].map { $0.joined(separator: "_") }
+            + [["Test driver", "reading commands"].joined(separator: ": ")]
         #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
         XCTAssertTrue(symbols.contains(["7FnSpeak14", "TestAudioInput"].joined()), "developer build without TestAudioInput")
         XCTAssertTrue(symbols.contains(["7FnSpeak10", "TestDriver"].joined()), "developer build without TestDriver")
-        XCTAssertTrue(hasVariable, "developer build without the hook's variables")
+        for name in names {
+            XCTAssertTrue(strings.contains(name), "developer build without \(name)")
+        }
         #else
         XCTAssertFalse(hasType, "TestAudioInput or TestDriver in a \(BuildFlavor.name) build")
-        XCTAssertFalse(hasVariable, "test audio variables in a \(BuildFlavor.name) build")
+        for name in names {
+            XCTAssertFalse(strings.contains(name), "\(name) in a \(BuildFlavor.name) build")
+        }
         XCTAssertFalse(AudioRecorder.usesTestAudio)
         #endif
     }

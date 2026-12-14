@@ -42,8 +42,20 @@ report_string_hits="$(strings -a "$BIN" | grep -cE 'FnSpeak problem report' || t
 # A developer's test run: the WAV files that stand in for the microphone
 # (TestAudioInput, and DevTools' self-test) and the driver a script works
 # the app through (TestDriver). Developer build only.
-wav_hits="$(nm -U "$BIN" | grep -cE '7FnSpeak14TestAudioInput|7FnSpeak10TestDriver' || true)"
-wav_string_hits="$(strings -a "$BIN" | grep -cE 'FNSPEAK_TEST_AUDIO|FNSPEAK_SELFTEST|FNSPEAK_DRIVER' || true)"
+# Each hook marker on its own, so one hook can't stand in for another:
+# the developer build needs every one, the others none. FNSPEAK_DRIVER is
+# short enough that Swift keeps it inside the code, where strings(1) can't
+# see it, so the driver is found by its log line instead.
+bin_symbols="$(nm -U "$BIN")"
+bin_strings="$(strings -a "$BIN")"
+hooks_present=()
+hooks_missing=()
+for marker in 7FnSpeak14TestAudioInput 7FnSpeak10TestDriver; do
+    if grep -qF "$marker" <<<"$bin_symbols"; then hooks_present+=("$marker"); else hooks_missing+=("$marker"); fi
+done
+for marker in FNSPEAK_TEST_AUDIO FNSPEAK_SELFTEST "Test driver: reading commands"; do
+    if grep -qF "$marker" <<<"$bin_strings"; then hooks_present+=("$marker"); else hooks_missing+=("$marker"); fi
+done
 
 case "$FLAVOR" in
     customer)
@@ -57,8 +69,8 @@ case "$FLAVOR" in
             echo "customer build has the tester's problem report in it: $report_hits symbols, $report_string_hits strings" >&2
             exit 1
         fi
-        if [[ "$wav_hits" != 0 || "$wav_string_hits" != 0 ]]; then
-            echo "customer build has the test hooks in it: $wav_hits symbols, $wav_string_hits strings" >&2
+        if [[ ${#hooks_present[@]} != 0 ]]; then
+            echo "customer build has the test hooks in it: ${hooks_present[*]}" >&2
             exit 1
         fi
         echo "customer build: no capture, problem report or test hook symbols or strings"
@@ -72,8 +84,8 @@ case "$FLAVOR" in
             echo "developer build has the tester's problem report in it: $report_hits symbols, $report_string_hits strings" >&2
             exit 1
         fi
-        if [[ "$wav_hits" == 0 || "$wav_string_hits" == 0 ]]; then
-            echo "developer build is missing its test hooks: $wav_hits symbols, $wav_string_hits strings" >&2
+        if [[ ${#hooks_missing[@]} != 0 ]]; then
+            echo "developer build is missing test hook markers: ${hooks_missing[*]}" >&2
             exit 1
         fi
         echo "developer build: $swift_hits Swift and $rust_hits Rust capture symbols, $string_hits capture strings"
@@ -87,8 +99,8 @@ case "$FLAVOR" in
             echo "tester build is missing its problem report: $report_hits symbols, $report_string_hits strings" >&2
             exit 1
         fi
-        if [[ "$wav_hits" != 0 || "$wav_string_hits" != 0 ]]; then
-            echo "tester build has the test hooks in it: $wav_hits symbols, $wav_string_hits strings" >&2
+        if [[ ${#hooks_present[@]} != 0 ]]; then
+            echo "tester build has the test hooks in it: ${hooks_present[*]}" >&2
             exit 1
         fi
         echo "tester build: $swift_hits Swift and $rust_hits Rust capture symbols, $string_hits capture strings, $report_hits problem report symbols"
