@@ -848,13 +848,14 @@ fn without_title(snippet: &str, title: &str) -> String {
     kept.join("\n").trim().to_string()
 }
 
-/// The first non-empty line that isn't the title again, markdown heading
-/// and list marks off, cut at a word near `max` characters.
+/// The first line with something in it that isn't the title again, shown as
+/// written and cut at a word near `max` characters.
 fn first_words(text: &str, title: &str, max: usize) -> String {
     let line = text
         .lines()
-        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim())
-        .find(|l| !l.is_empty() && !bare(l).eq_ignore_ascii_case(&bare(title)))
+        .map(str::trim)
+        // Compared without `#` marks, shown as written.
+        .find(|l| !bare(l).is_empty() && !bare(l).eq_ignore_ascii_case(&bare(title)))
         .unwrap_or("");
     if line.chars().count() <= max {
         return line.to_string();
@@ -1210,6 +1211,21 @@ mod tests {
         let hits = store.search_one_per_meeting("5", 50).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].snippet.replace("**", ""), "5 °C");
+    }
+
+    /// The opening line is shown as written: only the comparison with the
+    /// title drops `#` marks, so `-5 °C` and `- buy milk` keep their marks.
+    #[test]
+    fn the_opening_line_is_shown_as_written() {
+        assert_eq!(first_words("-5 °C overnight", "Weather", 120), "-5 °C overnight");
+        assert_eq!(first_words("#\n- buy milk", "Errands", 120), "- buy milk");
+        assert_eq!(first_words("# Weather\n\n-5 °C overnight", "Weather", 120), "-5 °C overnight");
+
+        let store = NotesStore::in_memory().unwrap();
+        store.create_note(&quick("Weather", "-5 °C overnight")).unwrap();
+        let hits = store.search_one_per_meeting("weather", 50).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "-5 °C overnight");
     }
 
     /// A title written as a tag (`#roadmap`) is the same title once the
