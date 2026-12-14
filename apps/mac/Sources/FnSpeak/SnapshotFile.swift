@@ -14,8 +14,8 @@ enum SnapshotFile {
     }
 
     static func write(_ data: Data, named name: String, in folder: URL, realFolders: [URL] = TestData.realFolders()) throws {
-        let dir = TestData.resolved(folder)
-        guard !name.contains("/"), TestData.isSafeSnapshotFolder(dir, realFolders: realFolders) else { throw Failure.unsafeFolder }
+        guard let dir = TestData.resolvedIfPossible(folder), !name.contains("/"),
+              TestData.isSafeSnapshotFolder(dir, realFolders: realFolders) else { throw Failure.unsafeFolder }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent(name).path
         let fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)

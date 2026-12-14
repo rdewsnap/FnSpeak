@@ -45,7 +45,9 @@ enum TestData {
 
     static func mode(environment: [String: String], realFolders: [URL] = realFolders()) -> Mode {
         guard let raw = environment["FNSPEAK_DATA_DIR"], !raw.isEmpty else { return .real }
-        let dir = resolved(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
+        guard let dir = resolvedIfPossible(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)) else {
+            return .refused("FNSPEAK_DATA_DIR is \(raw), which can't be followed to a folder (a loop of links?). Give it a folder of its own.\n")
+        }
         for real in realFolders where isSameOrInside(dir, resolved(real)) {
             return .refused("FNSPEAK_DATA_DIR is \(dir.path), which is or is inside the real folder \(real.path). "
                 + "Give it a folder of its own.\n")
@@ -80,7 +82,9 @@ enum TestData {
                     return "FNSPEAK_DATA_DIR \(dir.path) has too much in it to check for links to the real data "
                         + "(over \(maxLinkCheckEntries) entries or \(maxLinkCheckDepth) folders deep). Give it a smaller folder of its own.\n"
                 }
-                let target = resolved(entry)
+                guard let target = resolvedIfPossible(entry) else {
+                    return "\(entry.path) in FNSPEAK_DATA_DIR can't be followed to an end (a loop of links?). Take it out.\n"
+                }
                 for real in reals where isSameOrInside(target, real) || isSameOrInside(real, target) {
                     return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which is or holds the real folder \(real.path). "
                         + "Give the stand-in its own \(entry.lastPathComponent).\n"
@@ -115,8 +119,7 @@ enum TestData {
     /// A path this run may treat as scratch: inside a valid stand-in, and
     /// (links followed) nowhere in the real folders.
     static func isScratch(_ url: URL, mode: Mode = current, realFolders: [URL] = realFolders()) -> Bool {
-        guard let standIn = mode.standIn else { return false }
-        let target = resolved(url)
+        guard let standIn = mode.standIn, let target = resolvedIfPossible(url) else { return false }
         return isSameOrInside(target, resolved(standIn))
             && !realFolders.map(resolved).contains { isSameOrInside(target, $0) || isSameOrInside($0, target) }
     }
@@ -138,7 +141,7 @@ enum TestData {
         let candidates = [temporary.appendingPathComponent("FnSpeakTests-Data-\(getpid())", isDirectory: true),
                           URL(fileURLWithPath: "/private/tmp/FnSpeakTests-\(getuid())-\(getpid())", isDirectory: true)]
         for candidate in candidates {
-            let dir = resolved(candidate)
+            guard let dir = resolvedIfPossible(candidate) else { continue }
             guard isClear(dir, realFolders: realFolders) else { continue }
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             guard isClear(dir, realFolders: realFolders) else { continue }
@@ -150,7 +153,7 @@ enum TestData {
     /// A folder that is not, not inside and not holding a real folder, and
     /// has no link in it leading to one: what every stand-in must be.
     static func isClear(_ dir: URL, realFolders: [URL] = realFolders()) -> Bool {
-        let dir = resolved(dir)
+        guard let dir = resolvedIfPossible(dir) else { return false }
         let reals = realFolders.map(resolved)
         return !reals.contains { isSameOrInside(dir, $0) } && linkOut(of: dir, realFolders: realFolders) == nil
     }
@@ -187,6 +190,9 @@ enum TestData {
         if let raw = environment["FNSPEAK_SNAPSHOTS"], raw.trimmingCharacters(in: .whitespaces).isEmpty {
             return "FNSPEAK_SNAPSHOTS is set but empty. Give it a folder of its own, or unset it.\n"
         }
+        if environment["FNSPEAK_SNAPSHOTS"] != nil, snapshotFolder(environment) == nil {
+            return "FNSPEAK_SNAPSHOTS can't be followed to a folder (a loop of links?). Give it a folder of its own.\n"
+        }
         guard let shots = snapshotFolder(environment) else { return nil }
         if !isSafeSnapshotFolder(shots, realFolders: realFolders) {
             return "FNSPEAK_SNAPSHOTS is \(shots.path), which is, is inside or holds a real FnSpeak, settings or Keychain folder. "
@@ -211,13 +217,13 @@ enum TestData {
         guard let raw = environment["FNSPEAK_SNAPSHOTS"], !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         // Resolved here, so the folder that's checked is the folder that's
         // written to.
-        return resolved(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
+        return resolvedIfPossible(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
     }
 
     /// Pictures and refused.txt may be written here: not a real folder,
     /// nothing inside one, and not a folder holding one.
     static func isSafeSnapshotFolder(_ folder: URL, realFolders: [URL] = realFolders()) -> Bool {
-        let dir = resolved(folder)
+        guard let dir = resolvedIfPossible(folder) else { return false }
         return !realFolders.map(resolved).contains { isSameOrInside(dir, $0) || isSameOrInside($0, dir) }
     }
 
@@ -228,10 +234,18 @@ enum TestData {
     /// link's name. Parts that don't exist yet are added as they are. Every
     /// check and every write uses this, never the raw path.
     static func resolved(_ url: URL) -> URL {
-        URL(fileURLWithPath: resolvedPath(url.path, depth: 0), isDirectory: true)
+        resolvedIfPossible(url) ?? url.standardizedFileURL
     }
 
-    private static func resolvedPath(_ path: String, depth: Int) -> String {
+    /// The same, or nil when the path can't be followed to an end: a loop
+    /// of links, links nested more than 32 deep, or a part that can't be
+    /// read. Every check refuses on nil; `resolved` is only for paths that
+    /// are compared against, never accepted.
+    static func resolvedIfPossible(_ url: URL) -> URL? {
+        resolvedPath(url.path, depth: 0).map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    private static func resolvedPath(_ path: String, depth: Int) -> String? {
         var parts: [String] = []
         let start = path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path
         for part in start.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
@@ -244,11 +258,18 @@ enum TestData {
             if let real = realpath(here, nil) {
                 parts = String(cString: real).split(separator: "/").map(String.init)
                 free(real)
-            } else if depth < 32, let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: here) {
+                continue
+            }
+            // Only "not there (yet)" is followed further; a loop or a part
+            // that can't be read is no answer at all.
+            guard errno == ENOENT else { return nil }
+            if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: here) {
                 // A link to something not made yet: what it will be made as.
+                guard depth < 32 else { return nil }
                 let parent = "/" + parts.dropLast().joined(separator: "/")
                 let target = dest.hasPrefix("/") ? dest : parent + "/" + dest
-                parts = resolvedPath(target, depth: depth + 1).split(separator: "/").map(String.init)
+                guard let followed = resolvedPath(target, depth: depth + 1) else { return nil }
+                parts = followed.split(separator: "/").map(String.init)
             }
         }
         return "/" + parts.joined(separator: "/")

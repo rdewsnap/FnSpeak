@@ -228,6 +228,27 @@ final class StandInDataTests: XCTestCase {
         XCTAssertEqual(TestData.resolved(home.appendingPathComponent("a/b/../c")).path, home.appendingPathComponent("a/c").path)
     }
 
+    /// A loop of links has no end: refused, never taken as written.
+    func testALoopOfLinksIsRefused() throws {
+        let fm = FileManager.default
+        let loop = home.appendingPathComponent("data")
+        try fm.createSymbolicLink(atPath: loop.path, withDestinationPath: loop.path)
+        XCTAssertNil(TestData.resolvedIfPossible(loop))
+        XCTAssertNil(TestData.resolvedIfPossible(loop.appendingPathComponent("shots")))
+        guard case .refused = mode(loop.path) else { return XCTFail("a data folder that loops should be refused") }
+        let standIn = mode(home.appendingPathComponent("x").path)
+        XCTAssertNotNil(TestData.launchRefusal(environment: ["FNSPEAK_SNAPSHOTS": loop.path], mode: standIn, realFolders: real))
+        XCTAssertFalse(TestData.isSafeSnapshotFolder(loop, realFolders: real))
+        XCTAssertThrowsError(try SnapshotFile.write(Data(), named: "a.png", in: loop, realFolders: real))
+        // A two-step loop inside a stand-in.
+        let inside = home.appendingPathComponent("standin-loop2-\(UUID().uuidString)")
+        try fm.createDirectory(at: inside, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: inside.appendingPathComponent("a").path, withDestinationPath: "b")
+        try fm.createSymbolicLink(atPath: inside.appendingPathComponent("b").path, withDestinationPath: "a")
+        guard case .refused = mode(inside.path) else { return XCTFail("a loop inside a stand-in should be refused") }
+        XCTAssertFalse(TestData.isClear(inside, realFolders: real))
+    }
+
     /// A refusal is noted beside the pictures only when that folder is safe;
     /// with both paths in the real folder it goes to stderr alone.
     func testARefusalIsNeverWrittenIntoARealFolder() {
