@@ -41,28 +41,22 @@ struct MeetingsListView: View {
     @State private var matchOrder: [Int64] = []
     @State private var loaded = false
 
+    /// Nothing recorded and nothing coming up: one message for the page,
+    /// not an empty list beside an empty pane.
+    private var noMeetings: Bool {
+        loaded && meetings.isEmpty && query.isEmpty
+            && !(upcoming.hasCalendarAccess && (!upcoming.today.isEmpty || upcoming.later != nil))
+    }
+
     var body: some View {
-        NavigationSplitView {
-            sidebar
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    KitField(prompt: "Search meetings", text: $query, symbol: "magnifyingglass")
-                        .padding(.horizontal, Theme.Space.m)
-                        .padding(.vertical, Theme.Space.s)
-                        .background(Theme.page)
-                }
-                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
-        } detail: {
-            if let meeting = meetings.first(where: { $0.id == selection }) {
-                MeetingDetailView(controller: controller, meeting: meeting).id(meeting.id)
+        Group {
+            if noMeetings {
+                KitEmptyPage(symbol: "record.circle", title: "No meetings yet",
+                             detail: "Click Start meeting to record one. Its transcript and summary show up here.")
             } else {
-                Text(meetings.isEmpty && loaded ? "No meetings yet" : "Select a meeting")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                library
             }
         }
-        .toolbar(removing: .sidebarToggle)
-        // No navigation title: it would be drawn in the window's top bar,
-        // beside the close buttons. The window sets its own name.
         .task(id: controller.revision) { reload() }
         .task(id: query) { await runSearch() }
         .onChange(of: controller.focusMeetingId) { takeFocus() }
@@ -79,6 +73,30 @@ struct MeetingsListView: View {
         }
         .frame(minWidth: 620, minHeight: 440)
         .tint(Theme.accent)
+    }
+
+    private var library: some View {
+        NavigationSplitView {
+            sidebar
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    KitField(prompt: "Search meetings", text: $query, symbol: "magnifyingglass")
+                        .padding(.horizontal, Theme.Space.m)
+                        .padding(.vertical, Theme.Space.s)
+                        .background(Theme.page)
+                }
+                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+        } detail: {
+            if let meeting = meetings.first(where: { $0.id == selection }) {
+                MeetingDetailView(controller: controller, meeting: meeting).id(meeting.id)
+            } else {
+                Text("Select a meeting")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .toolbar(removing: .sidebarToggle)
+        // No navigation title: it would be drawn in the window's top bar,
+        // beside the close buttons. The window sets its own name.
     }
 
     private var sidebar: some View {
