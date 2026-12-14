@@ -343,13 +343,13 @@ final class Preferences: ObservableObject {
 }
 
 enum Keychain {
-    private static let service = service(environment: ProcessInfo.processInfo.environment)
+    private static let service = service(mode: TestData.current)
 
     /// A run on a stand-in data folder (FNSPEAK_DATA_DIR) keeps its keys
     /// apart too, so it never reads or changes the real ones, and never
     /// stops on the system asking whether this build may read them.
-    static func service(environment: [String: String]) -> String {
-        if let dir = environment["FNSPEAK_DATA_DIR"], !dir.isEmpty { return "com.fnspeak.FnSpeak.api-keys.test-data" }
+    static func service(mode: TestData.Mode) -> String {
+        if mode != .real { return "com.fnspeak.FnSpeak.api-keys.test-data" }
         return "com.fnspeak.FnSpeak.api-keys"
     }
 

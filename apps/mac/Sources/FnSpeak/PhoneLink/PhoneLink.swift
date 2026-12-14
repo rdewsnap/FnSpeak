@@ -111,8 +111,7 @@ final class PhoneLink: ObservableObject {
     /// A test run with its own data folder gets its own key, so it never
     /// touches the real one.
     private static var keychainAccount: String {
-        let testRun = !(ProcessInfo.processInfo.environment["FNSPEAK_DATA_DIR"] ?? "").isEmpty
-        return testRun ? "phone-link-key-dev" : "phone-link-key"
+        return TestData.current != .real ? "phone-link-key-dev" : "phone-link-key"
     }
 
     /// The 32-byte key, kept in the Keychain as base64url like the code shows it.

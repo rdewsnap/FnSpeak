@@ -7,23 +7,17 @@ import Foundation
 /// ~/Library/Application Support/FnSpeak/Models (scripts/fetch-models.sh
 /// puts them there).
 enum ModelLocator {
-    /// The stand-in data folder a developer run was given, if any.
-    static func standInDataDirectory(environment: [String: String]) -> String? {
-        guard let dir = environment["FNSPEAK_DATA_DIR"], !dir.isEmpty else { return nil }
-        return dir
-    }
-
     /// The one-time move from FnSpeak reads, writes and deletes real
-    /// Keychain items and settings: never on a stand-in data folder.
-    static func runsLegacyMigration(environment: [String: String]) -> Bool {
-        standInDataDirectory(environment: environment) == nil
+    /// Keychain items and settings: only on a run of the real data.
+    static func runsLegacyMigration(mode: TestData.Mode) -> Bool {
+        mode == .real
     }
 
     static var supportDirectory: URL {
-        // For development: keep a test run away from your real notes and history.
-        if let override = ProcessInfo.processInfo.environment["FNSPEAK_DATA_DIR"], !override.isEmpty {
-            return URL(fileURLWithPath: override, isDirectory: true)
-        }
+        // For development: keep a test run away from your real notes and
+        // history. A stand-in that's really the real folder never gets
+        // here: main.swift stops the launch first.
+        if let standIn = TestData.standIn { return standIn }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("FnSpeak", isDirectory: true)
     }

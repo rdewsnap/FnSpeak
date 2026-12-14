@@ -43,10 +43,9 @@ enum DevTools {
     /// Why these snapshots won't be drawn, or nil to go ahead. Every page
     /// but the pill's reads stored notes, meetings and dictations, and those
     /// must never come from the real data folder into a picture.
+    /// `main.swift` has already stopped such a launch; this is the second lock.
     static func snapshotRefusal(environment: [String: String]) -> String? {
-        if environment["FNSPEAK_SNAPSHOT_ONLY"] == "pill" { return nil }
-        if ModelLocator.standInDataDirectory(environment: environment) != nil { return nil }
-        return "Snapshots need FNSPEAK_DATA_DIR set to a stand-in data folder, so no real notes, meetings or dictations end up in the pictures.\n"
+        TestData.launchRefusal(environment: environment, mode: TestData.mode(environment: environment))
     }
 
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {

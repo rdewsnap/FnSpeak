@@ -26,13 +26,13 @@ enum Log {
         }
     }
 
-    static let directory = directory(environment: ProcessInfo.processInfo.environment)
+    static let directory = directory(mode: TestData.current)
 
     /// A run on a stand-in data folder (FNSPEAK_DATA_DIR) logs inside it,
     /// not into the real log next to a running copy's.
-    static func directory(environment: [String: String]) -> URL {
-        if let dir = environment["FNSPEAK_DATA_DIR"], !dir.isEmpty {
-            return URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("Logs", isDirectory: true)
+    static func directory(mode: TestData.Mode) -> URL {
+        if let dir = mode.standIn {
+            return dir.appendingPathComponent("Logs", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true)
     }

@@ -23,8 +23,8 @@ final class LogTests: XCTestCase {
     }
 
     func testAStandInDataFolderKeepsItsOwnLog() {
-        let real = Log.directory(environment: [:])
+        let real = Log.directory(mode: .real)
         XCTAssertTrue(real.path.hasSuffix("Library/Logs/FnSpeak"))
-        XCTAssertEqual(Log.directory(environment: ["FNSPEAK_DATA_DIR": "/tmp/stand-in"]).path, "/tmp/stand-in/Logs")
+        XCTAssertEqual(Log.directory(mode: .standIn(URL(fileURLWithPath: "/tmp/stand-in"))).path, "/tmp/stand-in/Logs")
     }
 }
