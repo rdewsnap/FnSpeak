@@ -305,13 +305,23 @@ struct NotesRootView: View {
     }
 
     private var empty: some View {
-        Text(model.isSearching ? "Pick a result"
-             : model.notes.isEmpty ? "No notes yet. Search finds what was said in your meetings."
-             : "Pick a note")
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, Theme.Space.l)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if let text = Self.emptyDetail(loaded: model.loaded, searching: model.isSearching, noteCount: model.notes.count) {
+                Text(text)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, Theme.Space.l)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// What the right pane says with nothing open. Nothing until the notes
+    /// have been read: "No notes yet" while they load would be wrong.
+    static func emptyDetail(loaded: Bool, searching: Bool, noteCount: Int) -> String? {
+        if searching { return "Pick a result" }
+        guard loaded else { return nil }
+        return noteCount == 0 ? "No notes yet. Search finds what was said in your meetings." : "Pick a note"
     }
 }
 

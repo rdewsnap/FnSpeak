@@ -28,4 +28,12 @@ final class NotesEmptyPageTests: XCTestCase {
         XCTAssertFalse(empty(selected: true))
         XCTAssertFalse(empty(searching: true))
     }
+
+    func testTheRightPaneSaysNothingUntilTheNotesAreRead() {
+        XCTAssertNil(NotesRootView.emptyDetail(loaded: false, searching: false, noteCount: 0))
+        XCTAssertEqual(NotesRootView.emptyDetail(loaded: true, searching: false, noteCount: 0),
+                       "No notes yet. Search finds what was said in your meetings.")
+        XCTAssertEqual(NotesRootView.emptyDetail(loaded: true, searching: false, noteCount: 3), "Pick a note")
+        XCTAssertEqual(NotesRootView.emptyDetail(loaded: false, searching: true, noteCount: 0), "Pick a result")
+    }
 }
