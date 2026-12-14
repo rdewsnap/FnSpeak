@@ -60,8 +60,18 @@ struct SetupChecklist: View {
                         .buttonStyle(.plain).foregroundStyle(.tertiary)
                         .help("Hide this. Everything here is also in Settings.")
                 }
-                ProgressView(value: Double(done), total: Double(steps.count))
-                    .progressViewStyle(.linear).controlSize(.small).tint(.green)
+                // Drawn, not a ProgressView: the system bar goes grey, and
+                // nearly invisible in light mode, whenever the window isn't key.
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.line)
+                        Capsule().fill(Color.green)
+                            .frame(width: geo.size.width * CGFloat(done) / CGFloat(max(steps.count, 1)))
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityElement()
+                .accessibilityLabel("\(done) of \(steps.count) done")
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(steps) { step in
                         Button(action: step.action) {
