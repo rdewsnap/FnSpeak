@@ -72,7 +72,7 @@ pub fn summarize_meeting_or(
         EMPTY_SUMMARY.to_string()
     } else {
         match llm {
-            Some(llm) => summarize(llm, &meeting, &segments, vocabulary)?,
+            Some(llm) => drop_empty_sections(&summarize(llm, &meeting, &segments, vocabulary)?),
             None => without_model.to_string(),
         }
     };
@@ -230,6 +230,53 @@ pub fn parse_action_items(summary_md: &str) -> Vec<ActionItem> {
     items
 }
 
+/// Leave out the sections the model filled with only "None" (the prompt
+/// asks for that so every part of a long meeting keeps the same shape),
+/// so a stored summary doesn't show "Decisions: None". Text before the
+/// first heading stays. If that would leave nothing, the input comes back
+/// unchanged rather than blank.
+pub fn drop_empty_sections(summary_md: &str) -> String {
+    fn says_nothing(line: &str) -> bool {
+        let text = CHECKBOX.replace(line, "");
+        let text = text.trim().trim_matches(|c: char| c.is_ascii_punctuation() && c != '/' || c.is_whitespace());
+        matches!(
+            text.to_lowercase().as_str(),
+            "none" | "n/a" | "na" | "nothing" | "none noted" | "nothing noted" | "none yet" | "none so far"
+        )
+    }
+
+    let mut out = String::with_capacity(summary_md.len());
+    let mut section = String::new();
+    // Text before the first heading counts as content.
+    let mut keep = true;
+    for line in summary_md.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            if keep {
+                out.push_str(&section);
+            }
+            section.clear();
+            keep = false;
+        } else if !trimmed.is_empty() && !says_nothing(trimmed) {
+            keep = true;
+        }
+        section.push_str(line);
+    }
+    if keep {
+        out.push_str(&section);
+    }
+    if out.trim().is_empty() {
+        return summary_md.to_string();
+    }
+    // Dropping the last section can leave the blank line that came before it.
+    let trimmed_len = out.trim_end().len();
+    if trimmed_len < out.len() {
+        out.truncate(trimmed_len);
+        out.push('\n');
+    }
+    out
+}
+
 fn looks_like_names(text: &str) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
     (1..=4).contains(&words.len())
@@ -302,7 +349,10 @@ mod tests {
             if system == NOTE_TITLE_PROMPT {
                 return Ok("\"Move dentist appointment.\"".into());
             }
-            Ok(format!("## Summary\n- Call {}\n\n## Action items\n- [ ] Priya: Draft release notes (Thursday)\n", calls.len()))
+            Ok(format!(
+                "## Summary\n- Call {}\n\n## Decisions\n- None\n\n## Action items\n- [ ] Priya: Draft release notes (Thursday)\n\n## Open questions\n- N/A\n",
+                calls.len()
+            ))
         }
     }
 
@@ -387,6 +437,29 @@ mod tests {
         let llm = Fake::new(4096);
         summarize_meeting(&store, Some(&llm), &[], id).unwrap();
         assert!(llm.calls().is_empty());
+    }
+
+    #[test]
+    fn stored_summary_leaves_out_empty_sections() {
+        let (store, id) = store_with_meeting(10);
+        let m = summarize_meeting(&store, Some(&Fake::new(200_000)), &[], id).unwrap();
+        let md = m.summary_md.unwrap();
+        assert!(md.starts_with("## Summary\n- Call 1\n"), "{md}");
+        assert!(md.contains("## Action items\n- [ ] Priya: Draft release notes (Thursday)"));
+        assert!(!md.contains("Decisions") && !md.contains("Open questions") && !md.contains("N/A"), "{md}");
+    }
+
+    #[test]
+    fn drops_sections_that_say_none() {
+        let md = "## Summary\n- We shipped.\n\n## Decisions\n- None\n\n## Action items\n- [ ] None.\n\n\
+                  ## Open questions\n* _n/a_\n\n## Notes\n\n## Risks\nNothing\n- none noted\n\n## Next\n- Nonetheless, ship.\n";
+        assert_eq!(drop_empty_sections(md), "## Summary\n- We shipped.\n\n## Next\n- Nonetheless, ship.\n");
+        // A section with one real line among the "none"s stays whole.
+        let mixed = "## Decisions\n- None\n- Ship Friday\n";
+        assert_eq!(drop_empty_sections(mixed), mixed);
+        // Text before the first heading is kept, and all-empty input is left as is.
+        assert_eq!(drop_empty_sections("Intro\n## Decisions\n- None\n"), "Intro\n");
+        assert_eq!(drop_empty_sections("## Decisions\n- None\n"), "## Decisions\n- None\n");
     }
 
     #[test]
