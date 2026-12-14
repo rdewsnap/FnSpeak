@@ -67,6 +67,60 @@ final class StandInDataTests: XCTestCase {
         }
     }
 
+    /// A stand-in whose Models (or any top-level entry) is a link into a
+    /// real folder is refused, dangling or not; a real folder inside the
+    /// stand-in is too.
+    func testLinksInsideTheStandInToTheRealFoldersAreRefused() throws {
+        let fm = FileManager.default
+        let support = home.appendingPathComponent("Library/Application Support")
+        let realModels = support.appendingPathComponent("FnSpeak/Models")
+        try fm.createDirectory(at: realModels, withIntermediateDirectories: true)
+        let cases: [(String, URL)] = [
+            ("Models", realModels),
+            ("notes.db", support.appendingPathComponent("FnSpeak/notes.db")),     // dangling
+            ("Logs", home.appendingPathComponent("Library/Logs/FnSpeak")),
+            ("Kept audio", support.appendingPathComponent("FnSpeak")),
+            ("Up", support),                                                      // holds a real folder
+        ]
+        for (name, target) in cases {
+            let standIn = home.appendingPathComponent("standin-\(UUID().uuidString)")
+            try fm.createDirectory(at: standIn, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: standIn.appendingPathComponent(name), withDestinationURL: target)
+            guard case .refused = mode(standIn.path) else { return XCTFail("\(name) → \(target.path) should be refused") }
+        }
+        // A relative link counts the same.
+        let relative = home.appendingPathComponent("standin-relative")
+        try fm.createDirectory(at: relative, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: relative.appendingPathComponent("Models").path,
+                                  withDestinationPath: "../Library/Application Support/FnSpeak/Models")
+        guard case .refused = mode(relative.path) else { return XCTFail("a relative link should be refused") }
+        // The stand-in itself holding the real folder.
+        guard case .refused = mode(support.path) else { return XCTFail("a folder holding the real one should be refused") }
+
+        // Links further down count too: inside Logs, inside a Models subfolder.
+        let logs = support.deletingLastPathComponent().appendingPathComponent("Logs/FnSpeak")
+        try fm.createDirectory(at: logs, withIntermediateDirectories: true)
+        for (folder, target) in [("Logs", logs.appendingPathComponent("fnspeak.log")),
+                                 ("Models/whisper", realModels.appendingPathComponent("probe-\(UUID().uuidString)"))] {
+            let standIn = home.appendingPathComponent("standin-deep-\(UUID().uuidString)")
+            let inner = standIn.appendingPathComponent(folder)
+            try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: inner.appendingPathComponent("link"), withDestinationURL: target)
+            guard case .refused = mode(standIn.path) else { return XCTFail("\(folder)/link → \(target.path) should be refused") }
+        }
+
+        // Its own folders, and links to other scratch, are fine.
+        let ok = home.appendingPathComponent("standin-ok")
+        try fm.createDirectory(at: ok.appendingPathComponent("Models"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: home.appendingPathComponent("elsewhere"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: ok.appendingPathComponent("Kept audio"), withDestinationURL: home.appendingPathComponent("elsewhere"))
+        let okMode = mode(ok.path)
+        XCTAssertNotNil(okMode.standIn)
+        XCTAssertTrue(TestData.isScratch(ok.appendingPathComponent("Models"), mode: okMode, realFolders: real))
+        XCTAssertFalse(TestData.isScratch(realModels, mode: okMode, realFolders: real))
+        XCTAssertFalse(TestData.isScratch(ok.appendingPathComponent("Models"), mode: .real, realFolders: real))
+    }
+
     func testFnSpeakMigrationRunsOnlyOnTheRealData() {
         XCTAssertTrue(ModelLocator.runsLegacyMigration(mode: .real))
         XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: mode(home.appendingPathComponent("x").path)))

@@ -170,8 +170,12 @@ final class SettingsRenderTests: XCTestCase {
     /// Empty files under the scratch data folder's model names, so meetings
     /// count as ready. Only ever in FNSPEAK_DATA_DIR.
     private func fakeModels() throws {
-        guard env["FNSPEAK_DATA_DIR"] != nil else { return }
         let models = ModelLocator.modelsDirectory
+        // These overwrite model files with one byte: never anywhere but a
+        // stand-in's own Models folder.
+        guard TestData.isScratch(models) else {
+            throw XCTSkip("fake models only go in a stand-in data folder, not \(models.path)")
+        }
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         for name in [ModelDownloader.Item.whisper.fileName, ModelDownloader.Item.cleanup.fileName, ModelLocator.speakerModelName] {
             FileManager.default.createFile(atPath: models.appendingPathComponent(name).path, contents: Data("x".utf8))

@@ -46,7 +46,52 @@ enum TestData {
             return .refused("FNSPEAK_DATA_DIR is \(dir.path), which is or is inside the real folder \(real.path). "
                 + "Give it a folder of its own.\n")
         }
+        if let why = linkOut(of: dir, realFolders: realFolders) { return .refused(why) }
         return .standIn(dir)
+    }
+
+    /// Why a stand-in still reaches real data through what's in it, or nil:
+    /// a real folder sits inside it, or a link anywhere in it (Models, the
+    /// databases, Logs, Kept audio, or something inside one of those) is,
+    /// leads into, or holds a real folder. Downloads, tests and clean-ups
+    /// write and delete there as if it were scratch.
+    static func linkOut(of dir: URL, realFolders: [URL]) -> String? {
+        let reals = realFolders.map(resolved)
+        for real in reals where isSameOrInside(real, dir) {
+            return "FNSPEAK_DATA_DIR is \(dir.path), which holds the real folder \(real.path). Give it a folder of its own.\n"
+        }
+        // Links aren't followed while walking, so each is checked where it
+        // points rather than walked through.
+        let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [])
+        while let entry = walk?.nextObject() as? URL {
+            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true else { continue }
+            let target = resolvedEntry(entry)
+            for real in reals where isSameOrInside(target, real) || isSameOrInside(real, target) {
+                return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which is or holds the real folder \(real.path). "
+                    + "Give the stand-in its own \(entry.lastPathComponent).\n"
+            }
+        }
+        return nil
+    }
+
+    /// Where an entry really is. A link is followed even when what it
+    /// points at doesn't exist yet, so a dangling link into a real folder
+    /// can't pass now and be filled in later.
+    static func resolvedEntry(_ entry: URL) -> URL {
+        let fm = FileManager.default
+        guard let dest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { return resolved(entry) }
+        let target = dest.hasPrefix("/") ? URL(fileURLWithPath: dest)
+            : entry.deletingLastPathComponent().appendingPathComponent(dest)
+        return resolved(target)
+    }
+
+    /// A path this run may treat as scratch: inside a valid stand-in, and
+    /// (links followed) nowhere in the real folders.
+    static func isScratch(_ url: URL, mode: Mode = current, realFolders: [URL] = realFolders()) -> Bool {
+        guard let standIn = mode.standIn else { return false }
+        let target = resolved(url)
+        return isSameOrInside(target, resolved(standIn))
+            && !realFolders.map(resolved).contains { isSameOrInside(target, $0) || isSameOrInside($0, target) }
     }
 
     /// This process's mode, read once.
