@@ -404,7 +404,15 @@ defaults, not yours) with an empty data folder:
 
 A run with `FNSPEAK_DATA_DIR` set keeps its settings in `settings.plist`
 inside that folder: that file is its defaults domain, so each stand-in has
-its own and nothing is left in `~/Library/Preferences`. It never reads or writes the
+its own and nothing is left in `~/Library/Preferences`.
+
+Known limit: AppKit keeps a few keys of its own in the app's real defaults
+whatever the app does (the open and save panels' last folder and size, the
+menu bar icon's position), and a stand-in run still writes those. None of
+them is a setting, a note or anything a snapshot draws. A stand-in also
+never reads an AI app's MCP config (so the MCP page shows nothing set up),
+Calendar, Contacts or the projects folder, unless
+`FNSPEAK_STANDIN_PERSONAL_DATA=1` asks for the last three. It never reads or writes the
 app's own defaults, so the real app's settings, ticked action items and
 onboarding stay as they were.
 

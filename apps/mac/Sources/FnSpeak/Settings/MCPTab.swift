@@ -42,15 +42,13 @@ struct MCPTab: View {
                         } else {
                             Text("Not set up yet").foregroundStyle(.secondary)
                         }
-                        if client.canAddForYou && MCPSetup.isBundled {
+                        if !MCPSetup.writesClientConfigs() {
+                            Text(MCPSetup.notOnATestRun).font(.callout).foregroundStyle(.secondary)
+                        } else if client.canAddForYou && MCPSetup.isBundled {
                             Button(client.isConnected ? "Update" : "Add to \(client.label)") {
                                 notice = client.add(allowWrite: prefs.mcpAllowWrite)
                                     ?? "Added. Quit and reopen \(client.label) to see it."
                                 refresh += 1
-                            }
-                            .disabled(!MCPSetup.writesClientConfigs())
-                            if !MCPSetup.writesClientConfigs() {
-                                Text(MCPSetup.notOnATestRun).font(.callout).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -129,6 +127,11 @@ enum MCPSetup {
     /// Read it again in the background. Called at launch too, so the first
     /// to ask doesn't wait.
     static func primeConnected() {
+        // A test run reads no AI app's config: never connected.
+        guard writesClientConfigs() else {
+            connectedCache = (Date(), false)
+            return
+        }
         guard !readingConnected else { return }
         readingConnected = true
         let read = connectedReads
@@ -179,7 +182,13 @@ enum MCPSetup {
         static var suggested: Client { allCases.first(where: \.isConnected) ?? .claudeDesktop }
 
         /// Where the app keeps its MCP servers, when that's a file we know.
-        private var configFile: URL? {
+        /// Every read and write of an AI app's config starts here. On a test
+        /// run there is none: those files are the real apps' (some hold
+        /// other servers' keys), and their state must not reach a snapshot.
+        private var configFile: URL? { configFile(mode: TestData.current) }
+
+        func configFile(mode: TestData.Mode) -> URL? {
+            guard MCPSetup.writesClientConfigs(mode) else { return nil }
             let home = FileManager.default.homeDirectoryForCurrentUser
             switch self {
             case .claudeDesktop: return home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
