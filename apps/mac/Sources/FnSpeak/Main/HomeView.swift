@@ -82,6 +82,7 @@ struct HomeView: View {
         case .loading: return "Loading the speech model…"
         case .failed: return blocksDictation ? "Waiting for the speech model" : "Dictation isn't working yet"
         case .ready:
+            if engine.needsModels { return "Download the models to dictate" }
             if prefs.usesCloud && engine.cloudWarning == nil {
                 // The one setting where audio leaves, so say it. With no
                 // speech model here it's also the only way to dictate.

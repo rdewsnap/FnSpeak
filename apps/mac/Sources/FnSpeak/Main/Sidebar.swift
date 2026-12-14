@@ -136,11 +136,12 @@ enum EngineSummary {
         switch engine.status {
         case .loading: return "Loading…"
         case .failed: return "Needs attention"
-        case .ready: return ready(problem: engine.cleanupProblem, cloudWarning: engine.cloudWarning)
+        case .ready: return ready(problem: engine.cleanupProblem, cloudWarning: engine.cloudWarning, needsModels: engine.needsModels)
         }
     }
 
-    static func ready(problem: CleanupProblem?, cloudWarning: String?) -> String {
+    static func ready(problem: CleanupProblem?, cloudWarning: String?, needsModels: Bool = false) -> String {
+        if needsModels { return "Needs the models" }
         if problem != nil { return "Ready, AI cleanup off" }
         return cloudWarning == nil ? "Ready" : "Ready, not using Cloud"
     }
@@ -150,7 +151,7 @@ enum EngineSummary {
         switch engine.status {
         case .loading: return .yellow
         case .failed: return .red
-        case .ready: return engine.cleanupProblem == nil && engine.cloudWarning == nil ? .green : .yellow
+        case .ready: return engine.cleanupProblem == nil && engine.cloudWarning == nil && !engine.needsModels ? .green : .yellow
         }
     }
 

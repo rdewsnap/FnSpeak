@@ -1261,6 +1261,7 @@ extension AppDelegate: NSMenuDelegate {
         let status: String
         switch engine.status {
         case .loading: status = "Loading speech model…"
+        case .ready where engine.needsModels: status = "Download the models to dictate"
         case .ready: status = prefs.triggerStyle == "toggle" ? "Ready — press \(key) to dictate" : "Ready — hold \(key) to dictate"
         case .failed(let message): status = "Problem: \(message)"
         }

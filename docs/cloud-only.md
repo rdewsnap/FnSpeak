@@ -13,7 +13,7 @@ couldn't take a dictation. This note says how it works now.
 | no                 | signed in, works | Dictation goes through Cloud. History written as normal.         |
 | no                 | can't take it    | The dictation fails with a clear reason. The pill says so and offers the download. Nothing is written to history. |
 | no                 | not set up       | Key down shows the offline pill at once. Nothing is recorded.    |
-| no                 | Local chosen     | The engine doesn't start: "The Whisper speech model isn't downloaded yet." (as before). |
+| no                 | Local chosen     | The engine starts with no speech model, so notes, history and settings work. Key down shows the pill at once ("Download the models to dictate on this Mac.", code `no_model`) and nothing is recorded. Home, the sidebar, General and the menu say the models are needed. |
 
 "Can't take it" is whatever the hosted client already reports as a failure
 (`HostedError` in `crates/fnspeak-core/src/hosted.rs`). Nothing new is

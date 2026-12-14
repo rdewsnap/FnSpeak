@@ -50,13 +50,7 @@ final class EngineController: ObservableObject {
         _ = Self.logSinkInstalled
         status = .loading
         noteCleanup(nil)
-        let config: EngineConfig
-        do {
-            config = try makeConfig()
-        } catch {
-            status = .failed(error.localizedDescription)
-            return
-        }
+        let config = makeConfig()
         let cloud = cloudDictation()
         cloudRevision += 1
         let place = placeLabel
@@ -100,9 +94,10 @@ final class EngineController: ObservableObject {
                 }
                 var whisper = false
                 if case .whisper = config.speech { whisper = true }
-                // A Whisper file that won't load: FnSpeak Cloud dictates
-                // without one, and the app offers to download it again.
-                if whisper, usesCloud, let engine = try? FnSpeakEngine(config: Self.withSpeech(config, .cloudOnly)) {
+                // A Whisper file that won't load: start without it, so
+                // FnSpeak Cloud (if chosen) dictates and notes still work,
+                // and the app offers to download it again.
+                if whisper, let engine = try? FnSpeakEngine(config: Self.withSpeech(config, .cloudOnly)) {
                     Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
                     return ready(engine, .cloudOnly, true, nil)
                 }
@@ -152,7 +147,13 @@ final class EngineController: ObservableObject {
     /// FnSpeak Cloud account is stopped at key down.
     var blockedReason: String? {
         guard isReady else { return nil }
-        return OfflineModels.blocked(hasLocalSpeech: hasLocalSpeech, cloudSignedIn: cloudDictation() != nil)
+        return OfflineModels.blocked(hasLocalSpeech: hasLocalSpeech, cloudSignedIn: cloudDictation() != nil,
+                                     usesCloud: prefs.usesCloud)
+    }
+
+    /// Running, but can't dictate until the models are downloaded.
+    var needsModels: Bool {
+        isReady && OfflineModels.needsModels(hasLocalSpeech: hasLocalSpeech, usesCloud: prefs.usesCloud)
     }
 
     /// Whisper landed on a Mac that had none: use it from the next
@@ -250,9 +251,6 @@ final class EngineController: ObservableObject {
     /// start they're offered something else.
     func reconfigureCleanup(triedAgain: Bool = false) {
         guard let engine else { return load() }
-        // Moved off FnSpeak Cloud with no speech model here: start again, so
-        // the app says the model is missing instead of failing each dictation.
-        if !hasLocalSpeech, !prefs.usesCloud { return load() }
         let mode = engineMode()
         let local = localModel()
         let cloud = cloudConfig()
@@ -773,10 +771,11 @@ final class EngineController: ObservableObject {
 
     // MARK: - Config
 
-    private func makeConfig() throws -> EngineConfig {
-        // Local speech is Whisper; FnSpeak Cloud needs no model at all.
-        let speech = try OfflineModels.speech(whisper: ModelLocator.whisperModel, parakeet: ModelLocator.parakeetModel,
-                                              stored: prefs.speechEngine, usesCloud: prefs.usesCloud)
+    private func makeConfig() -> EngineConfig {
+        // Local speech is Whisper; FnSpeak Cloud needs no model at all, and
+        // with none here the engine starts without one (see `blockedReason`).
+        let speech = OfflineModels.speech(whisper: ModelLocator.whisperModel, parakeet: ModelLocator.parakeetModel,
+                                          stored: prefs.speechEngine, usesCloud: prefs.usesCloud)
         return EngineConfig(
             dataDir: ModelLocator.supportDirectory.path,
             speech: speech,
@@ -866,16 +865,6 @@ final class EngineController: ObservableObject {
         var copy = config
         copy.speech = speech
         return copy
-    }
-
-    enum SetupError: LocalizedError {
-        case missingModel(String)
-        var errorDescription: String? {
-            switch self {
-            case .missingModel(let name):
-                return "The \(name) speech model isn't downloaded yet."
-            }
-        }
     }
 }
 

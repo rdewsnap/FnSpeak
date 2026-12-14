@@ -22,6 +22,8 @@ enum OfflineModels {
     static let meetingCode = "meeting"
     /// No speech model here and FnSpeak Cloud isn't set up.
     static let noCloudCode = "no_cloud"
+    /// No speech model here, and FnSpeak Cloud isn't the chosen setup.
+    static let noModelCode = "no_model"
 
     /// The engine couldn't load the Whisper file on disk.
     static let brokenModelCode = "broken_model"
@@ -36,14 +38,14 @@ enum OfflineModels {
     /// What the core's engine should load. Whisper when it's here. Someone
     /// who had Parakeet chosen keeps it until Whisper is here and loads, so
     /// they never lose dictation (or Cloud's offline fallback) on the way.
-    /// Otherwise nothing at all for FnSpeak Cloud, which does the speech
-    /// itself. Local with neither can't work, so that's an error, as it
-    /// always was.
-    static func speech(whisper: URL?, parakeet: URL? = nil, stored: String = "whisper", usesCloud: Bool) throws -> SpeechEngine {
+    /// Otherwise no speech model at all: FnSpeak Cloud does the speech
+    /// itself, and on Local the engine still starts, so notes, history and
+    /// settings work while dictation is refused until the models are here
+    /// (`blocked`).
+    static func speech(whisper: URL?, parakeet: URL? = nil, stored: String = "whisper", usesCloud: Bool) -> SpeechEngine {
         if let whisper { return .whisper(modelPath: whisper.path) }
         if stored == "parakeet", let parakeet { return .parakeet(modelDir: parakeet.path) }
-        if usesCloud { return .cloudOnly }
-        throw EngineController.SetupError.missingModel("Whisper")
+        return .cloudOnly
     }
 
     /// The speech engine setting to keep once `loaded` is running. Parakeet
@@ -86,8 +88,15 @@ enum OfflineModels {
     /// Checked at key down, so nothing is recorded that can't be dictated:
     /// the reason not to start, or nil to go ahead. Whether FnSpeak Cloud
     /// works is only known once it's tried, so a signed-in Mac always goes ahead.
-    static func blocked(hasLocalSpeech: Bool, cloudSignedIn: Bool) -> String? {
-        hasLocalSpeech || cloudSignedIn ? nil : noCloudCode
+    static func blocked(hasLocalSpeech: Bool, cloudSignedIn: Bool, usesCloud: Bool = true) -> String? {
+        if hasLocalSpeech || cloudSignedIn { return nil }
+        return usesCloud ? noCloudCode : noModelCode
+    }
+
+    /// Can't dictate at all until the models are downloaded: no speech
+    /// model here and FnSpeak Cloud isn't chosen. For status lines.
+    static func needsModels(hasLocalSpeech: Bool, usesCloud: Bool) -> Bool {
+        !hasLocalSpeech && !usesCloud
     }
 
     /// One or two short lines for the pill. Never names a host or an
@@ -100,6 +109,8 @@ enum OfflineModels {
             return "Your plan doesn't include FnSpeak Cloud. Download the models to dictate here."
         case "signed_out", "sign_in_expired", noCloudCode:
             return "Sign in under Account, or download the models to dictate here."
+        case noModelCode:
+            return "Download the models to dictate on this Mac."
         case meetingCode:
             return "Meetings need the models on this Mac."
         case secureFieldCode:

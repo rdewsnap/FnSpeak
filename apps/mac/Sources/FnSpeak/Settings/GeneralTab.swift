@@ -16,6 +16,16 @@ struct GeneralTab: View {
         KitForm {
             if case .failed(let message) = engine.status {
                 KitSection(title: "Status") { Text(message).foregroundStyle(.red) }
+            } else if engine.needsModels {
+                KitSection(title: "Status") {
+                    HStack {
+                        Text("FnSpeak can't dictate until the models are downloaded.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Download the models") {
+                            ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+                        }
+                    }
+                }
             }
 
             KitSection(title: "Startup") {

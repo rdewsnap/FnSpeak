@@ -118,6 +118,9 @@ final class CleanupProblemTests: XCTestCase {
         XCTAssertEqual(EngineSummary.ready(problem: .didNotStart, cloudWarning: nil), "Ready, AI cleanup off")
         XCTAssertEqual(EngineSummary.ready(problem: nil, cloudWarning: "Sign in"), "Ready, not using Cloud")
         XCTAssertEqual(EngineSummary.ready(problem: nil, cloudWarning: nil), "Ready")
+        // No speech model and no Cloud: it can't dictate, whatever else.
+        XCTAssertEqual(EngineSummary.ready(problem: nil, cloudWarning: nil, needsModels: true), "Needs the models")
+        XCTAssertEqual(EngineSummary.ready(problem: .didNotStart, cloudWarning: nil, needsModels: true), "Needs the models")
         XCTAssertEqual(EngineSummary.modeLabel("filterOnly"), "AI cleanup off")
     }
 

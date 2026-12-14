@@ -189,6 +189,11 @@ final class PhoneLink: ObservableObject {
         case .ready:
             break
         }
+        // No speech model on the Mac and no FnSpeak Cloud: say so before
+        // the core is asked.
+        if engine.blockedReason != nil {
+            return reply(fail("FnSpeak on your Mac needs its models. Download them in FnSpeak on your Mac, then try again."))
+        }
         // The Mac's own dictation is transcribed while it's spoken, on the
         // same queue; a phone clip in the middle would hold up text someone
         // at the Mac is waiting for. The phone still has its audio.

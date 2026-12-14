@@ -11,23 +11,25 @@ final class OfflineModelsTests: XCTestCase {
     private let whisper = URL(fileURLWithPath: "/models/ggml-large-v3-turbo-q5_0.bin")
 
     func testCloudStartsWithNoSpeechModel() throws {
-        guard case .cloudOnly = try OfflineModels.speech(whisper: nil, usesCloud: true) else {
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, usesCloud: true) else {
             return XCTFail("Cloud with nothing downloaded should start with no speech model")
         }
     }
 
     func testWhisperIsUsedWheneverItIsHere() throws {
         for cloud in [true, false] {
-            guard case .whisper(let path) = try OfflineModels.speech(whisper: whisper, usesCloud: cloud) else {
+            guard case .whisper(let path) = OfflineModels.speech(whisper: whisper, usesCloud: cloud) else {
                 return XCTFail("Whisper on disk should be loaded")
             }
             XCTAssertEqual(path, whisper.path)
         }
     }
 
-    func testLocalWithoutWhisperStillSaysItIsMissing() {
-        XCTAssertThrowsError(try OfflineModels.speech(whisper: nil, usesCloud: false)) { error in
-            XCTAssertEqual(error.localizedDescription, "The Whisper speech model isn't downloaded yet.")
+    /// Local with no speech model still starts, so notes, history and
+    /// settings work; dictation is refused until the models are here.
+    func testLocalWithoutWhisperStartsWithNoSpeechModel() throws {
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, usesCloud: false) else {
+            return XCTFail("Local with nothing downloaded should start with no speech model")
         }
     }
 
@@ -35,6 +37,20 @@ final class OfflineModelsTests: XCTestCase {
         XCTAssertEqual(OfflineModels.blocked(hasLocalSpeech: false, cloudSignedIn: false), "no_cloud")
         XCTAssertNil(OfflineModels.blocked(hasLocalSpeech: false, cloudSignedIn: true))
         XCTAssertNil(OfflineModels.blocked(hasLocalSpeech: true, cloudSignedIn: false))
+    }
+
+    /// Off FnSpeak Cloud the pill only asks for the models, not a sign-in.
+    func testLocalWithNoModelIsToldToDownloadThem() {
+        let code = OfflineModels.blocked(hasLocalSpeech: false, cloudSignedIn: false, usesCloud: false)
+        XCTAssertEqual(code, OfflineModels.noModelCode)
+        XCTAssertEqual(OfflineModels.message(for: OfflineModels.noModelCode), "Download the models to dictate on this Mac.")
+        XCTAssertNil(OfflineModels.blocked(hasLocalSpeech: true, cloudSignedIn: false, usesCloud: false))
+    }
+
+    func testOnlyLocalWithNoModelNeedsTheModels() {
+        XCTAssertTrue(OfflineModels.needsModels(hasLocalSpeech: false, usesCloud: false))
+        XCTAssertFalse(OfflineModels.needsModels(hasLocalSpeech: false, usesCloud: true))
+        XCTAssertFalse(OfflineModels.needsModels(hasLocalSpeech: true, usesCloud: false))
     }
 
     func testThePillSaysWhyAndOffersTheModels() {
@@ -74,7 +90,7 @@ final class OfflineModelsTests: XCTestCase {
 
     func testParakeetKeepsWorkingUntilWhisperIsHere() throws {
         for cloud in [false, true] {
-            guard case .parakeet(let dir) = try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "parakeet", usesCloud: cloud) else {
+            guard case .parakeet(let dir) = OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "parakeet", usesCloud: cloud) else {
                 return XCTFail("Parakeet should stay in use until Whisper is downloaded (cloud: \(cloud))")
             }
             XCTAssertEqual(dir, parakeet.path)
@@ -82,21 +98,25 @@ final class OfflineModelsTests: XCTestCase {
     }
 
     func testWhisperTakesOverOnceItIsHere() throws {
-        guard case .whisper = try OfflineModels.speech(whisper: whisper, parakeet: parakeet, stored: "parakeet", usesCloud: false) else {
+        guard case .whisper = OfflineModels.speech(whisper: whisper, parakeet: parakeet, stored: "parakeet", usesCloud: false) else {
             return XCTFail("Whisper on disk should be loaded")
         }
     }
 
     func testANewcomerIsNeverPutOnParakeet() throws {
-        guard case .cloudOnly = try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: true) else {
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: true) else {
             return XCTFail("Parakeet is only for someone who had it chosen")
         }
-        XCTAssertThrowsError(try OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: false))
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, parakeet: parakeet, stored: "whisper", usesCloud: false) else {
+            return XCTFail("Parakeet is only for someone who had it chosen")
+        }
     }
 
     func testParakeetGoneFromDiskBehavesLikeNoModel() throws {
-        XCTAssertThrowsError(try OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: false))
-        guard case .cloudOnly = try OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: true) else {
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: false) else {
+            return XCTFail("No model on disk starts with no speech model")
+        }
+        guard case .cloudOnly = OfflineModels.speech(whisper: nil, parakeet: nil, stored: "parakeet", usesCloud: true) else {
             return XCTFail("Cloud starts with no speech model")
         }
     }

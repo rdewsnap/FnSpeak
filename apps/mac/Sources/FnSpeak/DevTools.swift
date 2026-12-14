@@ -380,6 +380,7 @@ enum DevTools {
             done()
         }
         guard engine.isReady else { return finish("engine: \(engine.status)\n") }
+        if let code = engine.blockedReason { return finish("blocked: \(code)\n") }
         guard let samples = wavSamples(URL(fileURLWithPath: path)) else { return finish("could not read \(path)\n") }
         let context = Context(appId: "com.apple.TextEdit", appName: "TextEdit", windowTitle: "Untitled", url: nil, textBefore: "", style: nil)
         let started = Date()
