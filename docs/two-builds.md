@@ -415,6 +415,8 @@ Calendar, Contacts or the projects folder, unless
 `FNSPEAK_STANDIN_PERSONAL_DATA=1` asks for the last three. It never reads or writes the
 app's own defaults, so the real app's settings, ticked action items and
 onboarding stay as they were.
+Nor does it hold the Mac's Globe key setting at Do Nothing with Fn as the
+hotkey: that's a system setting, so a test run leaves it as it finds it.
 
     # Quit the real app first: two copies means two hotkey listeners and
     # two pills, and every press drives both.

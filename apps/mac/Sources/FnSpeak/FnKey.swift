@@ -56,7 +56,16 @@ enum FnKeySetting {
             let code = hotkey.keyCode == Hotkey.fn.keyCode ? "" : " (recorded as key code \(hotkey.keyCode))"
             Log.info("Fn key: hotkey is Fn\(code); Globe key setting \(current.map(String.init) ?? "unknown") (0 is Do Nothing), keep it off \(prefs.keepFnKey ? "on" : "off"), system setter \(setter)")
         }
+        // A test run on stand-in data leaves the Mac's own settings alone:
+        // what it would put back on quit is kept in the stand-in, where the
+        // real app would never find it after a crash.
+        guard changesSystemSetting() else { return }
         wanted ? hold() : release()
+    }
+
+    /// Whether this run may hold the Globe key setting: only a real one.
+    static func changesSystemSetting(_ mode: TestData.Mode = TestData.current) -> Bool {
+        TestData.allowsOutsideWrites(mode)
     }
 
     /// Whether the setting should be held at Do Nothing: Fn, under any
