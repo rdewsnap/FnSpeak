@@ -13,6 +13,10 @@ final class WindowFramesTests: XCTestCase {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("windowframes-\(UUID().uuidString)")
     private var suiteName: String { folder.appendingPathComponent("settings").path }
 
+    override func setUpWithError() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
     override func tearDown() {
         try? FileManager.default.removeItem(at: folder)
     }
@@ -40,6 +44,18 @@ final class WindowFramesTests: XCTestCase {
         WindowFrames.remember(second, as: "FnSpeakMain", mode: standIn, defaults: defaults)
         XCTAssertEqual(second.frame.size, NSSize(width: 500, height: 360))
         XCTAssertEqual(second.frameAutosaveName, "")
+    }
+
+    func testAStandInFrameLandsInItsOwnSettingsOnly() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let name = "FnSpeakTestsStandIn-\(UUID().uuidString)"
+        let w = window()
+        WindowFrames.remember(w, as: name, mode: .standIn(URL(fileURLWithPath: "/tmp/standin")), defaults: defaults)
+        w.setFrame(NSRect(x: 240, y: 200, width: 520, height: 380), display: false)
+        XCTAssertNotNil(defaults.string(forKey: WindowFrames.key(name)))
+        XCTAssertNil(UserDefaults.standard.object(forKey: WindowFrames.key(name)), "a stand-in frame reached the standard defaults")
+        XCTAssertTrue(defaults.synchronize())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: suiteName + ".plist"), "the frame isn't in the stand-in's settings file")
     }
 
     func testARealRunKeepsTheAutosaveName() {
