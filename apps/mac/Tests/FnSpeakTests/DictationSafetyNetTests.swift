@@ -765,6 +765,23 @@ final class RetryStaysHereTests: XCTestCase {
         }
     }
 
+    /// A Cloud recording tried again after moving to Local, with no model
+    /// here: refused with the Local download, never a sign-in. With Cloud
+    /// still on, or a model here, it goes as a new dictation would.
+    func testACloudRecordingRetriedOnLocalNeedsTheLocalModels() {
+        typealias Place = KeptAudio.Place
+        XCTAssertEqual(EngineController.retryRoute(recorded: .cloud, now: .onThisMac, noModel: true, usesCloud: false),
+                       .refuse(OfflineModels.noModelCode))
+        XCTAssertEqual(EngineController.retryRoute(recorded: .cloud, now: .onThisMac, noModel: true, usesCloud: true),
+                       .refuse(OfflineModels.noCloudCode))
+        XCTAssertEqual(EngineController.retryRoute(recorded: .cloud, now: .onThisMac, noModel: false, usesCloud: false), .dictate)
+        XCTAssertEqual(EngineController.retryRoute(recorded: .cloud, now: .cloud, noModel: true, usesCloud: true), .dictate)
+        // Made on this Mac: only here, and with no model it says so.
+        XCTAssertEqual(EngineController.retryRoute(recorded: .onThisMac, now: .cloud, noModel: true, usesCloud: true),
+                       .refuse(OfflineModels.keptHereCode))
+        XCTAssertEqual(EngineController.retryRoute(recorded: .onThisMac, now: .onThisMac, noModel: false, usesCloud: false), .onThisMac)
+    }
+
     /// The real engine, set up for FnSpeak Cloud with nothing listening and
     /// no speech model here: the reason it gives says whether it tried.
     func testTheEngineDoesntTryCloud() throws {

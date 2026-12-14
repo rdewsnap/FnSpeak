@@ -313,14 +313,37 @@ final class EngineController: ObservableObject {
         now != .onThisMac && now != recorded
     }
 
+    enum RetryRoute: Equatable {
+        /// As a new dictation would go now.
+        case dictate
+        /// Only on this Mac, Cloud off.
+        case onThisMac
+        /// Can't: this `NeedsSpeechModel` reason says why and what to download.
+        case refuse(String)
+    }
+
+    /// Where a dictation tried again goes. One recorded for Cloud goes as
+    /// a new one would; if that's no longer Cloud it needs a model here, and
+    /// with none it asks for the download this setup needs (not a sign-in).
+    static func retryRoute(recorded: KeptAudio.Place, now: KeptAudio.Place, noModel: Bool, usesCloud: Bool) -> RetryRoute {
+        if mayUseCloud(recorded: recorded), !rulesOnly(recorded: recorded, now: now) {
+            if now == .cloud || !noModel { return .dictate }
+            return .refuse(usesCloud ? OfflineModels.noCloudCode : OfflineModels.noModelCode)
+        }
+        return noModel ? .refuse(OfflineModels.keptHereCode) : .onThisMac
+    }
+
     /// Dictate a recording again. One made on this Mac is only done on this
     /// Mac, whatever is chosen now.
     func dictateAgain(_ audio: [Float], context: Context, recorded: KeptAudio.Place, completion: @escaping (Result<Dictation, Error>) -> Void) {
         let now = place
         let rulesOnly = Self.rulesOnly(recorded: recorded, now: now)
-        if Self.mayUseCloud(recorded: recorded), !rulesOnly { return dictate(audio, context: context, completion: completion) }
         let noModel = engine == nil ? ModelLocator.whisperModel == nil || speechModelBroken : !hasLocalSpeech
-        if noModel { return completion(.failure(FnSpeakError.NeedsSpeechModel(OfflineModels.keptHereCode))) }
+        switch Self.retryRoute(recorded: recorded, now: now, noModel: noModel, usesCloud: prefs.usesCloud) {
+        case .dictate: return dictate(audio, context: context, completion: completion)
+        case .refuse(let code): return completion(.failure(FnSpeakError.NeedsSpeechModel(code)))
+        case .onThisMac: break
+        }
         guard let engine else { return completion(.failure(FnSpeakError.Setup("Speech model is still loading"))) }
         let send = prefs.allowSendCommand
         let setup = (mode: engineMode(), local: localModel(), cleanup: cloudConfig(), cloud: cloudDictation())
