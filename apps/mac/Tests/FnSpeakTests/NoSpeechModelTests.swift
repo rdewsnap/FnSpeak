@@ -47,3 +47,24 @@ final class NoSpeechModelTests: XCTestCase {
         XCTAssertTrue(OfflineModels.message(for: code ?? "").contains("download the models"))
     }
 }
+
+/// The engine always comes up when it can, so notes and history work:
+/// here a Whisper file that won't load and a cleanup model that isn't there.
+final class EngineStartFallbackTests: XCTestCase {
+    func testABrokenWhisperAndMissingCleanupStillStart() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("StartFallback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let whisper = dir.appendingPathComponent("ggml-large-v3-turbo-q5_0.bin")
+        try Data("not a model".utf8).write(to: whisper)
+        let local = LocalModel(serverBinary: dir.appendingPathComponent("no-llama-server").path,
+                               modelPath: dir.appendingPathComponent("no-model.gguf").path,
+                               lightModelPath: nil, summaryModelPath: nil, cleanupOnly: true)
+        let config = EngineConfig(dataDir: dir.path, speech: .whisper(modelPath: whisper.path), mode: .local,
+                                  local: local, cloud: nil, speakerModel: nil)
+        let started = try XCTUnwrap(EngineController.startsForTest(config), "the engine should come up")
+        guard case .cloudOnly = started.speech else { return XCTFail("should start with no speech model") }
+        XCTAssertTrue(started.speechBroken)
+        XCTAssertTrue(started.cleanupOff)
+    }
+}

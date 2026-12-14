@@ -54,7 +54,6 @@ final class EngineController: ObservableObject {
         let cloud = cloudDictation()
         cloudRevision += 1
         let place = placeLabel
-        let usesCloud = prefs.usesCloud
         let offline = offlineCleanup()
         queue.async {
             // Whatever starts, starts here: the speech engine that's running
@@ -81,26 +80,12 @@ final class EngineController: ObservableObject {
                     self.cloudWarning = self.signedOutWarning
                 }
             }
-            do {
-                let engine = try FnSpeakEngine(config: config)
-                ready(engine, config.speech, false, nil)
-            } catch {
-                // Cleanup models are optional: if the configured one won't
-                // start, keep dictating with the rule-based filter.
-                if config.mode != .filterOnly && config.mode != .raw,
-                   let engine = try? FnSpeakEngine(config: Self.withMode(config, .filterOnly)) {
-                    let failure = Self.startAgain(engine, after: error, mode: config.mode, local: config.local, cloud: config.cloud)
-                    return ready(engine, config.speech, false, failure)
-                }
+            switch Self.start(config) {
+            case .success(let started):
+                ready(started.engine, started.speech, started.speechBroken, started.cleanupFailure)
+            case .failure(let error):
                 var whisper = false
                 if case .whisper = config.speech { whisper = true }
-                // A Whisper file that won't load: start without it, so
-                // FnSpeak Cloud (if chosen) dictates and notes still work,
-                // and the app offers to download it again.
-                if whisper, let engine = try? FnSpeakEngine(config: Self.withSpeech(config, .cloudOnly)) {
-                    Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
-                    return ready(engine, .cloudOnly, true, nil)
-                }
                 let message = MeetingController.message(for: error)
                 Log.error("Engine failed to load: \(message)")
                 DispatchQueue.main.async {
@@ -870,6 +855,51 @@ final class EngineController: ObservableObject {
     /// Where dictation runs, in a few words, for Home, the menu and the sidebar.
     static func placeLabel(_ prefs: Preferences) -> String {
         prefs.usesCloud ? "FnSpeak Cloud" : "On this Mac"
+    }
+
+    private struct Started {
+        let engine: FnSpeakEngine
+        let speech: SpeechEngine
+        let speechBroken: Bool
+        let cleanupFailure: CleanupFailure?
+    }
+
+    /// Start the engine, falling back so it always comes up if it can:
+    /// without the cleanup model (the rule-based filter), then without a
+    /// Whisper file that won't load, then without both. Notes, history and
+    /// settings need the engine even when dictation can't work. Blocks.
+    private static func start(_ config: EngineConfig) -> Result<Started, Error> {
+        do {
+            return .success(Started(engine: try FnSpeakEngine(config: config), speech: config.speech, speechBroken: false, cleanupFailure: nil))
+        } catch {
+            // Cleanup models are optional: if the configured one won't
+            // start, keep dictating with the rule-based filter.
+            let cleans = config.mode != .filterOnly && config.mode != .raw
+            if cleans, let engine = try? FnSpeakEngine(config: withMode(config, .filterOnly)) {
+                let failure = startAgain(engine, after: error, mode: config.mode, local: config.local, cloud: config.cloud)
+                return .success(Started(engine: engine, speech: config.speech, speechBroken: false, cleanupFailure: failure))
+            }
+            guard case .whisper = config.speech else { return .failure(error) }
+            // A Whisper file that won't load: start without it, so FnSpeak
+            // Cloud (if chosen) dictates and notes still work, and the app
+            // offers to download it again.
+            Log.error("The speech model didn't load: \(MeetingController.message(for: error))")
+            let speechless = withSpeech(config, .cloudOnly)
+            do {
+                return .success(Started(engine: try FnSpeakEngine(config: speechless), speech: .cloudOnly, speechBroken: true, cleanupFailure: nil))
+            } catch let cleanupError {
+                // And its cleanup won't start either: the filter.
+                guard cleans, let engine = try? FnSpeakEngine(config: withMode(speechless, .filterOnly)) else { return .failure(error) }
+                let failure = startAgain(engine, after: cleanupError, mode: config.mode, local: config.local, cloud: config.cloud)
+                return .success(Started(engine: engine, speech: .cloudOnly, speechBroken: true, cleanupFailure: failure))
+            }
+        }
+    }
+
+    /// For tests: whether `config` starts, and on what.
+    static func startsForTest(_ config: EngineConfig) -> (speech: SpeechEngine, speechBroken: Bool, cleanupOff: Bool)? {
+        guard case .success(let started) = start(config) else { return nil }
+        return (started.speech, started.speechBroken, started.cleanupFailure != nil)
     }
 
     private static func withMode(_ config: EngineConfig, _ mode: Mode) -> EngineConfig {
