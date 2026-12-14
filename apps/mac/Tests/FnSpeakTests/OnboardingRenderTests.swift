@@ -13,6 +13,12 @@ final class OnboardingRenderTests: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["FNSPEAK_RENDER_ONBOARDING"] else {
             throw XCTSkip("set FNSPEAK_RENDER_ONBOARDING to a folder to draw onboarding")
         }
+        // Draws with stored settings, models and the account: only ever from
+        // a stand-in (the test run's own, unless FNSPEAK_DATA_DIR names one).
+        guard TestData.standIn != nil, TestData.isScratch(ModelLocator.supportDirectory),
+              !(AppDefaults.shared === UserDefaults.standard) else {
+            return XCTFail("needs a stand-in data folder and settings, not \(ModelLocator.supportDirectory.path)")
+        }
         let directory = URL(fileURLWithPath: folder, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let engine = EngineController()

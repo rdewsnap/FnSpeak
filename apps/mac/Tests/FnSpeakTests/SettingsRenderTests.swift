@@ -15,9 +15,9 @@ import XCTest
 ///   swift test --package-path apps/mac --filter SettingsRenderTests
 ///
 /// FNSPEAK_PREVIEW_PLAN=1 draws Cloud signed in, FNSPEAK_PREVIEW_SIGNIN=1
-/// signed out; either keeps the account from reading the Keychain. Use a
-/// scratch FNSPEAK_DATA_DIR so no real models or notes are looked at. The
-/// test writes settings into the test runner's own defaults, never the app's.
+/// signed out; either keeps the account from reading the Keychain. It runs
+/// on a stand-in (FNSPEAK_DATA_DIR, or the test run's own temporary one),
+/// so no real models, notes or settings are looked at or written.
 final class SettingsRenderTests: XCTestCase {
     private let env = ProcessInfo.processInfo.environment
 
@@ -27,6 +27,12 @@ final class SettingsRenderTests: XCTestCase {
         }
         guard env["FNSPEAK_PREVIEW_PLAN"] != nil || env["FNSPEAK_PREVIEW_SIGNIN"] != nil else {
             throw XCTSkip("Set FNSPEAK_PREVIEW_PLAN or FNSPEAK_PREVIEW_SIGNIN, so the account never reads the Keychain.")
+        }
+        // Draws with stored settings, models and the account: only ever from
+        // a stand-in (the test run's own, unless FNSPEAK_DATA_DIR names one).
+        guard TestData.standIn != nil, TestData.isScratch(ModelLocator.supportDirectory),
+              !(AppDefaults.shared === UserDefaults.standard) else {
+            return XCTFail("needs a stand-in data folder and settings, not \(ModelLocator.supportDirectory.path)")
         }
         let out = URL(fileURLWithPath: folder, isDirectory: true)
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)

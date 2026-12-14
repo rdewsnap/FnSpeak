@@ -1,0 +1,40 @@
+// Copyright (C) 2026 Ryan Dewsnap
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import XCTest
+@testable import FnSpeak
+
+/// The unit tests never reach main.swift's check, so the test process
+/// itself always runs on a stand-in: its data, Keychain items, settings and
+/// log are the test run's own, whatever FNSPEAK_DATA_DIR says.
+final class TestHostStandInTests: XCTestCase {
+    func testThisTestRunIsOnAStandIn() throws {
+        let standIn = try XCTUnwrap(TestData.standIn, "the test process must run on a stand-in")
+        XCTAssertTrue(TestData.isScratch(ModelLocator.supportDirectory))
+        XCTAssertTrue(TestData.isScratch(ModelLocator.modelsDirectory))
+        XCTAssertTrue(TestData.isSameOrInside(TestData.resolved(Log.directory), TestData.resolved(standIn)))
+        XCTAssertNotEqual(Keychain.service(mode: TestData.current), Keychain.service(mode: .real))
+        XCTAssertFalse(AppDefaults.shared === UserDefaults.standard)
+        XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: TestData.current))
+        XCTAssertFalse(TestData.allowsOutsideWrites())
+    }
+
+    func testAnUnsetOrRefusedFolderBecomesATemporaryOne() throws {
+        let temp = TestData.resolved(FileManager.default.temporaryDirectory.appendingPathComponent("Host-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let real = TestData.realFolders(home: temp.appendingPathComponent("home"))
+        let refused = ["FNSPEAK_DATA_DIR": real[0].appendingPathComponent("x").path]
+        for env in [[:], ["FNSPEAK_DATA_DIR": ""], refused] {
+            let mode = TestData.forProcess(environment: env, testing: true, realFolders: real, temporary: temp)
+            let dir = try XCTUnwrap(mode.standIn, "\(env)")
+            XCTAssertTrue(TestData.isSameOrInside(dir, temp))
+        }
+        // A valid one is kept; outside tests nothing changes.
+        let own = ["FNSPEAK_DATA_DIR": temp.appendingPathComponent("own").path]
+        XCTAssertEqual(TestData.forProcess(environment: own, testing: true, realFolders: real, temporary: temp).standIn?.lastPathComponent, "own")
+        XCTAssertEqual(TestData.forProcess(environment: [:], testing: false, realFolders: real, temporary: temp), .real)
+        guard case .refused = TestData.forProcess(environment: refused, testing: false, realFolders: real, temporary: temp) else {
+            return XCTFail("outside tests a refused folder stays refused")
+        }
+    }
+}

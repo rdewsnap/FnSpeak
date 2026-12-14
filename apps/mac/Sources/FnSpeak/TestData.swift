@@ -95,7 +95,21 @@ enum TestData {
     }
 
     /// This process's mode, read once.
-    static let current = mode(environment: ProcessInfo.processInfo.environment)
+    static let current = forProcess(environment: ProcessInfo.processInfo.environment,
+                                    testing: NSClassFromString("XCTestCase") != nil)
+
+    /// The mode for a process. Unit tests skip main.swift, so nothing would
+    /// stop them on an unset or refused FNSPEAK_DATA_DIR and they'd use the
+    /// real data, Keychain items and defaults: under XCTest anything but a
+    /// valid stand-in becomes a temporary one of the test run's own.
+    static func forProcess(environment: [String: String], testing: Bool, realFolders: [URL] = realFolders(),
+                           temporary: URL = FileManager.default.temporaryDirectory) -> Mode {
+        let mode = mode(environment: environment, realFolders: realFolders)
+        guard testing, mode.standIn == nil else { return mode }
+        let dir = resolved(temporary.appendingPathComponent("FnSpeakTests-Data-\(getpid())", isDirectory: true))
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return .standIn(dir)
+    }
 
     /// The stand-in folder, when this run has a valid one.
     static var standIn: URL? { current.standIn }

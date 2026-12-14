@@ -27,9 +27,10 @@ final class StandInOutsideWritesTests: XCTestCase {
         XCTAssertNil(Webhook.endpoint("https://example.com/hook", mode: standIn))
     }
 
-    /// This test process has no FNSPEAK_DATA_DIR, so it is the real mode:
-    /// the gates above are the ones the app's code paths read.
-    func testTheTestProcessIsARealRun() {
-        XCTAssertEqual(TestData.current, .real)
+    /// The test process always runs on a stand-in (TestHostStandInTests),
+    /// so the app's own code paths in these tests write nowhere outside.
+    func testTheTestProcessWritesNowhereOutside() {
+        XCTAssertNotNil(TestData.current.standIn)
+        XCTAssertFalse(TestData.allowsOutsideWrites())
     }
 }
