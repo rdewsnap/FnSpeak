@@ -270,54 +270,41 @@ extension TestData.Mode {
 }
 
 /// Where the app's own settings live. A real run uses the app's defaults
-/// domain. A stand-in run never reads or writes it: its settings sit in a
-/// separate domain, loaded from `settings.plist` in the stand-in folder at
-/// launch and written back there on every change, so a stand-in starts
-/// with its own settings and real ones (ticked action items, the chosen
-/// models, onboarding) are never read, moved or removed.
+/// domain. A stand-in run never reads or writes it: its settings are a
+/// domain of its own, the file `settings.plist` in the stand-in folder
+/// (CFPreferences takes an absolute path as a domain name). So a stand-in
+/// starts with its own settings, two stand-ins never share any, nothing is
+/// left in ~/Library/Preferences, and real ones (ticked action items, the
+/// chosen models, onboarding) are never read, moved or removed.
 enum AppDefaults {
     /// This process's settings. Everything but AppKit's own keys (the
     /// tooltip delay in main.swift) and the one-time FnSpeak move, which
     /// never runs on a stand-in, goes through here.
     static let shared: UserDefaults = make(for: TestData.current)
 
-    /// The stand-in domain. Never the app's bundle id, which a suite may
-    /// not use, and never shared with the real app.
-    static let standInSuite = (Bundle.main.bundleIdentifier ?? "com.fnspeak.FnSpeak") + ".standin"
-
     /// The file a stand-in's settings are kept in.
     static func file(in folder: URL) -> URL {
         folder.appendingPathComponent("settings.plist")
     }
 
-    /// The domain this process's settings are in, for the problem report.
-    static var domainName: String? {
-        TestData.current == .real ? Bundle.main.bundleIdentifier : standInSuite
-    }
-
-    private static var mirrors: [NSObjectProtocol] = []
-
-    static func make(for mode: TestData.Mode, suiteName: String = standInSuite) -> UserDefaults {
-        if mode == .real { return .standard }
-        // A suite name is unique to this process's use; it can't fail for a
-        // name that isn't the bundle id, but fall back to memory-only rather
-        // than to the real domain if it ever did.
-        guard let suite = UserDefaults(suiteName: suiteName) else { return UserDefaults(suiteName: nil) ?? .standard }
-        suite.removePersistentDomain(forName: suiteName)
-        guard let folder = mode.standIn else { return suite }
-        let file = file(in: folder)
-        if let saved = NSDictionary(contentsOf: file) as? [String: Any] {
-            suite.setPersistentDomain(saved, forName: suiteName)
+    /// The domain a run's settings are in: the app's bundle id on a real
+    /// run, the stand-in's settings file (without `.plist`) otherwise.
+    static func domain(for mode: TestData.Mode) -> String? {
+        switch mode {
+        case .real: return Bundle.main.bundleIdentifier
+        case .standIn(let folder): return TestData.resolved(file(in: folder)).deletingPathExtension().path
+        // About to stop: settings that live nowhere but this process.
+        case .refused: return NSTemporaryDirectory() + "FnSpeak-refused-\(getpid())/settings"
         }
-        mirrors.append(NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: suite, queue: nil) { _ in
-            save(suite, suiteName: suiteName, to: file)
-        })
-        return suite
     }
 
-    static func save(_ suite: UserDefaults, suiteName: String, to file: URL) {
-        let domain = suite.persistentDomain(forName: suiteName) ?? [:]
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        (domain as NSDictionary).write(to: file, atomically: true)
+    /// The domain this process's settings are in, for the problem report.
+    static var domainName: String? { domain(for: TestData.current) }
+
+    static func make(for mode: TestData.Mode) -> UserDefaults {
+        guard mode != .real, let domain = domain(for: mode) else { return .standard }
+        // A path is never the bundle id, so this can't fail; if it ever did,
+        // memory only, never the real domain.
+        return UserDefaults(suiteName: domain) ?? UserDefaults(suiteName: "/dev/null/fnspeak-standin") ?? .standard
     }
 }

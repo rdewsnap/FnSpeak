@@ -6,19 +6,22 @@ import XCTest
 
 /// A stand-in run keeps its settings in its own folder and never reads or
 /// writes the real app's defaults, so it can't take over (or remove) real
-/// ticked action items, model choices or onboarding.
+/// ticked action items, model choices or onboarding. Each stand-in's
+/// settings are its own, and none are left in ~/Library/Preferences.
 final class StandInSettingsTests: XCTestCase {
-    private let suiteName = "com.fnspeak.FnSpeak.tests.standin"
     private var folder: URL!
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("StandInSettings-\(UUID().uuidString)")
+        folder = TestData.resolved(FileManager.default.temporaryDirectory.appendingPathComponent("StandInSettings-\(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func flush(_ defaults: UserDefaults) {
+        defaults.synchronize()
     }
 
     func testARealRunUsesTheAppsOwnDefaults() {
@@ -26,34 +29,53 @@ final class StandInSettingsTests: XCTestCase {
     }
 
     func testAStandInKeepsItsSettingsInItsFolder() throws {
-        let defaults = AppDefaults.make(for: .standIn(folder), suiteName: suiteName)
+        let defaults = AppDefaults.make(for: .standIn(folder))
         XCTAssertFalse(defaults === UserDefaults.standard)
         defaults.set(true, forKey: "onboarded")
         defaults.set(["7": ["Send the deck"]], forKey: "meetingActionItemsDone")
+        flush(defaults)
 
         let saved = try XCTUnwrap(NSDictionary(contentsOf: AppDefaults.file(in: folder)) as? [String: Any])
         XCTAssertEqual(saved["onboarded"] as? Bool, true)
         XCTAssertNotNil(saved["meetingActionItemsDone"])
-        XCTAssertNil(UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "")?["meetingActionItemsDone"])
+        XCTAssertNil(UserDefaults.standard.object(forKey: "meetingActionItemsDone"))
 
-        // The next run on this folder starts from what was saved, and
-        // nothing else: whatever the domain held before is dropped.
-        UserDefaults(suiteName: suiteName)?.set("left over", forKey: "stale")
-        (["onboarded": true] as NSDictionary).write(to: AppDefaults.file(in: folder), atomically: true)
-        let again = AppDefaults.make(for: .standIn(folder), suiteName: suiteName)
+        // The next run on this folder starts from what was saved.
+        let again = AppDefaults.make(for: .standIn(folder))
         XCTAssertEqual(again.bool(forKey: "onboarded"), true)
-        XCTAssertNil(again.object(forKey: "stale"))
-        XCTAssertNil(again.object(forKey: "meetingActionItemsDone"))
     }
 
     func testANewStandInStartsEmpty() {
-        UserDefaults(suiteName: suiteName)?.set(true, forKey: "onboarded")
-        let defaults = AppDefaults.make(for: .standIn(folder), suiteName: suiteName)
-        XCTAssertNil(defaults.object(forKey: "onboarded"))
+        let other = AppDefaults.make(for: .standIn(folder))
+        other.set(true, forKey: "onboarded")
+        flush(other)
+        let fresh = folder.appendingPathComponent("fresh", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fresh, withIntermediateDirectories: true)
+        XCTAssertNil(AppDefaults.make(for: .standIn(fresh)).object(forKey: "onboarded"))
     }
 
-    func testTheStandInDomainIsNeverTheAppsOwn() {
-        XCTAssertNotEqual(AppDefaults.standInSuite, Bundle.main.bundleIdentifier)
-        XCTAssertTrue(AppDefaults.standInSuite.hasSuffix(".standin"))
+    /// Two stand-ins never share settings: each domain is its own file.
+    func testEachStandInHasItsOwnDomain() throws {
+        let a = folder.appendingPathComponent("a", isDirectory: true)
+        let b = folder.appendingPathComponent("b", isDirectory: true)
+        for dir in [a, b] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        XCTAssertNotEqual(AppDefaults.domain(for: .standIn(a)), AppDefaults.domain(for: .standIn(b)))
+        let da = AppDefaults.make(for: .standIn(a)), db = AppDefaults.make(for: .standIn(b))
+        da.set("A", forKey: "who"); db.set("B", forKey: "who")
+        flush(da); flush(db)
+        XCTAssertEqual(AppDefaults.make(for: .standIn(a)).string(forKey: "who"), "A")
+        XCTAssertEqual(AppDefaults.make(for: .standIn(b)).string(forKey: "who"), "B")
+        XCTAssertEqual((NSDictionary(contentsOf: AppDefaults.file(in: a)) as? [String: Any])?["who"] as? String, "A")
+    }
+
+    /// The domain is the stand-in's own file, never the app's bundle id and
+    /// never anything in ~/Library/Preferences.
+    func testTheDomainIsAFileInTheStandIn() throws {
+        let domain = try XCTUnwrap(AppDefaults.domain(for: .standIn(folder)))
+        XCTAssertEqual(domain + ".plist", AppDefaults.file(in: folder).path)
+        XCTAssertNotEqual(domain, Bundle.main.bundleIdentifier)
+        XCTAssertFalse(domain.contains("Library/Preferences"))
+        let mine = try XCTUnwrap(TestData.standIn)
+        XCTAssertTrue(TestData.isSameOrInside(URL(fileURLWithPath: try XCTUnwrap(AppDefaults.domainName)), mine))
     }
 }

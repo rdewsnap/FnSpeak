@@ -403,8 +403,8 @@ Mac, render a throwaway copy under another bundle id (so it reads empty
 defaults, not yours) with an empty data folder:
 
 A run with `FNSPEAK_DATA_DIR` set keeps its settings in `settings.plist`
-inside that folder (loaded into a domain of its own, `<bundle id>.standin`,
-at launch and written back on every change). It never reads or writes the
+inside that folder: that file is its defaults domain, so each stand-in has
+its own and nothing is left in `~/Library/Preferences`. It never reads or writes the
 app's own defaults, so the real app's settings, ticked action items and
 onboarding stay as they were.
 

@@ -73,7 +73,7 @@ final class RealRunSettingsTests: XCTestCase {
 
     func testARealRunIsTheStandardDefaults() {
         XCTAssertTrue(AppDefaults.make(for: .real) === UserDefaults.standard)
-        XCTAssertTrue(AppDefaults.make(for: .real, suiteName: "anything") === UserDefaults.standard)
+        XCTAssertEqual(AppDefaults.domain(for: .real), Bundle.main.bundleIdentifier)
     }
 
     /// The six @AppStorage settings keep their keys, and every one is stored
