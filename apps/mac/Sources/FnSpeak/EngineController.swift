@@ -146,9 +146,26 @@ final class EngineController: ObservableObject {
     /// reason, or nil to go ahead. Only a Mac with no speech model and no
     /// FnSpeak Cloud account is stopped at key down.
     var blockedReason: String? {
-        guard isReady else { return nil }
-        return OfflineModels.blocked(hasLocalSpeech: hasLocalSpeech, cloudSignedIn: cloudDictation() != nil,
+        guard lacksLocalSpeech else { return nil }
+        return OfflineModels.blocked(hasLocalSpeech: false, cloudSignedIn: cloudDictation() != nil,
                                      usesCloud: prefs.usesCloud)
+    }
+
+    /// No speech model to dictate with: none loaded, or, while the engine
+    /// is still starting, none on disk to load. Cheap (no Keychain), so
+    /// it's asked first at key down.
+    var lacksLocalSpeech: Bool {
+        let onDisk = { OfflineModels.speechOnDisk(whisper: ModelLocator.whisperModel, parakeet: ModelLocator.parakeetModel,
+                                                  stored: self.prefs.speechEngine) }
+        return Self.lacksLocalSpeech(status: status, loaded: hasLocalSpeech, onDisk: onDisk)
+    }
+
+    static func lacksLocalSpeech(status: Status, loaded: Bool, onDisk: () -> Bool) -> Bool {
+        switch status {
+        case .ready: return !loaded
+        case .loading: return !onDisk()
+        case .failed: return false
+        }
     }
 
     /// Running, but can't dictate until the models are downloaded.

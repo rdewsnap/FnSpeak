@@ -198,4 +198,20 @@ final class OfflineModelsTests: XCTestCase {
         }
         XCTAssertEqual(fraction, 1_100.0 / 1_650.0, accuracy: 0.001)
     }
+
+    /// Key down just after launch, before the engine is up: blocked already
+    /// when there's no speech model on disk, not after the user has talked.
+    func testNoModelIsKnownWhileTheEngineStarts() {
+        let parakeet = URL(fileURLWithPath: "/models/parakeet")
+        XCTAssertTrue(OfflineModels.speechOnDisk(whisper: whisper, parakeet: nil, stored: "whisper"))
+        XCTAssertTrue(OfflineModels.speechOnDisk(whisper: nil, parakeet: parakeet, stored: "parakeet"))
+        XCTAssertFalse(OfflineModels.speechOnDisk(whisper: nil, parakeet: parakeet, stored: "whisper"))
+        XCTAssertFalse(OfflineModels.speechOnDisk(whisper: nil, parakeet: nil, stored: "whisper"))
+
+        XCTAssertTrue(EngineController.lacksLocalSpeech(status: .loading, loaded: true, onDisk: { false }))
+        XCTAssertFalse(EngineController.lacksLocalSpeech(status: .loading, loaded: true, onDisk: { true }))
+        XCTAssertTrue(EngineController.lacksLocalSpeech(status: .ready, loaded: false, onDisk: { true }))
+        XCTAssertFalse(EngineController.lacksLocalSpeech(status: .ready, loaded: true, onDisk: { false }))
+        XCTAssertFalse(EngineController.lacksLocalSpeech(status: .failed("x"), loaded: false, onDisk: { false }))
+    }
 }

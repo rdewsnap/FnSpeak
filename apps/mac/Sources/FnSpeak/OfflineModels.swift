@@ -57,6 +57,12 @@ enum OfflineModels {
         return .cloudOnly
     }
 
+    /// Whether the engine will load a speech model from disk.
+    static func speechOnDisk(whisper: URL?, parakeet: URL?, stored: String) -> Bool {
+        if case .cloudOnly = speech(whisper: whisper, parakeet: parakeet, stored: stored, usesCloud: false) { return false }
+        return true
+    }
+
     /// The speech engine setting to keep once `loaded` is running. Parakeet
     /// isn't offered any more: it's only changed to Whisper once Whisper has
     /// actually loaded, so a failed or missing download leaves it as it was

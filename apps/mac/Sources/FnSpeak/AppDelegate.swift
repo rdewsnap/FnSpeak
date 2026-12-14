@@ -453,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // No speech model here and no FnSpeak Cloud: say so now, not after
         // the user has talked. Only looked into without a model: it reads
         // the Keychain, and the microphone is waiting.
-        if !engine.hasLocalSpeech, let code = engine.blockedReason {
+        if engine.lacksLocalSpeech, let code = engine.blockedReason {
             startRefusal = "no speech model here and no FnSpeak Cloud"
             showOffline(code)
             return false
