@@ -16,6 +16,8 @@ final class PersonalAccessTests: XCTestCase {
     func testRefusedWhenNotAllowed() {
         XCTAssertEqual(PersonalAccess.calendarStatus(allowed: false), .denied)
         XCTAssertEqual(PersonalAccess.contactsStatus(allowed: false), .denied)
+        XCTAssertFalse(PersonalAccess.readsProjects(allowed: false))
+        XCTAssertTrue(PersonalAccess.readsProjects(allowed: true))
     }
 
     func testEveryReaderSeesNoAccessOnThisStandIn() throws {
@@ -30,6 +32,7 @@ final class PersonalAccessTests: XCTestCase {
         XCTAssertTrue(MeetingCalendar.upcoming().isEmpty)
         XCTAssertTrue(CalendarAccounts.all().isEmpty)
         XCTAssertEqual(ContactsAccess.current, .refused)
+        XCTAssertFalse(PersonalAccess.readsProjects())
         guard case .noAccess = MeetingCalendar.lookup(open: []).outcome else {
             return XCTFail("meeting naming should find no calendar access")
         }
@@ -46,6 +49,14 @@ final class PersonalAccessTests: XCTestCase {
             let text = try String(contentsOf: file, encoding: .utf8)
             for needle in ["EKEventStore.authorizationStatus", "CNContactStore.authorizationStatus"] where text.contains(needle) {
                 offenders.append("\(file.lastPathComponent): \(needle)")
+            }
+            // The projects scan only starts behind the shared gate.
+            if file.lastPathComponent == "PersonalIndexer.swift",
+               !text.contains("func indexProjects() {\n        guard PersonalAccess.readsProjects() else { return }") {
+                offenders.append("PersonalIndexer.swift: indexProjects without PersonalAccess")
+            }
+            if text.contains("scanProjects(root:"), !["PersonalIndexer.swift", "fnspeak_ffi.swift"].contains(file.lastPathComponent) {
+                offenders.append("\(file.lastPathComponent): scanProjects outside the indexer")
             }
         }
         XCTAssertEqual(offenders, [])

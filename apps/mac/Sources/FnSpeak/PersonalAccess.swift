@@ -10,8 +10,13 @@ import EventKit
 /// indexer) checks access here before touching EventKit or Contacts. On a
 /// stand-in run the answer is "refused" unless FNSPEAK_STANDIN_PERSONAL_DATA=1,
 /// so no real events or names reach a test run or its snapshots, and no
-/// permission prompt appears.
+/// permission prompt appears. The projects folder scan (folder names from
+/// ~/Projects or the chosen folder) goes through here too.
 enum PersonalAccess {
+    static func readsProjects(allowed: Bool = TestData.readsPersonalData()) -> Bool {
+        allowed
+    }
+
     static func calendarStatus(allowed: Bool = TestData.readsPersonalData()) -> EKAuthorizationStatus {
         allowed ? EKEventStore.authorizationStatus(for: .event) : .denied
     }

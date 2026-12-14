@@ -24,6 +24,7 @@ final class PersonalIndexer {
     }
 
     func indexProjects() {
+        guard PersonalAccess.readsProjects() else { return }
         let folder = prefs.projectsFolder
         DispatchQueue.global(qos: .utility).async {
             // In here too: the folder may be on a share that has gone away.
