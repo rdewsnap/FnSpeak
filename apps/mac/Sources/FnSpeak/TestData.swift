@@ -64,28 +64,46 @@ enum TestData {
         for real in reals where isSameOrInside(real, dir) {
             return "FNSPEAK_DATA_DIR is \(dir.path), which holds the real folder \(real.path). Give it a folder of its own.\n"
         }
-        // Links aren't followed while walking, so each is checked where it
-        // points rather than walked through.
-        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey]
-        let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: Array(keys), options: [])
-        while let entry = walk?.nextObject() as? URL {
-            let values = try? entry.resourceValues(forKeys: keys)
-            // A hard link is the same file as another name somewhere else,
-            // which a path check can't see: refused whatever it is.
-            if values?.isRegularFile == true, values?.isSymbolicLink != true,
-               let count = (try? FileManager.default.attributesOfItem(atPath: entry.path))?[.referenceCount] as? Int, count > 1 {
-                return "\(entry.path) in FNSPEAK_DATA_DIR is a hard link (\(count) names for one file). "
-                    + "Give the stand-in its own copy.\n"
-            }
-            guard values?.isSymbolicLink == true else { continue }
-            let target = resolvedEntry(entry)
-            for real in reals where isSameOrInside(target, real) || isSameOrInside(real, target) {
-                return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which is or holds the real folder \(real.path). "
-                    + "Give the stand-in its own \(entry.lastPathComponent).\n"
+        // Every entry is checked where it really leads, and folders are
+        // walked into whether reached directly or through a link, so a
+        // safe-looking linked folder can't hold a link to a real one.
+        let fm = FileManager.default
+        var folders: [(url: URL, depth: Int)] = [(dir, 0)]
+        var seen: Set<String> = [dir.path.lowercased()]
+        var checked = 0
+        while let next = folders.popLast() {
+            let (folder, depth) = next
+            let entries = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            for entry in entries {
+                checked += 1
+                if checked > maxLinkCheckEntries || depth > maxLinkCheckDepth {
+                    return "FNSPEAK_DATA_DIR \(dir.path) has too much in it to check for links to the real data "
+                        + "(over \(maxLinkCheckEntries) entries or \(maxLinkCheckDepth) folders deep). Give it a smaller folder of its own.\n"
+                }
+                let target = resolved(entry)
+                for real in reals where isSameOrInside(target, real) || isSameOrInside(real, target) {
+                    return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which is or holds the real folder \(real.path). "
+                        + "Give the stand-in its own \(entry.lastPathComponent).\n"
+                }
+                // A hard link is the same file as another name somewhere
+                // else, which a path check can't see: refused whatever it is.
+                let attributes = try? fm.attributesOfItem(atPath: target.path)
+                let type = attributes?[.type] as? FileAttributeType
+                if type == .typeRegular, let count = attributes?[.referenceCount] as? Int, count > 1 {
+                    return "\(entry.path) in FNSPEAK_DATA_DIR is a hard link (\(count) names for one file). "
+                        + "Give the stand-in its own copy.\n"
+                }
+                if type == .typeDirectory, seen.insert(target.path.lowercased()).inserted {
+                    folders.append((target, depth + 1))
+                }
             }
         }
         return nil
     }
+
+    /// How far the link check walks before it gives up and refuses.
+    static let maxLinkCheckDepth = 32
+    static let maxLinkCheckEntries = 200_000
 
     /// Where an entry really is. A link is followed even when what it
     /// points at doesn't exist yet, so a dangling link into a real folder

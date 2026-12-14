@@ -128,6 +128,22 @@ final class StandInDataTests: XCTestCase {
         XCTAssertTrue(real.contains { $0.lastPathComponent == "Preferences" })
         XCTAssertTrue(real.contains { $0.lastPathComponent == "Keychains" })
 
+        // A link to a safe folder that itself holds a link to the real log
+        // (the check walks into linked folders), and a loop of links that
+        // must not hang it.
+        let elsewhere = home.appendingPathComponent("safe-\(UUID().uuidString)")
+        try fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: elsewhere.appendingPathComponent("fnspeak.log"),
+                                  withDestinationURL: logs.appendingPathComponent("fnspeak.log"))
+        let through = home.appendingPathComponent("standin-through-\(UUID().uuidString)")
+        try fm.createDirectory(at: through, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: through.appendingPathComponent("Logs"), withDestinationURL: elsewhere)
+        guard case .refused = mode(through.path) else { return XCTFail("a link inside a linked folder should be refused") }
+        let loop = home.appendingPathComponent("standin-loop-\(UUID().uuidString)")
+        try fm.createDirectory(at: loop.appendingPathComponent("a"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: loop.appendingPathComponent("a/back"), withDestinationURL: loop)
+        XCTAssertNotNil(mode(loop.path).standIn, "a loop back into the stand-in is fine, and ends")
+
         // Its own folders, and links to other scratch, are fine.
         let ok = home.appendingPathComponent("standin-ok")
         try fm.createDirectory(at: ok.appendingPathComponent("Models"), withIntermediateDirectories: true)
