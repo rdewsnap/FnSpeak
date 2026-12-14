@@ -77,6 +77,63 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.9"), .available(version: "1.0.10", page: list[1].page))
     }
 
+    func testBetasAreOrderedBeforeTheirRelease() {
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.2", than: "1.0.0-beta.1"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0", than: "1.0.0-beta.2"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0", than: "1.0.0-beta.1"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.10", than: "1.0.0-beta.9"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0-rc.1", than: "1.0.0-beta.3"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.1", than: "1.0.0-beta"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.1-beta.1", than: "1.0.0"))
+        XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta.2", than: "1.0.0"))
+        XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta.1", than: "1.0.0-beta.2"))
+        XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta.1", than: "1.0.0-beta.1"))
+        XCTAssertFalse(UpdateChecker.isNewer("v1.0.0-beta.1", than: "1.0.0-beta.1+3"))
+        XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta..1", than: "0.9.0"))
+    }
+
+    func testABetaTagIsAnAppRelease() {
+        XCTAssertEqual(UpdateChecker.appVersion("v1.0.0-beta.1")?.description, "1.0.0-beta.1")
+        XCTAssertEqual(UpdateChecker.appVersion("v1.0.0")?.description, "1.0.0")
+        XCTAssertNil(UpdateChecker.appVersion("v1.0.0-"))
+        XCTAssertNil(UpdateChecker.appVersion("v1.0.0-beta_1"))
+        XCTAssertNil(UpdateChecker.appVersion("v1.0-beta.1"))
+        XCTAssertNil(UpdateChecker.appVersion("windows-v1.0.0-beta.1"))
+    }
+
+    func testARunningBetaIsOfferedTheNextBetaOrTheRelease() {
+        let beta1 = release("v1.0.0-beta.1", prerelease: true), beta2 = release("v1.0.0-beta.2", prerelease: true)
+        XCTAssertEqual(UpdateChecker.state(for: [beta1, beta2], running: "1.0.0-beta.1"),
+                       .available(version: "1.0.0-beta.2", page: beta2.page))
+        let final = release("v1.0.0")
+        XCTAssertEqual(UpdateChecker.state(for: [final, beta2, beta1], running: "1.0.0-beta.1"),
+                       .available(version: "1.0.0", page: final.page))
+        // GitHub doesn't always mark a -beta tag as a prerelease.
+        let unmarked = release("v1.0.0-beta.3")
+        XCTAssertEqual(UpdateChecker.state(for: [beta1, unmarked], running: "1.0.0-beta.2"),
+                       .available(version: "1.0.0-beta.3", page: unmarked.page))
+    }
+
+    func testNoDowngrade() {
+        let list = [release("v1.0.0-beta.1", prerelease: true), release("v1.0.0-beta.2", prerelease: true)]
+        XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.0-beta.2"), .current)
+        XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.0-beta.3"), .current)
+        XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.0"), .current)
+        XCTAssertEqual(UpdateChecker.state(for: [release("v1.0.0")], running: "1.0.1-beta.1"), .current)
+    }
+
+    func testAReleaseIsNotOfferedABeta() {
+        let list = [release("v1.0.0"), release("v1.1.0-beta.1", prerelease: true), release("v1.2.0-beta.1")]
+        XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.0"), .current)
+        XCTAssertEqual(UpdateChecker.newest(in: list)?.version, "1.0.0")
+        XCTAssertEqual(UpdateChecker.newest(in: list, includingPreReleases: true)?.version, "1.2.0-beta.1")
+    }
+
+    func testABetaWithoutADmgIsSkipped() {
+        let list = [release("v1.0.0-beta.2", dmg: false), release("v1.0.0-beta.1")]
+        XCTAssertEqual(UpdateChecker.state(for: list, running: "1.0.0-beta.1"), .current)
+    }
+
     func testADevBuildIsOfferedTheNewest() {
         XCTAssertTrue(UpdateChecker.isNewer("1.0.0", than: "dev"))
     }

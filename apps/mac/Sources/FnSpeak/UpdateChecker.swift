@@ -9,8 +9,11 @@ import Foundation
 ///
 /// The repo also publishes model weights (`cleanup-r5`) and Windows builds
 /// (`windows-v...`), so `releases/latest` can point at something that isn't
-/// the Mac app. Only plain `vX.Y.Z` tags that are neither drafts nor
-/// prereleases and carry a dmg count.
+/// the Mac app. Only `vX.Y.Z` or `vX.Y.Z-pre` tags (`v1.0.0-beta.1`) that
+/// aren't drafts and carry a dmg count. Versions are ordered as SemVer, so
+/// `1.0.0-beta.1 < 1.0.0-beta.2 < 1.0.0`. A pre-release (a `-pre` tag, or one
+/// GitHub marks as a prerelease) is only offered to someone already running
+/// a pre-release, and nothing older than the running version is offered.
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
 
@@ -106,28 +109,83 @@ final class UpdateChecker: ObservableObject {
 
     /// What to tell the user, given the release list and the running version.
     static func state(for releases: [Release], running current: String) -> State {
-        guard let best = newest(in: releases), isNewer(best.version, than: current) else { return .current }
+        let onPreRelease = semver(current)?.isPreRelease ?? false
+        guard let best = newest(in: releases, includingPreReleases: onPreRelease),
+              isNewer(best.version, than: current) else { return .current }
         return .available(version: best.version, page: best.release.page)
     }
 
-    /// The highest published `vX.Y.Z` app release with a dmg, if any.
-    static func newest(in releases: [Release]) -> (release: Release, version: String)? {
-        var best: (release: Release, parts: [Int])?
-        for release in releases where !release.draft && !release.prerelease && release.hasMacAsset {
-            guard let parts = appVersion(release.tag) else { continue }
-            if best.map({ $0.parts.lexicographicallyPrecedes(parts) }) ?? true {
-                best = (release, parts)
+    /// The highest published app release with a dmg, if any: `vX.Y.Z` only,
+    /// or with `includingPreReleases` `vX.Y.Z-pre` and GitHub prereleases too.
+    static func newest(in releases: [Release], includingPreReleases: Bool = false) -> (release: Release, version: String)? {
+        var best: (release: Release, version: SemVer)?
+        for release in releases where !release.draft && release.hasMacAsset {
+            guard let version = appVersion(release.tag) else { continue }
+            if !includingPreReleases && (release.prerelease || version.isPreRelease) { continue }
+            if best.map({ $0.version < version }) ?? true {
+                best = (release, version)
             }
         }
         guard let best else { return nil }
-        return (best.release, best.parts.map(String.init).joined(separator: "."))
+        return (best.release, best.version.description)
     }
 
-    /// `v1.2.3` to [1, 2, 3]; nil for anything else (`cleanup-r5`,
-    /// `windows-v1.0.5`, `v1.0.0-beta.1`, `1.0.0`).
-    static func appVersion(_ tag: String) -> [Int]? {
-        guard tag.hasPrefix("v"), let parts = numbers(tag.dropFirst()), parts.count == 3 else { return nil }
-        return parts
+    /// `v1.2.3` or `v1.2.3-beta.1`; nil for anything else (`cleanup-r5`,
+    /// `windows-v1.0.5`, `1.0.0`, `v1.5`, `v1.0.0+7`).
+    static func appVersion(_ tag: String) -> SemVer? {
+        guard tag.hasPrefix("v"), !tag.contains("+"),
+              let version = semver(String(tag.dropFirst())), version.core.count == 3 else { return nil }
+        return version
+    }
+
+    /// A version's numbers and pre-release label, ordered the SemVer way:
+    /// numbers first, then a pre-release before its release, then the
+    /// label field by field (numbers numerically, below words).
+    struct SemVer: Comparable, CustomStringConvertible {
+        let core: [Int]
+        let pre: [String]
+
+        var isPreRelease: Bool { !pre.isEmpty }
+
+        var description: String {
+            core.map(String.init).joined(separator: ".") + (pre.isEmpty ? "" : "-" + pre.joined(separator: "."))
+        }
+
+        static func < (a: SemVer, b: SemVer) -> Bool {
+            for i in 0..<max(a.core.count, b.core.count) {
+                let x = i < a.core.count ? a.core[i] : 0, y = i < b.core.count ? b.core[i] : 0
+                if x != y { return x < y }
+            }
+            if a.pre.isEmpty || b.pre.isEmpty { return !a.pre.isEmpty && b.pre.isEmpty }
+            for (x, y) in zip(a.pre, b.pre) where x != y {
+                switch (Int(x), Int(y)) {
+                case let (m?, n?): return m < n
+                case (.some, nil): return true
+                case (nil, .some): return false
+                case (nil, nil): return x < y
+                }
+            }
+            return a.pre.count < b.pre.count
+        }
+
+        static func == (a: SemVer, b: SemVer) -> Bool { !(a < b) && !(b < a) }
+    }
+
+    /// `1.0.10`, `v1.0.10`, `1.0.10+11` or `1.0.10-beta.2+7`; nil if the
+    /// numbers or the label don't parse.
+    static func semver(_ text: String) -> SemVer? {
+        var rest = Substring(text)
+        if rest.hasPrefix("v") { rest = rest.dropFirst() }
+        if let plus = rest.firstIndex(of: "+") { rest = rest[..<plus] }
+        var pre: [String] = []
+        if let dash = rest.firstIndex(of: "-") {
+            let label = rest[rest.index(after: dash)...].split(separator: ".", omittingEmptySubsequences: false)
+            guard label.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") } }) else { return nil }
+            pre = label.map(String.init)
+            rest = rest[..<dash]
+        }
+        guard let core = numbers(rest) else { return nil }
+        return SemVer(core: core, pre: pre)
     }
 
     /// `1.0.10`, `v1.0.10`, `1.0.10+11` or `1.0.10-beta.1` to [1, 0, 10].
@@ -150,16 +208,12 @@ final class UpdateChecker: ObservableObject {
         return parts
     }
 
-    /// Compares versions number by number, ignoring a `v`, a `+build` and a
-    /// pre-release suffix. A candidate that doesn't parse is never newer; a
-    /// running version that doesn't parse ("dev") is older than any.
+    /// SemVer order, ignoring a `v` and a `+build`. A candidate that doesn't
+    /// parse is never newer; a running version that doesn't parse ("dev") is
+    /// older than any.
     static func isNewer(_ candidate: String, than current: String) -> Bool {
-        guard let a = version(candidate) else { return false }
-        guard let b = version(current) else { return true }
-        for i in 0..<max(a.count, b.count) {
-            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
-            if x != y { return x > y }
-        }
-        return false
+        guard let a = semver(candidate) else { return false }
+        guard let b = semver(current) else { return true }
+        return b < a
     }
 }
