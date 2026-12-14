@@ -29,6 +29,19 @@ final class TestHostStandInTests: XCTestCase {
             let dir = try XCTUnwrap(mode.standIn, "\(env)")
             XCTAssertTrue(TestData.isSameOrInside(dir, temp))
         }
+        // A TMPDIR that is, or leads into, a real folder isn't used: the
+        // test run falls back to a folder of its own in /private/tmp.
+        let support = temp.appendingPathComponent("home/Library/Application Support")
+        try FileManager.default.createDirectory(at: support.appendingPathComponent("FnSpeak"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: "/private/tmp/FnSpeakTests-\(getuid())-\(getpid())") }
+        let linkedTemp = temp.appendingPathComponent("linked-tmp")
+        try FileManager.default.createSymbolicLink(at: linkedTemp, withDestinationURL: support.appendingPathComponent("FnSpeak"))
+        for badTemp in [support.appendingPathComponent("FnSpeak"), linkedTemp] {
+            let dir = try XCTUnwrap(TestData.forProcess(environment: [:], testing: true, realFolders: real, temporary: badTemp).standIn)
+            XCTAssertEqual(dir.path, TestData.resolved(URL(fileURLWithPath: "/private/tmp/FnSpeakTests-\(getuid())-\(getpid())")).path)
+            XCTAssertTrue(TestData.isClear(dir, realFolders: real))
+        }
+
         // A valid one is kept; outside tests nothing changes.
         let own = ["FNSPEAK_DATA_DIR": temp.appendingPathComponent("own").path]
         XCTAssertEqual(TestData.forProcess(environment: own, testing: true, realFolders: real, temporary: temp).standIn?.lastPathComponent, "own")

@@ -102,9 +102,26 @@ enum TestData {
                            temporary: URL = FileManager.default.temporaryDirectory) -> Mode {
         let mode = mode(environment: environment, realFolders: realFolders)
         guard testing, mode.standIn == nil else { return mode }
-        let dir = resolved(temporary.appendingPathComponent("FnSpeakTests-Data-\(getpid())", isDirectory: true))
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return .standIn(dir)
+        // TMPDIR comes from the environment too: it gets the same check as
+        // any stand-in, and a fixed folder of the test run's own if it fails.
+        let candidates = [temporary.appendingPathComponent("FnSpeakTests-Data-\(getpid())", isDirectory: true),
+                          URL(fileURLWithPath: "/private/tmp/FnSpeakTests-\(getuid())-\(getpid())", isDirectory: true)]
+        for candidate in candidates {
+            let dir = resolved(candidate)
+            guard isClear(dir, realFolders: realFolders) else { continue }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            guard isClear(dir, realFolders: realFolders) else { continue }
+            return .standIn(dir)
+        }
+        return .refused("No temporary folder for the tests is clear of the real FnSpeak folders.\n")
+    }
+
+    /// A folder that is not, not inside and not holding a real folder, and
+    /// has no link in it leading to one: what every stand-in must be.
+    static func isClear(_ dir: URL, realFolders: [URL] = realFolders()) -> Bool {
+        let dir = resolved(dir)
+        let reals = realFolders.map(resolved)
+        return !reals.contains { isSameOrInside(dir, $0) } && linkOut(of: dir, realFolders: realFolders) == nil
     }
 
     /// The stand-in folder, when this run has a valid one.
