@@ -744,26 +744,16 @@ impl NotesStore {
             hits.push(hit?);
         }
 
-        // One line per meeting: rank every matching line first (FTS5 won't
-        // run its rank or snippet functions under a window), keep each
-        // meeting's best, and snippet only those.
+        // One line per meeting, chosen and capped inside SQLite: grouped by
+        // meeting on FTS5's `rank` column (its bm25, which unlike the
+        // function may be used under GROUP BY), the bare `s.id` is the line
+        // holding the minimum. Only the kept lines get a snippet.
         let best_lines = if one_per_meeting {
             let mut stmt = self.conn.prepare(
-                "SELECT s.id, s.meeting_id FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
-                 WHERE segments_fts MATCH ?1 ORDER BY bm25(segments_fts)",
+                "SELECT s.id, min(segments_fts.rank) FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
+                 WHERE segments_fts MATCH ?1 GROUP BY s.meeting_id ORDER BY 2 LIMIT ?2",
             )?;
-            let mut seen = std::collections::HashSet::new();
-            let mut ids = Vec::new();
-            let mut rows = stmt.query(params![fts])?;
-            while let Some(row) = rows.next()? {
-                if ids.len() as i64 >= limit {
-                    break;
-                }
-                let (id, meeting): (i64, i64) = (row.get(0)?, row.get(1)?);
-                if seen.insert(meeting) {
-                    ids.push(id);
-                }
-            }
+            let ids = stmt.query_map(params![fts, limit], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Some(ids)
         } else {
             None
@@ -1090,6 +1080,36 @@ mod tests {
         assert!(store.search_one_per_meeting("pricing", 2).unwrap().len() <= 2);
         // The plain search still lists every matching line.
         assert_eq!(store.search("pricing", 100).unwrap().iter().filter(|h| h.meeting_id == Some(chatty.id)).count(), 61);
+    }
+
+    #[test]
+    fn search_one_per_meeting_on_a_large_transcript_set() {
+        let store = NotesStore::in_memory().unwrap();
+        // 300 made-up meetings, 40 matching lines each: 12,000 candidates.
+        let mut meetings = Vec::new();
+        for m in 0..300 {
+            let id = store.start_meeting(&format!("Standup {m}"), None, &[]).unwrap().id;
+            for k in 0..40 {
+                let text = if m == 7 && k == 39 {
+                    "pricing pricing pricing".to_string()
+                } else {
+                    format!("pricing note {k} for standup {m} with more words")
+                };
+                store.append_segment(id, k * 1000, k * 1000 + 900, "Me", "x", &text).unwrap();
+            }
+            meetings.push(id);
+        }
+        let started = std::time::Instant::now();
+        let hits = store.search_one_per_meeting("pricing", 50).unwrap();
+        let took = started.elapsed();
+        assert_eq!(hits.len(), 50);
+        let ids: std::collections::HashSet<_> = hits.iter().filter_map(|h| h.meeting_id).collect();
+        assert_eq!(ids.len(), 50, "each meeting once");
+        // The meeting with the strongest line comes first, at that line.
+        assert_eq!(hits[0].meeting_id, Some(meetings[7]));
+        assert_eq!(hits[0].started_ms, Some(39_000));
+        assert!(hits.windows(2).all(|w| w[0].rank <= w[1].rank));
+        assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 
     #[test]
