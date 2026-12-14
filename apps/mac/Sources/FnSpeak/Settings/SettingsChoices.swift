@@ -113,19 +113,18 @@ enum TriggerChoice: String, CaseIterable, Identifiable {
     }
 }
 
-/// Where the pill sits, as cards. Stored in `overlayPosition`.
+/// Where the pill sits, as cards. Stored in `overlayPosition`. The pill can
+/// also be dragged to any of these edges.
 enum PillPositionChoice: String, CaseIterable, Identifiable {
-    case bottom, top, left, right, cursor, hidden
+    case bottom, left, right, hidden
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .bottom: return "Bottom center"
-        case .top: return "Top center"
+        case .bottom: return "Bottom"
         case .left: return "Left side"
         case .right: return "Right side"
-        case .cursor: return "Near the pointer"
         case .hidden: return "Hidden"
         }
     }

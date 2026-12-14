@@ -169,7 +169,7 @@ final class Preferences: ObservableObject {
         startSound = defaults.string(forKey: "startSound") ?? Sounds.defaultStart
         stopSound = defaults.string(forKey: "stopSound") ?? Sounds.defaultStop
         soundVolume = defaults.object(forKey: "soundVolume") as? Double ?? 0.35
-        overlayPosition = defaults.string(forKey: "overlayPosition") ?? "bottom"
+        overlayPosition = Self.pillPosition(stored: defaults.string(forKey: "overlayPosition"))
         overlaySize = defaults.string(forKey: "overlaySize") ?? "medium"
         showPillWhenIdle = defaults.object(forKey: "showPillWhenIdle") as? Bool ?? true
         hotkeyPreset = defaults.string(forKey: "hotkeyPreset") ?? HotkeyPreset.fn.rawValue
@@ -272,6 +272,13 @@ final class Preferences: ObservableObject {
     /// - cleanup with the user's own key or own server keeps working as
     ///   `ownModel`, on this Mac, with nothing new sent;
     /// - everything else runs on this Mac as before.
+    /// The pill's place from a stored value. Top and "near the pointer" were
+    /// retired, so they and anything unknown come back as the bottom.
+    static func pillPosition(stored: String?) -> String {
+        guard let stored, PillPositionChoice(rawValue: stored) != nil else { return "bottom" }
+        return stored
+    }
+
     static func migrateToRunsOn(_ defaults: UserDefaults) {
         guard defaults.string(forKey: "runsOn") == nil else { return }
         var runsOn = "mac"

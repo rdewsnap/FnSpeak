@@ -500,7 +500,7 @@ final class Overlay {
     private func sideShares(at mouse: NSPoint) -> [String: CGFloat]? {
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         guard let frame = screen?.visibleFrame, frame.width > 0, frame.height > 0 else { return nil }
-        return ["bottom": (mouse.y - frame.minY) / frame.height, "top": (frame.maxY - mouse.y) / frame.height,
+        return ["bottom": (mouse.y - frame.minY) / frame.height,
                 "left": (mouse.x - frame.minX) / frame.width, "right": (frame.maxX - mouse.x) / frame.width]
     }
 
@@ -511,9 +511,9 @@ final class Overlay {
         if grabOffset == nil {
             draggingPill = true
             grabOffset = NSPoint(x: mouse.x - panel.frame.minX, y: mouse.y - panel.frame.minY)
-            dragSide = prefs.overlayPosition == "cursor" || prefs.overlayPosition == "hidden" ? "bottom" : prefs.overlayPosition
+            dragSide = prefs.overlayPosition == "hidden" ? "bottom" : prefs.overlayPosition
         }
-        if let shares = sideShares(at: mouse), let nearest = shares.min(by: { $0.value < $1.value }),
+        if let shares = sideShares(at: mouse), let nearest = shares.min(by: { ($0.value, $0.key) < ($1.value, $1.key) }),
            let current = dragSide, nearest.key != current,
            // Clearly nearer, so it doesn't flap along a diagonal.
            nearest.value < (shares[current] ?? 1) - 0.04 {
@@ -534,7 +534,6 @@ final class Overlay {
         let reach: CGFloat = 18
         let origin: NSPoint
         switch side {
-        case "top": origin = NSPoint(x: mouse.x - size.width / 2, y: mouse.y - size.height + reach)
         case "left": origin = NSPoint(x: mouse.x - reach, y: mouse.y - size.height / 2)
         case "right": origin = NSPoint(x: mouse.x - size.width + reach, y: mouse.y - size.height / 2)
         default: origin = NSPoint(x: mouse.x - size.width / 2, y: mouse.y - reach)
@@ -543,7 +542,6 @@ final class Overlay {
         // Start turned back to how it lay, then swing to rest.
         model.turn = wasUpright == upright ? 180 : (upright ? -90 : 90)
         switch side {
-        case "top": model.alignment = .top
         case "left": model.alignment = .leading
         case "right": model.alignment = .trailing
         default: model.alignment = .bottom
@@ -565,7 +563,7 @@ final class Overlay {
             model.turn = 0
             updateClickThrough()
         }
-        var side = prefs.overlayPosition == "cursor" || prefs.overlayPosition == "hidden" ? "bottom" : prefs.overlayPosition
+        var side = prefs.overlayPosition == "hidden" ? "bottom" : prefs.overlayPosition
         // A press that never moved leaves it where it was.
         if grabOffset != nil, let dragSide {
             side = dragSide
@@ -747,7 +745,7 @@ final class Overlay {
         } else if !panel.isVisible {
             model.scale = Self.scale(prefs.overlaySize)
             let position = prefs.overlayPosition
-            place(position == "cursor" || position == "hidden" ? "bottom" : position)
+            place(position == "hidden" ? "bottom" : position)
             panel.orderFrontRegardless()
         }
         interactive = true
@@ -900,7 +898,6 @@ final class Overlay {
                 state = .idle
             }
         }
-        let wasIdle = model.state == .idle
         hideToken += 1
         let token = hideToken
         // A new dictation starts with nothing heard; leaving listening clears it.
@@ -955,15 +952,7 @@ final class Overlay {
         }
 
         model.scale = Self.scale(prefs.overlaySize)
-        // The idle pill can't follow the pointer around, so it waits at the
-        // bottom; a dictation starting from it moves to the pointer.
-        var resting = state == .idle
-        if case .meeting = state { resting = true }
-        if resting {
-            place(position == "cursor" ? "bottom" : position)
-        } else if !panel.isVisible || position != "cursor" || wasIdle {
-            place(position)
-        }
+        place(position)
         panel.orderFrontRegardless()
 
         let lifetime: TimeInterval?
@@ -1016,18 +1005,12 @@ final class Overlay {
 
         var origin: NSPoint
         switch position {
-        case "top":
-            origin = NSPoint(x: frame.midX - size.width / 2, y: frame.maxY - size.height)
-            model.alignment = .top
         case "left":
             origin = NSPoint(x: frame.minX, y: frame.midY - size.height / 2)
             model.alignment = .leading
         case "right":
             origin = NSPoint(x: frame.maxX - size.width, y: frame.midY - size.height / 2)
             model.alignment = .trailing
-        case "cursor":
-            origin = NSPoint(x: mouse.x - size.width / 2, y: mouse.y - size.height - 8)
-            model.alignment = .top
         default:
             origin = NSPoint(x: frame.midX - size.width / 2, y: frame.minY)
             model.alignment = .bottom

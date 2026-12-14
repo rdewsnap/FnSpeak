@@ -55,7 +55,17 @@ final class SettingsChoicesTests: XCTestCase {
 
     func testTriggerAndPillCardsStoreTheOldValues() {
         XCTAssertEqual(TriggerChoice.allCases.map(\.rawValue), ["hold", "toggle", "both"])
-        XCTAssertEqual(PillPositionChoice.allCases.map(\.rawValue), ["bottom", "top", "left", "right", "cursor", "hidden"])
+        XCTAssertEqual(PillPositionChoice.allCases.map(\.rawValue), ["bottom", "left", "right", "hidden"])
+    }
+
+    func testRetiredPillPositionsSettleAtTheBottom() {
+        XCTAssertEqual(Preferences.pillPosition(stored: "top"), "bottom")
+        XCTAssertEqual(Preferences.pillPosition(stored: "cursor"), "bottom")
+        XCTAssertEqual(Preferences.pillPosition(stored: nil), "bottom")
+        XCTAssertEqual(Preferences.pillPosition(stored: "nonsense"), "bottom")
+        for kept in ["bottom", "left", "right", "hidden"] {
+            XCTAssertEqual(Preferences.pillPosition(stored: kept), kept)
+        }
     }
 
     func testEveryStyleHasAnExample() {

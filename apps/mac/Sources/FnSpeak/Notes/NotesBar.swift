@@ -282,7 +282,7 @@ final class NotesBar: NSObject, NSWindowDelegate {
         panel.setFrame(frame, display: true)
     }
 
-    /// Where the bar opens, per the notes setting; "pill" follows the pill's position.
+    /// Where the bar opens, per the notes setting.
     private func frame(for height: CGFloat) -> NSRect {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
@@ -290,21 +290,15 @@ final class NotesBar: NSObject, NSWindowDelegate {
         let width = Self.width
         var origin = NSPoint(x: visible.midX - width / 2, y: 0)
 
-        var position = prefs.notesBarPosition
-        if position == "pill" {
-            switch prefs.overlayPosition {
-            case "top": position = "pillTop"
-            case "cursor": position = "cursor"
-            default: position = "pillBottom"
-            }
-        }
+        // "pill" lands with the default, just above the bottom edge.
+        let position = prefs.notesBarPosition
         switch position {
         case "center":
             anchorBottom = false
             origin.y = visible.midY + visible.height * 0.12 - height
-        case "top", "pillTop":
+        case "top":
             anchorBottom = false
-            origin.y = visible.maxY - height - (position == "top" ? visible.height * 0.18 : 64)
+            origin.y = visible.maxY - height - visible.height * 0.18
         case "cursor":
             anchorBottom = false
             origin = NSPoint(x: mouse.x - width / 2, y: mouse.y - height - 12)

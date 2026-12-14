@@ -205,12 +205,6 @@ struct PillPositionGlyph: View {
             switch position {
             case "hidden":
                 Image(systemName: "eye.slash").font(.system(size: 11)).foregroundStyle(Theme.textFaint)
-            case "cursor":
-                HStack(spacing: 2) {
-                    Image(systemName: "cursorarrow").font(.system(size: 10)).foregroundStyle(Theme.textSoft)
-                    pill(horizontal: true)
-                }
-                .offset(x: 4, y: 2)
             default:
                 pill(horizontal: position != "left" && position != "right")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
@@ -223,7 +217,6 @@ struct PillPositionGlyph: View {
 
     private var alignment: Alignment {
         switch position {
-        case "top": return .top
         case "left": return .leading
         case "right": return .trailing
         default: return .bottom

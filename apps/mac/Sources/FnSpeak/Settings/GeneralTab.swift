@@ -56,11 +56,15 @@ struct GeneralTab: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
 
-            ChoiceCards(title: "Where the pill shows", options: PillPositionChoice.allCases, minWidth: 160) { choice in
+            ChoiceCards(title: "Where the pill shows", options: PillPositionChoice.allCases, minWidth: 120) { choice in
                 ChoiceCard(title: choice.title, selected: prefs.overlayPosition == choice.rawValue,
                            action: { prefs.overlayPosition = choice.rawValue }) {
                     PillPositionGlyph(position: choice.rawValue).padding(.top, 4)
                 }
+            }
+            if prefs.overlayPosition != "hidden", prefs.showPillWhenIdle {
+                Text("Or just drag the pill to another edge of the screen.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
 
             KitSection(title: "Pill") {
@@ -84,7 +88,7 @@ struct GeneralTab: View {
                     Text("Errors and notes still appear so a failed dictation is never silent.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else if prefs.showPillWhenIdle {
-                    Text("A small pill stays on screen. Point at it for a menu to dictate, jot a note or record a meeting, or drag it to any side of the screen.")
+                    Text("A small pill stays on screen. Point at it for a menu to dictate, jot a note or record a meeting.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
