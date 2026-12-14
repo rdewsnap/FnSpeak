@@ -26,13 +26,17 @@ enum Log {
         }
     }
 
-    static let directory = directory(mode: TestData.current)
+    static let directory = directory(mode: TestData.current, testing: NSClassFromString("XCTestCase") != nil)
 
     /// A run on a stand-in data folder (FNSPEAK_DATA_DIR) logs inside it,
-    /// not into the real log next to a running copy's.
-    static func directory(mode: TestData.Mode) -> URL {
+    /// not into the real log next to a running copy's. So do the unit
+    /// tests, in a temporary folder of their own.
+    static func directory(mode: TestData.Mode, testing: Bool = false) -> URL {
         if let dir = mode.standIn {
             return dir.appendingPathComponent("Logs", isDirectory: true)
+        }
+        if testing {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("FnSpeakTests-Logs", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true)
     }

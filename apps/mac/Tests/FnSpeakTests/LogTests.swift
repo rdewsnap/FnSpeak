@@ -27,4 +27,10 @@ final class LogTests: XCTestCase {
         XCTAssertTrue(real.path.hasSuffix("Library/Logs/FnSpeak"))
         XCTAssertEqual(Log.directory(mode: .standIn(URL(fileURLWithPath: "/tmp/stand-in"))).path, "/tmp/stand-in/Logs")
     }
+
+    /// The tests never write into the real log beside a running copy's.
+    func testTheTestsKeepTheirOwnLog() {
+        XCTAssertFalse(Log.directory.path.hasSuffix("Library/Logs/FnSpeak"))
+        XCTAssertTrue(Log.directory(mode: .real, testing: true).path.hasPrefix(FileManager.default.temporaryDirectory.path))
+    }
 }
