@@ -14,15 +14,12 @@ enum SnapshotFile {
     }
 
     static func write(_ data: Data, named name: String, in folder: URL, realFolders: [URL] = TestData.realFolders()) throws {
-        guard let dir = TestData.resolvedIfPossible(folder), !name.contains("/"),
-              TestData.isSafeSnapshotFolder(dir, realFolders: realFolders) else { throw Failure.unsafeFolder }
+        guard let dir = TestData.resolvedIfPossible(folder), TestData.isSafeSnapshotFolder(dir, realFolders: realFolders) else {
+            throw Failure.unsafeFolder
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let path = dir.appendingPathComponent(name).path
-        let fd = open(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
-        guard fd >= 0 else { throw Failure.openFailed(errno) }
+        let fd = try open(name, in: dir, flags: O_WRONLY | O_CREAT, permissions: 0o644, realFolders: realFolders)
         defer { close(fd) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else { throw Failure.notAPlainFile }
         guard ftruncate(fd, 0) == 0 else { throw Failure.writeFailed(errno) }
         try data.withUnsafeBytes { buffer in
             var offset = 0
@@ -32,6 +29,23 @@ enum SnapshotFile {
                 offset += wrote
             }
         }
+    }
+
+    /// Open a file in a safe folder the same way: never through a link,
+    /// and only a plain file of this user's with one name. The caller
+    /// closes the descriptor.
+    static func open(_ name: String, in folder: URL, flags: Int32, permissions: mode_t = 0o600,
+                     realFolders: [URL] = TestData.realFolders()) throws -> Int32 {
+        guard let dir = TestData.resolvedIfPossible(folder), !name.contains("/"),
+              TestData.isSafeSnapshotFolder(dir, realFolders: realFolders) else { throw Failure.unsafeFolder }
+        let fd = Darwin.open(dir.appendingPathComponent(name).path, flags | O_NOFOLLOW | O_CLOEXEC, permissions)
+        guard fd >= 0 else { throw Failure.openFailed(errno) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1, info.st_uid == getuid() else {
+            close(fd)
+            throw Failure.notAPlainFile
+        }
+        return fd
     }
 
     static func write(_ text: String, named name: String, in folder: URL) throws {

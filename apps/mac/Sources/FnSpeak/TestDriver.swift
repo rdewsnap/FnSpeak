@@ -15,6 +15,12 @@ import AppKit
 ///                              line, and answer each in /some/dir/outbox,
 ///                              ending with "ok N" or "error N: why"
 ///
+/// Whoever can write the inbox drives the app, so the folder must be inside
+/// the stand-in, this user's and closed to everyone else (0700; the app
+/// makes it so when it creates it). Both files are opened once, never
+/// through a link, and kept open. If anything fails the check, the driver
+/// stays off.
+///
 /// Commands (a window is picked by a piece of its title or class name):
 ///   windows                       every window on show, with its frame
 ///   tree WINDOW                   the window's accessibility tree, as far
@@ -43,7 +49,37 @@ enum TestDriver {
                        mode: TestData.Mode = TestData.current) -> URL? {
         guard case .standIn = mode, let path = environment[variable], !path.isEmpty else { return nil }
         let url = URL(fileURLWithPath: path, isDirectory: true)
-        return TestData.isSafeSnapshotFolder(url) ? url : nil
+        guard let standIn = mode.standIn, let dir = TestData.resolvedIfPossible(url),
+              dir != TestData.resolved(standIn), TestData.isSameOrInside(dir, TestData.resolved(standIn)),
+              TestData.isSafeSnapshotFolder(dir) else { return nil }
+        return dir
+    }
+
+    /// The open inbox and outbox.
+    struct Channel {
+        let inbox: Int32
+        let outbox: Int32
+        func close() {
+            Darwin.close(inbox)
+            Darwin.close(outbox)
+        }
+    }
+
+    /// Make or check the folder (a real directory, not a link, this
+    /// user's, mode 0700), then open the inbox and a fresh outbox. Nil
+    /// when any of it fails: then nothing is read and nothing written.
+    static func open(_ dir: URL) -> Channel? {
+        if mkdir(dir.path, 0o700) != 0, errno != EEXIST { return nil }
+        var info = stat()
+        guard lstat(dir.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == getuid(), info.st_mode & 0o777 == 0o700 else { return nil }
+        guard let inbox = try? SnapshotFile.open("inbox", in: dir, flags: O_RDONLY | O_CREAT) else { return nil }
+        guard let outbox = try? SnapshotFile.open("outbox", in: dir, flags: O_WRONLY | O_CREAT | O_APPEND),
+              ftruncate(outbox, 0) == 0 else {
+            Darwin.close(inbox)
+            return nil
+        }
+        return Channel(inbox: inbox, outbox: outbox)
     }
 
     /// What `do` can run, and what `state` reports, set by the app.
@@ -56,30 +92,40 @@ enum TestDriver {
 
     static func start() {
         guard let dir = folder() else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? "".snapshot(named: "outbox", in: dir)
-        if !FileManager.default.fileExists(atPath: dir.appendingPathComponent("inbox").path) {
-            try? "".snapshot(named: "inbox", in: dir)
+        guard let channel = open(dir) else {
+            Log.error("Test driver: off, its folder or files failed the check")
+            return
         }
-        read = (try? Data(contentsOf: dir.appendingPathComponent("inbox")))?.count ?? 0
+        read = Int(lseek(channel.inbox, 0, SEEK_END))
         Log.info("Test driver: reading commands")
-        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in poll(dir) }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in poll(channel) }
     }
 
-    private static func poll(_ dir: URL) {
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent("inbox")), data.count > read,
-              let text = String(data: data[read...], encoding: .utf8), let end = text.lastIndex(of: "\n") else { return }
+    /// The inbox from `offset` on, read from the descriptor opened at start.
+    static func unread(_ fd: Int32, from offset: Int) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        var at = off_t(offset)
+        while true {
+            let got = pread(fd, &buffer, buffer.count, at)
+            guard got > 0 else { break }
+            data.append(buffer, count: got)
+            at += off_t(got)
+        }
+        return data
+    }
+
+    private static func poll(_ channel: Channel) {
+        let data = unread(channel.inbox, from: read)
+        guard !data.isEmpty, let text = String(data: data, encoding: .utf8), let end = text.lastIndex(of: "\n") else { return }
         read += text[...end].utf8.count
         for line in text[..<end].split(separator: "\n") where !line.trimmingCharacters(in: .whitespaces).isEmpty {
             count += 1
             let answer: String
             do { answer = try run(String(line)) } catch { answer = "error \(count): \(error)" }
             let out = (answer.isEmpty ? "" : answer + "\n") + (answer.hasPrefix("error") ? "" : "ok \(count)\n")
-            if let handle = try? FileHandle(forWritingTo: dir.appendingPathComponent("outbox")) {
-                handle.seekToEndOfFile()
-                handle.write(Data(out.utf8))
-                try? handle.close()
-            }
+            let bytes = Array(out.utf8)
+            _ = bytes.withUnsafeBufferPointer { Darwin.write(channel.outbox, $0.baseAddress, $0.count) }
         }
     }
 
@@ -163,8 +209,16 @@ enum TestDriver {
             if label(e).localizedCaseInsensitiveContains(text), roles == nil || roles!.contains(role(e)) { hits.append(e) }
             return true
         }
-        guard hits.count >= nth else { throw Failure(description: "no \(text) in \(w.title) (found \(hits.count))") }
-        return hits[nth - 1]
+        guard let hit = pick(hits, nth: nth) else {
+            throw Failure(description: "no \(text) number \(nth) in \(w.title) (found \(hits.count))")
+        }
+        return hit
+    }
+
+    /// The Nth of these, counting from 1; nil for 0, a negative N or one
+    /// past the end.
+    static func pick<T>(_ hits: [T], nth: Int) -> T? {
+        nth >= 1 && nth <= hits.count ? hits[nth - 1] : nil
     }
 
     private static let fields: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
@@ -193,7 +247,7 @@ enum TestDriver {
             return lines.joined(separator: "\n")
         case "press":
             let w = try window(try arg(1))
-            let e = try find(w, try arg(2), nth: a.count > 3 ? Int(a[3]) ?? 1 : 1)
+            let e = try find(w, try arg(2), nth: a.count > 3 ? Int(a[3]) ?? 0 : 1)
             e.accessibilityPerformAction(.press)
             return "pressed \(label(e))"
         case "set":

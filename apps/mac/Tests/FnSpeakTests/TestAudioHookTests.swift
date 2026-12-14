@@ -37,11 +37,89 @@ final class TestAudioHookTests: XCTestCase {
 
     #if FNSPEAK_CAPTURE && !FNSPEAK_TESTER
     func testTheDriverRunsOnlyOnAStandIn() {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("driver-\(UUID().uuidString)")
-        let env = [TestDriver.variable: dir.path]
-        XCTAssertNotNil(TestDriver.folder(environment: env, mode: .standIn(URL(fileURLWithPath: "/tmp/standin"))))
+        let standIn = URL(fileURLWithPath: "/tmp/standin-\(UUID().uuidString)")
+        let env = [TestDriver.variable: standIn.appendingPathComponent("driver").path]
+        XCTAssertNotNil(TestDriver.folder(environment: env, mode: .standIn(standIn)))
         XCTAssertNil(TestDriver.folder(environment: env, mode: .real))
-        XCTAssertNil(TestDriver.folder(environment: [:], mode: .standIn(URL(fileURLWithPath: "/tmp/standin"))))
+        XCTAssertNil(TestDriver.folder(environment: [:], mode: .standIn(standIn)))
+    }
+
+    func testTheDriverFolderIsInsideTheStandIn() {
+        let standIn = URL(fileURLWithPath: "/tmp/standin-\(UUID().uuidString)")
+        func folder(_ path: String) -> URL? { TestDriver.folder(environment: [TestDriver.variable: path], mode: .standIn(standIn)) }
+        XCTAssertNil(folder("/tmp/shared-driver"))
+        XCTAssertNil(folder(standIn.path))
+        XCTAssertNil(folder(standIn.path + "-drv"))
+        XCTAssertNil(folder(standIn.appendingPathComponent("driver/../../elsewhere").path))
+    }
+
+    private func scratch() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("driver-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return TestData.resolved(dir)
+    }
+
+    func testTheDriverMakesItsFolderPrivateAndOpensBothFiles() throws {
+        let dir = try scratch().appendingPathComponent("driver")
+        let channel = try XCTUnwrap(TestDriver.open(dir))
+        defer { channel.close() }
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int)
+        XCTAssertEqual(mode, 0o700)
+        try Data("windows\n".utf8).write(to: dir.appendingPathComponent("inbox"))
+        XCTAssertEqual(TestDriver.unread(channel.inbox, from: 0), Data("windows\n".utf8))
+        XCTAssertEqual(TestDriver.unread(channel.inbox, from: 4), Data("ows\n".utf8))
+    }
+
+    func testTheDriverStaysOffInAFolderOthersCanWrite() throws {
+        let dir = try scratch().appendingPathComponent("driver")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o777])
+        XCTAssertNil(TestDriver.open(dir))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        XCTAssertNil(TestDriver.open(dir))
+    }
+
+    func testTheDriverStaysOffThroughALinkedFolder() throws {
+        let root = try scratch()
+        let real = root.appendingPathComponent("real")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let link = root.appendingPathComponent("driver")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        XCTAssertNil(TestDriver.open(link))
+    }
+
+    func testTheDriverStaysOffWhenTheInboxOrOutboxIsALink() throws {
+        for name in ["inbox", "outbox"] {
+            let root = try scratch()
+            let dir = root.appendingPathComponent("driver")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let target = root.appendingPathComponent("target")
+            try Data("keep".utf8).write(to: target)
+            try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent(name), withDestinationURL: target)
+            XCTAssertNil(TestDriver.open(dir), name)
+            XCTAssertEqual(try Data(contentsOf: target), Data("keep".utf8), "\(name) wrote through its link")
+        }
+    }
+
+    func testTheDriverStaysOffWhenTheOutboxIsAHardLink() throws {
+        let root = try scratch()
+        let dir = root.appendingPathComponent("driver")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let target = root.appendingPathComponent("target")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.linkItem(at: target, to: dir.appendingPathComponent("outbox"))
+        XCTAssertNil(TestDriver.open(dir))
+        XCTAssertEqual(try Data(contentsOf: target), Data("keep".utf8))
+    }
+
+    func testPressCountsFromOne() {
+        XCTAssertNil(TestDriver.pick(["a", "b"], nth: 0))
+        XCTAssertNil(TestDriver.pick(["a", "b"], nth: -1))
+        XCTAssertNil(TestDriver.pick(["a", "b"], nth: Int.min))
+        XCTAssertNil(TestDriver.pick(["a", "b"], nth: 3))
+        XCTAssertNil(TestDriver.pick([String](), nth: 1))
+        XCTAssertEqual(TestDriver.pick(["a", "b"], nth: 1), "a")
+        XCTAssertEqual(TestDriver.pick(["a", "b"], nth: 2), "b")
     }
 
     func testTheClipPlaysOnlyOnAStandIn() {
