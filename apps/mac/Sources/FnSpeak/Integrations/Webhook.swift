@@ -25,8 +25,12 @@ enum Webhook {
     }()
 
     /// The configured endpoint, if it's an http(s) URL.
-    static var endpoint: URL? {
-        let text = Preferences.shared.webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    static var endpoint: URL? { endpoint(Preferences.shared.webhookURL) }
+
+    /// Nil on a stand-in data run: test notes never reach the real hook.
+    static func endpoint(_ setting: String, mode: TestData.Mode = TestData.current) -> URL? {
+        guard TestData.allowsOutsideWrites(mode) else { return nil }
+        let text = setting.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
               url.host != nil else { return nil }
         return url

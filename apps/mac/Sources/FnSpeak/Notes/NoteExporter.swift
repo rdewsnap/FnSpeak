@@ -12,16 +12,21 @@ enum NoteExporter {
     /// folder chosen, or notes switched off for it under Notes → Send notes to.
     static var folder: URL? {
         let prefs = Preferences.shared
-        let path = prefs.notesExportFolder
-        guard !path.isEmpty, prefs.notesSendToFolder else { return nil }
+        guard prefs.notesSendToFolder else { return nil }
+        return settingsFolder(prefs.notesExportFolder)
+    }
+
+    /// A folder chosen in settings, or nil when none is, and always on a
+    /// stand-in data run (see `TestData.allowsOutsideWrites`).
+    static func settingsFolder(_ path: String, mode: TestData.Mode = TestData.current) -> URL? {
+        guard TestData.allowsOutsideWrites(mode), !path.isEmpty else { return nil }
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     /// The folder itself while one is connected, whether or not notes are
     /// sent to it now: a deleted note's file is removed from it either way.
     static var connectedFolder: URL? {
-        let path = Preferences.shared.notesExportFolder
-        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        settingsFolder(Preferences.shared.notesExportFolder)
     }
 
     /// A name for a copy saved somewhere by hand: just the title, since no
@@ -82,8 +87,7 @@ enum NoteExporter {
     static var meetingFolder: URL? {
         let prefs = Preferences.shared
         guard prefs.meetingAutoExport else { return nil }
-        let path = prefs.meetingExportFolder
-        return path.isEmpty ? nil : URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+        return settingsFolder(prefs.meetingExportFolder)
     }
 
     /// `<date> <title>-meeting-<id>.md`; like notes, the id lets a renamed

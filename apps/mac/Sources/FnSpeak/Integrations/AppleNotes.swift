@@ -23,6 +23,8 @@ enum AppleNotes {
     /// Create a note in the folder from settings (made if it's missing), in
     /// the default Notes account.
     static func send(title: String, markdown: String, completion: @escaping (Result<Void, Error>) -> Void) {
+        // Never from a stand-in data run into the real Notes app.
+        guard TestData.allowsOutsideWrites() else { return completion(.failure(SendError.failed("Off on a test-data run"))) }
         let folder = Preferences.shared.appleNotesFolder.trimmingCharacters(in: .whitespacesAndNewlines)
         let heading = title.trimmingCharacters(in: .whitespacesAndNewlines)
         // Notes takes the title from the first line of the body.

@@ -21,6 +21,8 @@ enum CalendarNotes {
     /// Does nothing without an event id or access, or if this meeting's
     /// line is already there.
     static func append(_ meeting: Meeting) {
+        // Never from a stand-in data run into the real calendar.
+        guard TestData.allowsOutsideWrites() else { return }
         guard let eventId = meeting.calendarEventId, hasAccess, let event = occurrence(eventId, near: meeting.startedAt) else { return }
         let link = link(for: meeting)
         let existing = event.notes ?? ""

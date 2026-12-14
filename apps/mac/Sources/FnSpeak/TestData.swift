@@ -42,6 +42,14 @@ enum TestData {
     /// The stand-in folder, when this run has a valid one.
     static var standIn: URL? { current.standIn }
 
+    /// Writes outside the data folder that come from settings (the export
+    /// folders, Apple Notes, the calendar, the webhook). Settings are shared
+    /// with the real app, and a stand-in database reuses its note ids, so a
+    /// test run would overwrite or delete the real notes' files: off.
+    static func allowsOutsideWrites(_ mode: Mode = current) -> Bool {
+        mode == .real
+    }
+
     /// Why this launch must stop before it touches anything, or nil to go
     /// ahead: a stand-in that's really the real data, or snapshots (which
     /// draw stored notes, meetings and dictations) without a stand-in. The
