@@ -317,11 +317,27 @@ struct MeetingMarkdown: View {
             }
         }
         flush()
-        if let underTitle, case .heading(let text, _) = blocks.first,
-           text.trimmingCharacters(in: .punctuationCharacters).caseInsensitiveCompare(underTitle) == .orderedSame {
+        if let underTitle, let first = blocks.first, Self.onlySays(underTitle, first) {
             blocks.removeFirst()
         }
         return blocks
+    }
+
+    /// A heading, or a paragraph that's nothing but bold text ("**Summary**"),
+    /// saying only `title`, ignoring case and punctuation.
+    private static func onlySays(_ title: String, _ block: Block) -> Bool {
+        let text: String
+        switch block {
+        case .heading(let heading, _):
+            text = heading
+        case .paragraph(let paragraph):
+            let trimmed = paragraph.trimmingCharacters(in: .whitespaces)
+            guard let mark = ["**", "__"].first(where: { trimmed.hasPrefix($0) && trimmed.hasSuffix($0) && trimmed.count > 4 }) else { return false }
+            text = String(trimmed.dropFirst(mark.count).dropLast(mark.count))
+        case .bullet:
+            return false
+        }
+        return text.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)).caseInsensitiveCompare(title) == .orderedSame
     }
 
     static func inline(_ text: String) -> AttributedString {
