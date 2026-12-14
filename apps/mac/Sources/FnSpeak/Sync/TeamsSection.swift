@@ -27,10 +27,20 @@ struct TeamsSection: View {
         var id: String { team.id + member.userId }
     }
 
+    /// Whether this server lets the user start a team here. Not on FnSpeak
+    /// Cloud while team plans aren't on sale; a self-hosted server manages
+    /// its own teams. Joining by invite and existing teams work either way.
+    static func offersNewTeams(onCloud: Bool) -> Bool {
+        !onCloud || ServerClient.Plan.offersTeamPlans
+    }
+
+    private var offersNewTeams: Bool { Self.offersNewTeams(onCloud: account.usesCloud) }
+
     var body: some View {
         KitSection(title: "Teams") {
             if account.sharedTeams.isEmpty {
-                Text("You're not on a team yet. Create one and invite people, or accept an invite someone sent you.")
+                Text(offersNewTeams ? "You're not on a team yet. Create one and invite people, or accept an invite someone sent you."
+                                    : "You're not on a team. To join one, accept the invite someone sent you.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             ForEach(account.sharedTeams) { team in
@@ -47,9 +57,11 @@ struct TeamsSection: View {
                     }
                 }
             }
-            HStack {
-                TextField("New team name", text: $newTeam).onSubmit(create)
-                Button("Create team", action: create).disabled(newTeam.trimmingCharacters(in: .whitespaces).isEmpty)
+            if offersNewTeams {
+                HStack {
+                    TextField("New team name", text: $newTeam).onSubmit(create)
+                    Button("Create team", action: create).disabled(newTeam.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
             }
             HStack {
                 TextField("Invite link from an email", text: $inviteLink, prompt: Text("https://…/v1/invites/fsi_…"))
@@ -185,6 +197,7 @@ struct TeamsSection: View {
     }
 
     private func create() {
+        guard offersNewTeams else { return }
         account.createTeam(name: newTeam)
         newTeam = ""
     }

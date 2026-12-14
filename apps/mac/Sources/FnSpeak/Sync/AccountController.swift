@@ -375,6 +375,7 @@ final class AccountController: ObservableObject {
     /// Open the page for something the server offers on the plan, such as
     /// changing it. It always opens in the browser.
     func open(_ action: ServerClient.Plan.Action) {
+        guard ServerClient.Plan.offersTeamPlans || !ServerClient.Plan.isTeamPlan(action) else { return }
         run { client in
             let url = try await client.planLink(for: action)
             // A web page and nothing else: never a file or another app's URL scheme.

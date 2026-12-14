@@ -162,7 +162,7 @@ struct AccountTab: View {
         if let plan = account.plan, let summary = plan.summary {
             KitSection(title: "Plan") {
                 Text(summary)
-                ForEach(plan.actions ?? []) { action in
+                ForEach(plan.offeredActions) { action in
                     Button(action.title) { account.open(action) }
                 }
             }

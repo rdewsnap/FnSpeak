@@ -509,6 +509,21 @@ extension ServerClient {
         /// 0 to 1: how much of this period's allowance is used.
         let progress: Double?
         let actions: [Action]?
+
+        /// Team plans aren't on sale yet (FnSpeak Cloud turns a Teams
+        /// checkout away), so the app never offers one, whatever the server
+        /// lists. Set to true when they are.
+        static let offersTeamPlans = false
+
+        /// A button that buys or starts a team plan.
+        static func isTeamPlan(_ action: Action) -> Bool {
+            (action.id + " " + action.title).lowercased().contains("team")
+        }
+
+        /// The buttons to show: the server's, less any team plan.
+        var offeredActions: [Action] {
+            (actions ?? []).filter { Self.offersTeamPlans || !Self.isTeamPlan($0) }
+        }
     }
 
     struct SignInProviders: Decodable, Equatable {

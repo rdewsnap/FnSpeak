@@ -53,7 +53,7 @@ enum CloudPlanState: Equatable {
     static func of(signedIn: Bool, email: String?, plan: ServerClient.Plan?) -> CloudPlanState {
         guard signedIn else { return .signedOut }
         guard let plan, let summary = plan.summary, !summary.isEmpty else { return .signedIn(email: email) }
-        return .plan(summary: summary, actions: plan.actions ?? [])
+        return .plan(summary: summary, actions: plan.offeredActions)
     }
 }
 
