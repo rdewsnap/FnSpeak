@@ -78,11 +78,7 @@ enum TestData {
     /// points at doesn't exist yet, so a dangling link into a real folder
     /// can't pass now and be filled in later.
     static func resolvedEntry(_ entry: URL) -> URL {
-        let fm = FileManager.default
-        guard let dest = try? fm.destinationOfSymbolicLink(atPath: entry.path) else { return resolved(entry) }
-        let target = dest.hasPrefix("/") ? URL(fileURLWithPath: dest)
-            : entry.deletingLastPathComponent().appendingPathComponent(dest)
-        return resolved(target)
+        resolved(entry)
     }
 
     /// A path this run may treat as scratch: inside a valid stand-in, and
@@ -145,7 +141,7 @@ enum TestData {
         }
         guard let shots = snapshotFolder(environment) else { return nil }
         if !isSafeSnapshotFolder(shots, realFolders: realFolders) {
-            return "FNSPEAK_SNAPSHOTS is \(resolved(shots).path), which is or is inside a real FnSpeak, FnSpeak or log folder. "
+            return "FNSPEAK_SNAPSHOTS is \(shots.path), which is or is inside a real FnSpeak, FnSpeak or log folder. "
                 + "Give it a folder of its own.\n"
         }
         if mode.standIn == nil {
@@ -165,7 +161,9 @@ enum TestData {
     /// one rule DevTools and the launch check share: unset or blank is nil.
     static func snapshotFolder(_ environment: [String: String]) -> URL? {
         guard let raw = environment["FNSPEAK_SNAPSHOTS"], !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+        // Resolved here, so the folder that's checked is the folder that's
+        // written to.
+        return resolved(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
     }
 
     /// Pictures and refused.txt may be written here: not a real folder,
@@ -175,19 +173,37 @@ enum TestData {
         return !realFolders.map(resolved).contains { isSameOrInside(dir, $0) || isSameOrInside($0, dir) }
     }
 
-    /// Follow symlinks in the part of the path that exists, then put back
-    /// the rest, so a folder not made yet still compares truly.
+    /// Where a path really leads, the way the file system will walk it:
+    /// one part at a time, links followed as they're met (realpath(3) on
+    /// each existing prefix, and a link that dangles followed to where it
+    /// points), so `..` steps back from where a link went, not from the
+    /// link's name. Parts that don't exist yet are added as they are. Every
+    /// check and every write uses this, never the raw path.
     static func resolved(_ url: URL) -> URL {
-        let fm = FileManager.default
-        var existing = url.standardizedFileURL
-        var rest: [String] = []
-        while !fm.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
-            rest.insert(existing.lastPathComponent, at: 0)
-            existing.deleteLastPathComponent()
+        URL(fileURLWithPath: resolvedPath(url.path, depth: 0), isDirectory: true)
+    }
+
+    private static func resolvedPath(_ path: String, depth: Int) -> String {
+        var parts: [String] = []
+        let start = path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path
+        for part in start.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+            switch part {
+            case ".": continue
+            case "..": if !parts.isEmpty { parts.removeLast() }
+            default: parts.append(part)
+            }
+            let here = "/" + parts.joined(separator: "/")
+            if let real = realpath(here, nil) {
+                parts = String(cString: real).split(separator: "/").map(String.init)
+                free(real)
+            } else if depth < 32, let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: here) {
+                // A link to something not made yet: what it will be made as.
+                let parent = "/" + parts.dropLast().joined(separator: "/")
+                let target = dest.hasPrefix("/") ? dest : parent + "/" + dest
+                parts = resolvedPath(target, depth: depth + 1).split(separator: "/").map(String.init)
+            }
         }
-        var result = existing.resolvingSymlinksInPath()
-        for part in rest { result.appendPathComponent(part, isDirectory: true) }
-        return result.standardizedFileURL
+        return "/" + parts.joined(separator: "/")
     }
 
     /// Compared without case: the Mac's disks usually ignore it.

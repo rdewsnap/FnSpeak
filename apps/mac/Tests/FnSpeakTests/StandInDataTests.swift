@@ -163,6 +163,36 @@ final class StandInDataTests: XCTestCase {
         XCTAssertTrue(TestData.isSafeSnapshotFolder(home.appendingPathComponent("shots"), realFolders: real))
     }
 
+    /// `..` after a link steps back from where the link went, as the file
+    /// system does: `L/../FnSpeak` with L linked to FnSpeak is the real
+    /// FnSpeak folder, and is refused, and what's written is what's checked.
+    func testDotDotAfterALinkIsFollowedLikeTheFileSystem() throws {
+        let fm = FileManager.default
+        let support = home.appendingPathComponent("Library/Application Support")
+        try fm.createDirectory(at: support.appendingPathComponent("FnSpeak"), withIntermediateDirectories: true)
+        let link = home.appendingPathComponent("L")
+        try fm.createSymbolicLink(at: link, withDestinationURL: support.appendingPathComponent("FnSpeak"))
+        let sneaky = link.path + "/../FnSpeak"
+        XCTAssertEqual(TestData.resolved(URL(fileURLWithPath: sneaky)).path, support.appendingPathComponent("FnSpeak").path)
+        XCTAssertFalse(TestData.isSafeSnapshotFolder(URL(fileURLWithPath: sneaky), realFolders: real))
+        let env = ["FNSPEAK_SNAPSHOTS": sneaky + "/shots"]
+        XCTAssertNotNil(TestData.launchRefusal(environment: env, mode: mode(home.appendingPathComponent("x").path), realFolders: real))
+        XCTAssertNil(TestData.refusalNoteFolder(environment: env, realFolders: real))
+        XCTAssertEqual(TestData.snapshotFolder(env)?.path, support.appendingPathComponent("FnSpeak/shots").path)
+        guard case .refused = mode(sneaky) else { return XCTFail("a data folder through link/.. should be refused") }
+
+        // A link that dangles is followed to where it will be made, relative
+        // links too.
+        let dangling = home.appendingPathComponent("D")
+        try fm.createSymbolicLink(atPath: dangling.path, withDestinationPath: "Library/Application Support/FnSpeak/new")
+        XCTAssertEqual(TestData.resolved(dangling.appendingPathComponent("shots")).path,
+                       support.appendingPathComponent("FnSpeak/new/shots").path)
+        XCTAssertFalse(TestData.isSafeSnapshotFolder(dangling, realFolders: real))
+
+        // A plain folder is itself, `..` between plain folders is lexical.
+        XCTAssertEqual(TestData.resolved(home.appendingPathComponent("a/b/../c")).path, home.appendingPathComponent("a/c").path)
+    }
+
     /// A refusal is noted beside the pictures only when that folder is safe;
     /// with both paths in the real folder it goes to stderr alone.
     func testARefusalIsNeverWrittenIntoARealFolder() {
