@@ -28,6 +28,7 @@ import SwiftUI
 ///   FNSPEAK_KIT_GALLERY=/some/dir draw the design kit's gallery sheets there
 ///                                 (light and dark) and quit, without loading anything
 ///   FNSPEAK_FOCUS_MEETING=12      with FNSPEAK_SNAPSHOTS: open that meeting on the Meetings page
+///   FNSPEAK_NOTES_QUERY=word     with FNSPEAK_SNAPSHOTS: draw the Notes page searching for that
 ///   FNSPEAK_FIX_CLEANUP=1         with FNSPEAK_SNAPSHOTS: press the button that fixes AI cleanup
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
 ///                                 (see ModelLocator), to leave real data alone
@@ -60,6 +61,11 @@ enum DevTools {
                 var actions = MainWindowActions()
                 actions.meetings = MeetingController(engine: engine, overlay: Overlay())
                 actions.meetings?.focusMeetingId = ProcessInfo.processInfo.environment["FNSPEAK_FOCUS_MEETING"].flatMap { Int64($0) }
+                // So the Notes page reads the stored notes, as it would after launch.
+                NotesStore.shared.engine = engine
+                if let query = ProcessInfo.processInfo.environment["FNSPEAK_NOTES_QUERY"] {
+                    NotesController.shared.libraryModel.query = query
+                }
                 let controller = MainWindowController(engine: engine, indexer: indexer, actions: actions)
                 controller.window?.setContentSize(NSSize(width: 1000, height: 700))
                 controller.show(tab: .home)

@@ -108,6 +108,33 @@ extension ButtonStyle where Self == KitButtonStyle {
     static var kitDestructive: KitButtonStyle { KitButtonStyle(kind: .destructive) }
 }
 
+// MARK: - Empty page
+
+/// What a page shows when it has nothing in it yet: one message in the
+/// middle of the page, in place of an empty list beside an empty pane.
+struct KitEmptyPage: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(Theme.textFaint)
+            Text(title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textSoft)
+            if let detail {
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(Theme.textFaint)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+        }
+        .padding(.bottom, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.page)
+    }
+}
+
 // MARK: - Switch and checkbox
 
 /// An on/off switch that takes effect straight away.

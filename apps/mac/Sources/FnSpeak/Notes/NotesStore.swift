@@ -129,6 +129,9 @@ final class NotesStore: ObservableObject {
     /// Notes changed outside this store (a sync pulled some); reload views.
     func reloadAfterSync() { revision += 1 }
 
+    /// The engine just loaded, so notes can be read now.
+    func engineReady() { revision += 1 }
+
     // MARK: - Private
 
     private func didChange(_ note: Note) {

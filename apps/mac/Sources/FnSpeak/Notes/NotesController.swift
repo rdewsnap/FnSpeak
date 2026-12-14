@@ -16,6 +16,7 @@ final class NotesController: NSObject {
     private let store = NotesStore.shared
     private var prefsObserver: AnyCancellable?
     private var dictationObserver: AnyCancellable?
+    private var readyObserver: AnyCancellable?
     /// Dictations already kept as notes, so they aren't saved twice.
     private var savedDictations = Set<UUID>()
     private lazy var window = NotesWindowController()
@@ -24,6 +25,13 @@ final class NotesController: NSObject {
     func start(engine: EngineController, toggleMic: @escaping () -> Void, cancelMic: @escaping () -> Void,
                isListening: @escaping () -> Bool) {
         store.engine = engine
+        // Notes can't be read until the engine has loaded: a Notes page
+        // opened before then reads again once it has.
+        readyObserver = engine.$status
+            .removeDuplicates()
+            .filter { $0 == .ready }
+            .receive(on: DispatchQueue.main)
+            .sink { [store] _ in store.engineReady() }
         bar.toggleMic = toggleMic
         bar.cancelMic = cancelMic
         bar.isListening = isListening

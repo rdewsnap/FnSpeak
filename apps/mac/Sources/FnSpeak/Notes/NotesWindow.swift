@@ -51,6 +51,8 @@ final class NotesWindowModel: ObservableObject {
     }
 
     @Published private(set) var notes: [Note] = []
+    /// The notes have been read at least once, so an empty list means none.
+    @Published private(set) var loaded = false
     @Published var query = "" { didSet { if query != oldValue { searchSoon() } } }
     @Published private(set) var hits: [SearchHit] = []
     @Published var selection: Selection?
@@ -82,6 +84,7 @@ final class NotesWindowModel: ObservableObject {
         store.notes { [weak self] notes in
             guard let self else { return }
             self.notes = notes
+            self.loaded = true
             if self.selection == nil, let first = notes.first { self.selection = .note(first.id) }
             if self.isSearching { self.search() }
         }
@@ -171,7 +174,17 @@ final class NotesWindowModel: ObservableObject {
         let token = searchToken
         store.search(query) { [weak self] hits in
             guard let self, token == self.searchToken else { return }
-            self.hits = hits
+            self.hits = Self.oneRowPerMeeting(hits)
+        }
+    }
+
+    /// Each meeting once, at its best match (hits come best first); notes
+    /// all stay, even ones taken in a meeting.
+    static func oneRowPerMeeting(_ hits: [SearchHit]) -> [SearchHit] {
+        var seen = Set<Int64>()
+        return hits.filter { hit in
+            guard hit.kind != .note, let id = hit.meetingId else { return true }
+            return seen.insert(id).inserted
         }
     }
 }
@@ -186,20 +199,19 @@ extension Note {
 struct NotesRootView: View {
     @ObservedObject var model: NotesWindowModel
 
+    /// No notes at all: one message for the page, not an empty list
+    /// beside an empty editor.
+    private var noNotes: Bool { model.loaded && model.notes.isEmpty && !model.isSearching }
+
     var body: some View {
-        NavigationSplitView {
-            NotesListView(model: model)
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    KitField(prompt: "Search notes and meetings", text: $model.query, symbol: "magnifyingglass")
-                        .padding(.horizontal, Theme.Space.m)
-                        .padding(.vertical, Theme.Space.s)
-                        .background(Theme.page)
-                }
-                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 400)
-        } detail: {
-            detail
+        Group {
+            if noNotes {
+                KitEmptyPage(symbol: "note.text", title: "No notes yet",
+                             detail: "Press \(Preferences.shared.notesHotkey.displayName) anywhere to jot one down, or click New note.")
+            } else {
+                library
+            }
         }
-        .toolbar(removing: .sidebarToggle)
         // No navigation title: it would be drawn in the window's top bar,
         // beside the close buttons. The window sets its own name.
         .kitHeader("Notes") {
@@ -219,6 +231,22 @@ struct NotesRootView: View {
         .tint(Theme.accent)
     }
 
+    private var library: some View {
+        NavigationSplitView {
+            NotesListView(model: model)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    KitField(prompt: "Search notes and meetings", text: $model.query, symbol: "magnifyingglass")
+                        .padding(.horizontal, Theme.Space.m)
+                        .padding(.vertical, Theme.Space.s)
+                        .background(Theme.page)
+                }
+                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 400)
+        } detail: {
+            detail
+        }
+        .toolbar(removing: .sidebarToggle)
+    }
+
     @ViewBuilder private var detail: some View {
         switch model.selection {
         case .note:
@@ -236,15 +264,8 @@ struct NotesRootView: View {
     }
 
     private var empty: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "note.text").font(.system(size: 34)).foregroundStyle(.tertiary)
-            Text(model.notes.isEmpty ? "No notes yet" : "Pick a note").foregroundStyle(.secondary)
-            if model.notes.isEmpty {
-                Text("Press \(Preferences.shared.notesHotkey.displayName) anywhere to jot one down.")
-                    .font(.callout).foregroundStyle(.tertiary)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Text(model.isSearching ? "Pick a result" : "Pick a note").foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

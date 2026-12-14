@@ -29,13 +29,19 @@ struct NotesListView: View {
     @ViewBuilder private var allNotes: some View {
         let pinned = model.notes.filter(\.pinned)
         let rest = model.notes.filter { !$0.pinned }
-        if !pinned.isEmpty {
+        // Headers only to tell pinned notes from the rest; on their own the
+        // notes need none (the page is already called Notes).
+        if pinned.isEmpty {
+            ForEach(rest, id: \.id) { row($0) }
+        } else {
             Section("Pinned") {
                 ForEach(pinned, id: \.id) { row($0) }
             }
-        }
-        Section(pinned.isEmpty ? "Notes" : "Recent") {
-            ForEach(rest, id: \.id) { row($0) }
+            if !rest.isEmpty {
+                Section("Recent") {
+                    ForEach(rest, id: \.id) { row($0) }
+                }
+            }
         }
     }
 
