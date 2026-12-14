@@ -1871,9 +1871,10 @@ impl FnSpeakEngine {
         Ok(self.store().notes(limit as usize).map_err(storage_err)?.into_iter().map(Note::from).collect())
     }
 
-    /// Best matches first. Every word must match; the last may be a prefix.
+    /// Best matches first, each meeting once at its best match. Every word
+    /// must match; the last may be a prefix.
     pub fn search(&self, query: String) -> Result<Vec<SearchHit>, FnSpeakError> {
-        Ok(self.store().search(&query, SEARCH_LIMIT).map_err(storage_err)?.into_iter().map(SearchHit::from).collect())
+        Ok(self.store().search_one_per_meeting(&query, SEARCH_LIMIT).map_err(storage_err)?.into_iter().map(SearchHit::from).collect())
     }
 
     /// Start recording a meeting. Fails if one is already being recorded.

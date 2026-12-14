@@ -683,6 +683,19 @@ impl NotesStore {
     /// word must match; the last one may be a prefix, so results show up
     /// while the user is still typing.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_with(query, limit, false)
+    }
+
+    /// The same search, but each meeting once, at its best match (its title
+    /// and summary, or its best transcript line), before the limit is
+    /// applied: a meeting that says the word a hundred times can't push
+    /// every other meeting out. Notes are all kept, even ones taken in a
+    /// meeting.
+    pub fn search_one_per_meeting(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        self.search_with(query, limit, true)
+    }
+
+    fn search_with(&self, query: &str, limit: usize, one_per_meeting: bool) -> Result<Vec<SearchHit>> {
         let Some(fts) = fts_query(query) else {
             return Ok(vec![]);
         };
@@ -731,12 +744,41 @@ impl NotesStore {
             hits.push(hit?);
         }
 
-        let mut stmt = self.conn.prepare(
+        // One line per meeting: rank every matching line first (FTS5 won't
+        // run its rank or snippet functions under a window), keep each
+        // meeting's best, and snippet only those.
+        let best_lines = if one_per_meeting {
+            let mut stmt = self.conn.prepare(
+                "SELECT s.id, s.meeting_id FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid
+                 WHERE segments_fts MATCH ?1 ORDER BY bm25(segments_fts)",
+            )?;
+            let mut seen = std::collections::HashSet::new();
+            let mut ids = Vec::new();
+            let mut rows = stmt.query(params![fts])?;
+            while let Some(row) = rows.next()? {
+                if ids.len() as i64 >= limit {
+                    break;
+                }
+                let (id, meeting): (i64, i64) = (row.get(0)?, row.get(1)?);
+                if seen.insert(meeting) {
+                    ids.push(id);
+                }
+            }
+            Some(ids)
+        } else {
+            None
+        };
+        let mut stmt = self.conn.prepare(if best_lines.is_some() {
             "SELECT s.id, s.meeting_id, m.title, snippet(segments_fts, 0, '**', '**', '…', 16), m.started_at, s.started_ms, bm25(segments_fts)
              FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid JOIN meetings m ON m.id = s.meeting_id
-             WHERE segments_fts MATCH ?1 ORDER BY 7 LIMIT ?2",
-        )?;
-        for hit in stmt.query_map(params![fts, limit], |r| {
+             WHERE segments_fts MATCH ?1 AND segments_fts.rowid IN (SELECT value FROM json_each(?3)) ORDER BY 7 LIMIT ?2"
+        } else {
+            "SELECT s.id, s.meeting_id, m.title, snippet(segments_fts, 0, '**', '**', '…', 16), m.started_at, s.started_ms, bm25(segments_fts)
+             FROM segments_fts JOIN segments s ON s.id = segments_fts.rowid JOIN meetings m ON m.id = s.meeting_id
+             WHERE segments_fts MATCH ?1 AND ?3 IS NULL ORDER BY 7 LIMIT ?2"
+        })?;
+        let wanted = best_lines.map(|ids| format!("{ids:?}"));
+        for hit in stmt.query_map(params![fts, limit, wanted], |r| {
             Ok(SearchHit {
                 kind: HitKind::Segment,
                 note_id: None,
@@ -753,6 +795,11 @@ impl NotesStore {
         }
 
         hits.sort_by(|a, b| a.rank.total_cmp(&b.rank));
+        if one_per_meeting {
+            // A meeting can match on its title and on its lines: keep the better.
+            let mut seen = std::collections::HashSet::new();
+            hits.retain(|h| h.kind == HitKind::Note || h.meeting_id.is_none_or(|id| seen.insert(id)));
+        }
         hits.truncate(limit as usize);
         Ok(hits)
     }
@@ -1013,6 +1060,36 @@ mod tests {
 
         assert_eq!(store.search("tamvo", 10).unwrap()[0].kind, HitKind::Meeting);
         assert!(store.search("  \"*(", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_one_per_meeting_keeps_other_meetings_past_the_cap() {
+        let store = NotesStore::in_memory().unwrap();
+        // One meeting says the word far more often than the cap...
+        let chatty = store.start_meeting("Pricing review", None, &[]).unwrap();
+        for i in 0..60 {
+            store.append_segment(chatty.id, i * 1000, i * 1000 + 900, "Me", "x", "pricing again").unwrap();
+        }
+        // ...and two others say it once.
+        let quiet = store.start_meeting("Standup", None, &[]).unwrap();
+        store.append_segment(quiet.id, 0, 900, "Me", "x", "a word on pricing").unwrap();
+        let other = store.start_meeting("Design sync", None, &[]).unwrap();
+        store.append_segment(other.id, 0, 900, "Me", "x", "pricing later").unwrap();
+        store.create_note(&quick("Pricing ideas", "tiers")).unwrap();
+
+        let hits = store.search_one_per_meeting("pricing", 10).unwrap();
+        let mut meetings: Vec<i64> = hits.iter().filter(|h| h.kind != HitKind::Note).filter_map(|h| h.meeting_id).collect();
+        let found = meetings.len();
+        meetings.sort();
+        meetings.dedup();
+        assert_eq!(found, meetings.len(), "each meeting once");
+        assert_eq!(meetings, vec![chatty.id, quiet.id, other.id]);
+        assert_eq!(hits.iter().filter(|h| h.kind == HitKind::Note).count(), 1);
+        // Best first, and the cap still holds.
+        assert!(hits.windows(2).all(|w| w[0].rank <= w[1].rank));
+        assert!(store.search_one_per_meeting("pricing", 2).unwrap().len() <= 2);
+        // The plain search still lists every matching line.
+        assert_eq!(store.search("pricing", 100).unwrap().iter().filter(|h| h.meeting_id == Some(chatty.id)).count(), 61);
     }
 
     #[test]
