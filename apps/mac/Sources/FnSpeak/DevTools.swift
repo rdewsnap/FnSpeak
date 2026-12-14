@@ -261,6 +261,11 @@ enum DevTools {
             Overlay.previewView(card: String(repeating: sampleCard + " ", count: 4), alignment: .trailing,
                                 scale: Overlay.scale("large"), backdrop: true)
         }))
+        // The same, scrolled to the last line: the fade is gone.
+        overlays.append(("card-long-large-end", {
+            Overlay.previewView(card: String(repeating: sampleCard + " ", count: 4), alignment: .trailing,
+                                scale: Overlay.scale("large"), backdrop: true)
+        }))
         func overlay(_ index: Int) {
             guard index < overlays.count else { return done() }
             let (name, make) = overlays[index]
@@ -271,6 +276,9 @@ enum DevTools {
             window.backgroundColor = .clear
             window.contentView = view
             window.orderFront(nil)
+            if name.hasSuffix("-end") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { scrollToEnd(view) }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
                     view.cacheDisplay(in: view.bounds, to: rep)
@@ -408,4 +416,14 @@ enum DevTools {
         }
         return nil
     }
+}
+
+/// Scroll every scroll view inside `view` to its bottom, for snapshots.
+private func scrollToEnd(_ view: NSView) {
+    if let scroll = view as? NSScrollView, let doc = scroll.documentView {
+        let bottom = doc.isFlipped ? max(0, doc.bounds.height - scroll.contentView.bounds.height) : 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+    view.subviews.forEach(scrollToEnd)
 }
