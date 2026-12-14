@@ -92,7 +92,8 @@ final class NotesWindowModel: ObservableObject {
             guard let self else { return }
             self.notes = notes
             self.loaded = true
-            if self.selection == nil, let first = notes.first { self.selection = .note(first.id) }
+            // Not while searching: the results decide what's open then.
+            if self.selection == nil, !self.isSearching, let first = notes.first { self.selection = .note(first.id) }
             if self.isSearching { self.search() }
         }
     }
@@ -173,16 +174,39 @@ final class NotesWindowModel: ObservableObject {
         guard isSearching else { return hits = [] }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, token == self.searchToken else { return }
-            self.search()
+            self.search(newQuery: true)
         }
     }
 
-    private func search() {
+    /// `newQuery`: the words changed, so an open item that isn't among the
+    /// results is put away. Not on a reload, which can come from editing
+    /// the open note: that one stays open while it's typed in.
+    private func search(newQuery: Bool = false) {
         let token = searchToken
         store.search(query) { [weak self] hits in
             guard let self, token == self.searchToken else { return }
             self.hits = Self.oneRowPerMeeting(hits)
+            guard newQuery else { return }
+            let kept = Self.selection(self.selection, keptIn: self.hits)
+            if kept != self.selection {
+                self.flush()
+                self.selection = kept
+            }
         }
+    }
+
+    /// The open item if it's one of `hits`, else nothing: the pane then
+    /// says "Pick a result" instead of showing something that didn't match.
+    static func selection(_ selection: Selection?, keptIn hits: [SearchHit]) -> Selection? {
+        guard let selection else { return nil }
+        let matched = hits.contains { hit in
+            switch (selection, hit.kind) {
+            case (.note(let id), .note): return hit.noteId == id
+            case (.meeting(let id), .meeting), (.meeting(let id), .segment): return hit.meetingId == id
+            default: return false
+            }
+        }
+        return matched ? selection : nil
     }
 
     /// Each meeting once, at its best match (hits come best first); notes

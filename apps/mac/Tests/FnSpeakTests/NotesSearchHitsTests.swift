@@ -25,3 +25,23 @@ final class NotesSearchHitsTests: XCTestCase {
         XCTAssertEqual(kept, ["a", "note in meeting 1", "b", "e"])
     }
 }
+
+/// A new search puts away an open item that isn't among its results.
+final class NotesSearchSelectionTests: XCTestCase {
+    private func hit(_ kind: SearchHitKind, note: Int64? = nil, meeting: Int64? = nil) -> SearchHit {
+        SearchHit(kind: kind, noteId: note, meetingId: meeting, segmentId: kind == .segment ? 1 : nil,
+                  title: "t", snippet: "s", at: 0, startedMs: nil)
+    }
+
+    func testAnOpenItemStaysOnlyWhenItMatched() {
+        let hits = [hit(.note, note: 7, meeting: 3), hit(.segment, meeting: 4)]
+        typealias S = NotesWindowModel.Selection
+        XCTAssertEqual(NotesWindowModel.selection(S.note(7), keptIn: hits), .note(7))
+        XCTAssertEqual(NotesWindowModel.selection(S.meeting(4), keptIn: hits), .meeting(4))
+        XCTAssertNil(NotesWindowModel.selection(S.note(8), keptIn: hits))
+        // A note taken in meeting 3 doesn't make meeting 3 a result.
+        XCTAssertNil(NotesWindowModel.selection(S.meeting(3), keptIn: hits))
+        XCTAssertNil(NotesWindowModel.selection(S.note(7), keptIn: []))
+        XCTAssertNil(NotesWindowModel.selection(nil, keptIn: hits))
+    }
+}
