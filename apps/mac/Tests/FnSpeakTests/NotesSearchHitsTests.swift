@@ -26,6 +26,26 @@ final class NotesSearchHitsTests: XCTestCase {
     }
 }
 
+/// A hit whose only match was its title shows its date under the title,
+/// not the title again.
+final class NotesSearchSubtitleTests: XCTestCase {
+    private func hit(_ kind: SearchHitKind, _ snippet: String) -> SearchHit {
+        SearchHit(kind: kind, noteId: kind == .note ? 1 : nil, meetingId: kind == .note ? nil : 2, segmentId: nil,
+                  title: "Pricing review", snippet: snippet, at: 1_765_000_000, startedMs: nil)
+    }
+
+    func testASnippetIsShownAsIs() {
+        XCTAssertEqual(hit(.meeting, "We **priced** it").subtitle, "We **priced** it")
+    }
+
+    func testNoSnippetShowsTheDate() {
+        let date = Date(timeIntervalSince1970: 1_765_000_000)
+        XCTAssertEqual(hit(.meeting, "").subtitle, date.formatted(date: .abbreviated, time: .shortened))
+        XCTAssertEqual(hit(.note, " ").subtitle, "Edited " + date.formatted(date: .abbreviated, time: .omitted))
+        XCTAssertNotEqual(hit(.meeting, "").subtitle, "Pricing review")
+    }
+}
+
 /// A new search puts away an open item that isn't among its results.
 final class NotesSearchSelectionTests: XCTestCase {
     private func hit(_ kind: SearchHitKind, note: Int64? = nil, meeting: Int64? = nil) -> SearchHit {

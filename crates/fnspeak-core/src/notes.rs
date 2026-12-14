@@ -791,8 +791,71 @@ impl NotesStore {
             hits.retain(|h| h.kind == HitKind::Note || h.meeting_id.is_none_or(|id| seen.insert(id)));
         }
         hits.truncate(limit as usize);
+        // A hit that only matched its title would show the title twice:
+        // show the start of the note, or the meeting's first line, instead.
+        for hit in &mut hits {
+            if hit.kind == HitKind::Segment {
+                continue;
+            }
+            let rest = without_title(&hit.snippet, &hit.title);
+            hit.snippet = if rest.is_empty() { self.opening_line(hit)? } else { rest };
+        }
         Ok(hits)
     }
+
+    /// The first words of a note's body, or of a meeting's transcript (else
+    /// its summary). Empty when there are none: the app shows the date.
+    fn opening_line(&self, hit: &SearchHit) -> Result<String> {
+        let text: Option<String> = match (hit.kind, hit.note_id, hit.meeting_id) {
+            (HitKind::Note, Some(id), _) => {
+                self.conn.query_row("SELECT body_md FROM notes WHERE id = ?1", params![id], |r| r.get(0)).optional()?
+            }
+            (HitKind::Meeting, _, Some(id)) => self
+                .conn
+                .query_row(
+                    "SELECT coalesce((SELECT text FROM segments WHERE meeting_id = ?1 ORDER BY started_ms LIMIT 1),
+                                     (SELECT summary_md FROM meetings WHERE id = ?1))",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten(),
+            _ => None,
+        };
+        Ok(text.map(|t| first_words(&t, &hit.title, 120)).unwrap_or_default())
+    }
+}
+
+/// A snippet line that only repeats the title (match marks and markdown
+/// heading or list marks aside).
+fn is_just_title(line: &str, title: &str) -> bool {
+    let bare = line.replace("**", "");
+    let bare = bare.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim();
+    !bare.is_empty() && bare.eq_ignore_ascii_case(title.trim())
+}
+
+/// The snippet with lines that only repeat the title taken out, and the
+/// blank lines that leaves at the start trimmed. Empty when the title was
+/// all there was.
+fn without_title(snippet: &str, title: &str) -> String {
+    let kept: Vec<&str> = snippet.lines().filter(|l| !is_just_title(l, title)).collect();
+    kept.join("\n").trim().to_string()
+}
+
+/// The first non-empty line that isn't the title again, markdown heading
+/// and list marks off, cut at a word near `max` characters.
+fn first_words(text: &str, title: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim())
+        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case(title.trim()))
+        .unwrap_or("");
+    if line.chars().count() <= max {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(max).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", cut.trim_end())
 }
 
 /// Turn what the user typed into an FTS5 query that can't be a syntax
@@ -1080,6 +1143,52 @@ mod tests {
         assert!(store.search_one_per_meeting("pricing", 2).unwrap().len() <= 2);
         // The plain search still lists every matching line.
         assert_eq!(store.search("pricing", 100).unwrap().iter().filter(|h| h.meeting_id == Some(chatty.id)).count(), 61);
+    }
+
+    /// The five items of the earlier "pricing" render: three meetings and
+    /// two notes, all found.
+    #[test]
+    fn search_one_per_meeting_finds_every_meeting_and_note() {
+        let store = NotesStore::in_memory().unwrap();
+        let review = store.start_meeting("Pricing review", None, &[]).unwrap();
+        store.append_segment(review.id, 1000, 5000, "Alex", "x", "Pricing for teams should start lower.").unwrap();
+        store.append_segment(review.id, 6000, 9000, "Sam", "x", "If pricing drops we need a usage cap.").unwrap();
+        let launch = store.start_meeting("Launch sync", None, &[]).unwrap();
+        store.append_segment(launch.id, 1000, 5000, "Sam", "x", "Marketing wants pricing on the launch page.").unwrap();
+        let crit = store.start_meeting("Design crit", None, &[]).unwrap();
+        store.append_segment(crit.id, 1000, 5000, "Jordan", "x", "Keep pricing copy short on the paywall.").unwrap();
+        store.create_note(&quick("Follow ups from pricing review", "Send the new pricing table to Sam by Friday.")).unwrap();
+        store.create_note(&quick("Pricing ideas", "Starter plan at a lower price, with a usage cap.")).unwrap();
+        store.create_note(&quick("Launch checklist", "Record the demo video")).unwrap();
+
+        let hits = store.search_one_per_meeting("pricing", 50).unwrap();
+        assert_eq!(hits.len(), 5, "{hits:?}");
+        let meetings: std::collections::HashSet<_> = hits.iter().filter(|h| h.kind != HitKind::Note).filter_map(|h| h.meeting_id).collect();
+        assert_eq!(meetings, [review.id, launch.id, crit.id].into_iter().collect());
+        let mut notes: Vec<_> = hits.iter().filter(|h| h.kind == HitKind::Note).map(|h| h.title.as_str()).collect();
+        notes.sort();
+        assert_eq!(notes, ["Follow ups from pricing review", "Pricing ideas"]);
+    }
+
+    /// A hit that only matched its title shows something else under it.
+    #[test]
+    fn a_title_only_match_shows_the_opening_line() {
+        let store = NotesStore::in_memory().unwrap();
+        let review = store.start_meeting("Pricing review", None, &[]).unwrap();
+        store.append_segment(review.id, 0, 900, "Alex", "x", "Morning, everyone.").unwrap();
+        store.create_note(&quick("Pricing ideas", "# Pricing ideas\n\n- Starter plan at a lower price")).unwrap();
+        let empty = store.start_meeting("Pricing chat", None, &[]).unwrap();
+
+        let hits = store.search_one_per_meeting("pricing", 50).unwrap();
+        let snippet = |pred: &dyn Fn(&SearchHit) -> bool| hits.iter().find(|h| pred(h)).unwrap().snippet.clone();
+        assert_eq!(snippet(&|h| h.meeting_id == Some(review.id)), "Morning, everyone.");
+        assert_eq!(snippet(&|h| h.kind == HitKind::Note), "- Starter plan at a lower **price**");
+        // Nothing said and no summary: empty, and the app shows the date.
+        assert_eq!(snippet(&|h| h.meeting_id == Some(empty.id)), "");
+        // A snippet with more than the title is left alone.
+        assert!(!is_just_title("**Pricing** review went long", "Pricing review"));
+        assert!(is_just_title("**Pricing** review", "Pricing review"));
+        assert_eq!(without_title("# **Pricing** review", "Pricing review"), "");
     }
 
     #[test]

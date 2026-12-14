@@ -505,7 +505,7 @@ struct HitRow: View {
                 Text(hit.title.isEmpty ? "Untitled" : hit.title)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
-                Text(NoteText.highlighted(hit.snippet))
+                Text(NoteText.highlighted(hit.subtitle))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -515,6 +515,15 @@ struct HitRow: View {
 }
 
 extension SearchHit {
+    /// The line under the title: the snippet, or when the core had nothing
+    /// but the title to show, the date instead of the title twice.
+    var subtitle: String {
+        if !snippet.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return snippet }
+        let date = Date(timeIntervalSince1970: TimeInterval(at))
+        let when = date.formatted(date: .abbreviated, time: kind == .note ? .omitted : .shortened)
+        return kind == .note ? "Edited \(when)" : when
+    }
+
     var symbol: String {
         switch kind {
         case .note: return "note.text"
