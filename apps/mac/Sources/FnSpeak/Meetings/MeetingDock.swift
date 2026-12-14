@@ -490,7 +490,7 @@ private struct MeetingDockContent: View {
                         if meeting.writtenSummary == nil, downloader.revision >= 0, ModelLocator.summaryNeedsModel {
                             MeetingSummaryModelNotice()
                         } else if let md = meeting.writtenSummary {
-                            MeetingMarkdown(markdown: md, skippingSections: meeting.actionItems.isEmpty ? [] : ["action item"])
+                            MeetingMarkdown(markdown: md, skippingSections: meeting.actionItems.isEmpty ? [] : ["action item"], underTitle: "Summary")
                                 .textSelection(.enabled)
                         } else {
                             Text("This meeting has no summary. The transcript is saved.")

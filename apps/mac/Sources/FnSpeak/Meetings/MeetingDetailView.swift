@@ -114,7 +114,7 @@ struct MeetingDetailView: View {
             MeetingSummaryModelNotice()
         } else if let md = meeting.writtenSummary {
             GroupBox {
-                MeetingMarkdown(markdown: md, skippingSections: meeting.actionItems.isEmpty ? [] : ["action item"])
+                MeetingMarkdown(markdown: md, skippingSections: meeting.actionItems.isEmpty ? [] : ["action item"], underTitle: "Summary")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(6)
             } label: {

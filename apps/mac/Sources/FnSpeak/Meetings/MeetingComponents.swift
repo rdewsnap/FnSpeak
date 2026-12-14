@@ -253,6 +253,9 @@ struct MeetingMarkdown: View {
     let markdown: String
     /// Headings whose sections are left out (shown elsewhere).
     var skippingSections: [String] = []
+    /// A first heading that only says this, dropped: the page already labels
+    /// the box ("Summary" over a summary that opens with "## Summary").
+    var underTitle: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -276,9 +279,13 @@ struct MeetingMarkdown: View {
         .textSelection(.enabled)
     }
 
-    private enum Block { case heading(String, Int), bullet(String, Int), paragraph(String) }
+    enum Block: Equatable { case heading(String, Int), bullet(String, Int), paragraph(String) }
 
     private var blocks: [Block] {
+        Self.blocks(markdown, skipping: skippingSections, underTitle: underTitle)
+    }
+
+    static func blocks(_ markdown: String, skipping skippingSections: [String] = [], underTitle: String? = nil) -> [Block] {
         var blocks: [Block] = []
         var skipping = false
         var paragraph: [String] = []
@@ -310,6 +317,10 @@ struct MeetingMarkdown: View {
             }
         }
         flush()
+        if let underTitle, case .heading(let text, _) = blocks.first,
+           text.trimmingCharacters(in: .punctuationCharacters).caseInsensitiveCompare(underTitle) == .orderedSame {
+            blocks.removeFirst()
+        }
         return blocks
     }
 
