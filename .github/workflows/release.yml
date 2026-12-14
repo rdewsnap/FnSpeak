@@ -36,10 +36,9 @@ jobs:
         id: meta
         run: |
           version="${TAG#v}"
-          plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' apps/mac/Support/Info.plist)"
-          cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p;}' Cargo.toml)"
-          if [ "$version" != "$plist_version" ] || [ "$version" != "$cargo_version" ]; then
-            echo "::error::tag $TAG does not match Cargo.toml ($cargo_version) and Info.plist ($plist_version). Cut releases with scripts/release.sh."
+          cargo_version="$(scripts/app-settings.sh version)"
+          if [ "$version" != "$cargo_version" ]; then
+            echo "::error::tag $TAG does not match Cargo.toml ($cargo_version). Cut releases with scripts/release.sh."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

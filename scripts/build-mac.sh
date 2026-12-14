@@ -135,6 +135,23 @@ build_rust() {
     install_name_tool -id @rpath/libfnspeak_ffi.dylib "$LIBS/libfnspeak_ffi.dylib"
 }
 
+generate_settings() {
+    # The version and other release settings, from Cargo.toml (see
+    # scripts/app-settings.sh), compiled into the app so `swift test` sees
+    # them too.
+    echo "==> Writing build settings"
+    local version
+    version="$("$ROOT/scripts/app-settings.sh" version)"
+    mkdir -p "$APP_SRC/Sources/FnSpeak/Generated"
+    cat > "$APP_SRC/Sources/FnSpeak/Generated/BuildSettings.swift" <<SWIFT
+// Written by scripts/build-mac.sh from Cargo.toml. Don't edit: change
+// Cargo.toml and rebuild.
+enum BuildSettings {
+    static let version = "$version"
+}
+SWIFT
+}
+
 generate_bindings() {
     echo "==> Generating Swift bindings"
     local gen
@@ -178,6 +195,13 @@ assemble_bundle() {
     cargo build --release -p fnspeak-mcp --manifest-path "$ROOT/Cargo.toml"
     cp "$ROOT/target/release/fnspeak-mcp" "$OUT/Contents/MacOS/fnspeak-mcp"
     cp "$APP_SRC/Support/Info.plist" "$OUT/Contents/Info.plist"
+    # The version, from Cargo.toml. macOS wants plain numbers in both keys,
+    # so a pre-release such as 1.0.0-beta.1 goes in as 1.0.0; the app shows
+    # the full version from BuildSettings.swift.
+    local bundle_version
+    bundle_version="$("$ROOT/scripts/app-settings.sh" bundle-version)"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $bundle_version" "$OUT/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $bundle_version" "$OUT/Contents/Info.plist"
     # Which flavour this is, and the commit, for About and the captures.
     /usr/libexec/PlistBuddy -c "Add :FnSpeakBuildFlavor string $FNSPEAK_BUILD" "$OUT/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :FnSpeakCommit string $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)" "$OUT/Contents/Info.plist"
@@ -239,6 +263,7 @@ sign_bundle() {
     codesign --force --sign "$sign_id" --entitlements "$APP_SRC/Support/FnSpeak.entitlements" "$OUT"
 }
 
+generate_settings
 build_rust
 generate_bindings
 build_swift

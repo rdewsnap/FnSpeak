@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Ryan Dewsnap
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
-# Build, sign, notarize and package the version in Info.plist on this Mac,
+# Build, sign, notarize and package the version in Cargo.toml on this Mac,
 # the way the release workflow would if it had the signing secrets.
 #
 #   scripts/publish-local.sh                 # build into dist/, nothing uploaded
@@ -37,7 +37,7 @@ if [[ "$UPLOAD" == 1 && "$NOTARIZE" == 0 ]]; then
     exit 1
 fi
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' apps/mac/Support/Info.plist)"
+VERSION="$(scripts/app-settings.sh version)"
 TAG="v$VERSION"
 export SIGN_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)}"
 export NOTARY_PROFILE="${NOTARY_PROFILE:-fnspeak}"

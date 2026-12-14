@@ -77,14 +77,14 @@ struct Sidebar: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Text(AppInfo.version).font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text(AppInfo.displayVersion).font(.system(size: 11)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("FnSpeak \(AppInfo.version)")
+        .help("FnSpeak \(AppInfo.displayVersion)")
     }
 }
 

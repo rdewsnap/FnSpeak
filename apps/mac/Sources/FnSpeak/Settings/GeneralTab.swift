@@ -104,7 +104,7 @@ struct GeneralTab: View {
             }
 
             KitSection(title: "Updates") {
-                LabeledContent("Version", value: "\(AppInfo.version) (\(AppInfo.build))")
+                LabeledContent("Version", value: AppInfo.displayVersion)
                 HStack {
                     Button("Check for Updates") { updates.check() }
                         .disabled(updates.state == .checking)

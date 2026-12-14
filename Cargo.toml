@@ -3,7 +3,11 @@ resolver = "2"
 members = ["crates/*", "apps/windows"]
 
 [workspace.package]
-version = "1.0.0"
+# The release version, set here and nowhere else. The Mac app (Info.plist,
+# About, the update checker), every crate and the release scripts read it
+# from this line (scripts/app-settings.sh). SemVer: "1.0.0-beta.1" shows in
+# the app as "1.0.0 beta". To ship the final release, change it to "1.0.0".
+version = "1.0.0-beta.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
