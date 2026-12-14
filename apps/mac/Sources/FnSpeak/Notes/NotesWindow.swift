@@ -64,12 +64,13 @@ final class NotesWindowModel: ObservableObject {
     /// Saves the open editor's pending changes; set by the editor.
     private var flushEditor: (id: Int64, save: () -> Void)?
 
-    private let store = NotesStore.shared
+    private let store: NotesStore
     private var revisionObserver: AnyCancellable?
     private var searchToken = 0
     private var toastToken = 0
 
-    init() {
+    init(store: NotesStore = .shared) {
+        self.store = store
         revisionObserver = store.$revision.dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.reload() }

@@ -30,7 +30,16 @@ final class NotesStore: ObservableObject {
         }
     }
 
-    var isReady: Bool { engine?.core != nil }
+    /// An engine handed in directly, for tests; the app uses `engine`.
+    private let fixedCore: FnSpeakEngine?
+
+    init(core: FnSpeakEngine? = nil) {
+        fixedCore = core
+    }
+
+    private var core: FnSpeakEngine? { fixedCore ?? engine?.core }
+
+    var isReady: Bool { core != nil }
 
     // MARK: - Writing
 
@@ -153,7 +162,7 @@ final class NotesStore: ObservableObject {
 
     /// Run `work` on the notes queue; `completion` comes back on the main queue.
     private func run<T>(_ work: @escaping (FnSpeakEngine) throws -> T, completion: @escaping (Result<T, Error>) -> Void) {
-        guard let core = engine?.core else { return completion(.failure(NotesError.notReady)) }
+        guard let core else { return completion(.failure(NotesError.notReady)) }
         queue.async {
             let result = Result { try work(core) }
             if case .failure(let error) = result { Log.error("Notes: \(error.localizedDescription)") }

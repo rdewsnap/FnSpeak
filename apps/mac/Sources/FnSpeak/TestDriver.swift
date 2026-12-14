@@ -236,6 +236,21 @@ enum TestDriver {
                 w.sendEvent(down)
             }
             return "clicked \(Int(x)),\(Int(y))"
+        case "hit":
+            // hit WINDOW X Y: the views a click there lands on, innermost
+            // first. "+first" marks a view that says it takes the click that
+            // brings its window forward (asked without an event).
+            let w = try window(try arg(1))
+            guard let x = Double(try arg(2)), let y = Double(try arg(3)) else { throw Failure(description: "hit needs numbers") }
+            guard let frameView = w.contentView?.superview ?? w.contentView else { throw Failure(description: "no views") }
+            let at = NSPoint(x: x, y: w.frame.height - y)
+            var chain: [String] = []
+            var view = frameView.hitTest(frameView.superview?.convert(at, from: nil) ?? at)
+            while let v = view {
+                chain.append("\(type(of: v))\(v.acceptsFirstMouse(for: nil) ? "+first" : "")")
+                view = v.superview
+            }
+            return chain.joined(separator: " < ")
         case "type":
             let w = try window(try arg(1))
             for ch in try arg(2) {
