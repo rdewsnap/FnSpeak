@@ -132,8 +132,15 @@ struct CopyBarView: View {
     static func width(_ scale: CGFloat) -> CGFloat { 300 * scale }
     static func textHeight(_ scale: CGFloat) -> CGFloat { 92 * scale }
 
-    /// How tall the words are, to tell when they run past the card.
-    @State private var textHeight: CGFloat = 0
+    /// Fade the bottom while words still sit below the visible box:
+    /// `textBottom` is where the words end, measured from the box's top,
+    /// so it shrinks as they scroll and meets the box at the end.
+    static func fadesBottom(textBottom: CGFloat, scale: CGFloat) -> Bool {
+        textBottom > textHeight(scale) + 1
+    }
+
+    /// Where the words end, relative to the top of their scroll box.
+    @State private var textBottom: CGFloat = 0
 
     private var noteLabel: String {
         switch model.note {
@@ -176,18 +183,21 @@ struct CopyBarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .background(GeometryReader { geo in
-                        Color.clear.preference(key: CardTextHeight.self, value: geo.size.height)
+                        Color.clear.preference(key: CardTextBottom.self,
+                                               value: geo.frame(in: .named(Self.textSpace)).maxY)
                     })
             }
+            .coordinateSpace(name: Self.textSpace)
             .scrollIndicators(.never)
             // About five lines, then it scrolls.
             .frame(maxHeight: Self.textHeight(scale))
             .fixedSize(horizontal: false, vertical: true)
-            .onPreferenceChange(CardTextHeight.self) { textHeight = $0 }
+            .onPreferenceChange(CardTextBottom.self) { textBottom = $0 }
             // Longer text fades out at the bottom, so it reads as "more
-            // below" rather than a line cut in half.
+            // below" rather than a line cut in half, until the last line
+            // is in view.
             .mask {
-                if textHeight > Self.textHeight(scale) + 1 {
+                if Self.fadesBottom(textBottom: textBottom, scale: scale) {
                     LinearGradient(stops: [.init(color: .black, location: 0),
                                            .init(color: .black, location: 0.7),
                                            .init(color: .clear, location: 1)],
@@ -241,7 +251,11 @@ struct CopyBarView: View {
     }
 }
 
-private struct CardTextHeight: PreferenceKey {
+private extension CopyBarView {
+    static let textSpace = "copyBarText"
+}
+
+private struct CardTextBottom: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
