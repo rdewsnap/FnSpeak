@@ -51,8 +51,11 @@ final class NotesWindowModel: ObservableObject {
     }
 
     @Published private(set) var notes: [Note] = []
-    /// The notes have been read at least once, so an empty list means none.
+    /// The notes have been read from a running engine at least once, so
+    /// an empty list means none.
     @Published private(set) var loaded = false
+    /// At least one meeting exists, so search has something to find.
+    @Published private(set) var hasMeetings = false
     @Published var query = "" { didSet { if query != oldValue { searchSoon() } } }
     @Published private(set) var hits: [SearchHit] = []
     @Published var selection: Selection?
@@ -81,6 +84,10 @@ final class NotesWindowModel: ObservableObject {
     }
 
     func reload() {
+        // Before the engine starts every read fails and comes back empty;
+        // that isn't "no notes". The store reloads us once it's ready.
+        guard store.isReady else { return }
+        store.hasMeetings { [weak self] in self?.hasMeetings = $0 }
         store.notes { [weak self] notes in
             guard let self else { return }
             self.notes = notes
@@ -201,7 +208,17 @@ struct NotesRootView: View {
 
     /// No notes at all: one message for the page, not an empty list
     /// beside an empty editor.
-    private var noNotes: Bool { model.loaded && model.notes.isEmpty && !model.isSearching }
+    private var noNotes: Bool {
+        Self.showsEmptyPage(loaded: model.loaded, noteCount: model.notes.count, hasMeetings: model.hasMeetings,
+                            hasSelection: model.selection != nil, isSearching: model.isSearching)
+    }
+
+    /// Only when there is nothing to show or search: no notes, no meetings,
+    /// nothing open, read from a running engine.
+    static func showsEmptyPage(loaded: Bool, noteCount: Int, hasMeetings: Bool,
+                               hasSelection: Bool, isSearching: Bool) -> Bool {
+        loaded && noteCount == 0 && !hasMeetings && !hasSelection && !isSearching
+    }
 
     var body: some View {
         Group {

@@ -94,6 +94,11 @@ final class NotesStore: ObservableObject {
         run({ try $0.search(query: trimmed) }) { completion((try? $0.get()) ?? []) }
     }
 
+    /// Whether any meeting is saved; false when the engine isn't running.
+    func hasMeetings(completion: @escaping (Bool) -> Void) {
+        run({ try !$0.meetings(limit: 1).isEmpty }) { completion((try? $0.get()) ?? false) }
+    }
+
     /// A meeting as Markdown, for showing meeting search hits.
     func meetingMarkdown(id: Int64, completion: @escaping (String?) -> Void) {
         run({ try $0.exportMeetingMarkdown(id: id) }) { completion(try? $0.get()) }
