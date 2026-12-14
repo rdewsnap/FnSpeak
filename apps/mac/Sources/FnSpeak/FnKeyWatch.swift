@@ -13,8 +13,8 @@ final class FnKeyWatch: ObservableObject {
 
     /// Kept across launches, one per path: a Mac whose keyboard has sent
     /// Fn once isn't told it doesn't.
-    @Published private(set) var seenByFlag = UserDefaults.standard.bool(forKey: FnKeyWatch.flagKey)
-    @Published private(set) var seenByHID = UserDefaults.standard.bool(forKey: FnKeyWatch.hidKey)
+    @Published private(set) var seenByFlag = AppDefaults.shared.bool(forKey: FnKeyWatch.flagKey)
+    @Published private(set) var seenByHID = AppDefaults.shared.bool(forKey: FnKeyWatch.hidKey)
 
     var fnSeen: Bool { seenByFlag || seenByHID }
 
@@ -26,11 +26,11 @@ final class FnKeyWatch: ObservableObject {
         case .flag:
             guard !seenByFlag else { return }
             seenByFlag = true
-            UserDefaults.standard.set(true, forKey: Self.flagKey)
+            AppDefaults.shared.set(true, forKey: Self.flagKey)
         case .hid:
             guard !seenByHID else { return }
             seenByHID = true
-            UserDefaults.standard.set(true, forKey: Self.hidKey)
+            AppDefaults.shared.set(true, forKey: Self.hidKey)
         }
         Log.info("Fn key: first seen on this Mac by the \(path == .flag ? "Fn flag in the event tap" : "keyboard's HID values")")
     }

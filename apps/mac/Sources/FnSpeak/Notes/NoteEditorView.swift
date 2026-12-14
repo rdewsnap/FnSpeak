@@ -16,7 +16,7 @@ struct NoteEditorView: View {
     @State private var tagsText: String
     @State private var dirty = false
     @State private var saveToken = 0
-    @AppStorage("notesPreview") private var preview = false
+    @AppStorage("notesPreview", store: AppDefaults.shared) private var preview = false
     /// "Sent to Apple Notes" and the like, shown for a moment under the
     /// buttons so every click visibly lands.
     @State private var flash: Flash?

@@ -11,7 +11,7 @@ struct AdvancedTab: View {
     @ObservedObject private var downloader = ModelDownloader.shared
     @State private var hardware = detectHardware()
     @State private var exportNotice: String?
-    @AppStorage(ModelLocator.fastModelKey) private var fastModel = ""
+    @AppStorage(ModelLocator.fastModelKey, store: AppDefaults.shared) private var fastModel = ""
     #if FNSPEAK_TESTER
     @State private var reporting = false
     #endif

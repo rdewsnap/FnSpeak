@@ -8,7 +8,7 @@ import SwiftUI
 struct SetupChecklist: View {
     @ObservedObject private var downloader = ModelDownloader.shared
     @ObservedObject private var upcoming = UpcomingMeetings.shared
-    @AppStorage("setupChecklistHidden") private var hidden = false
+    @AppStorage("setupChecklistHidden", store: AppDefaults.shared) private var hidden = false
     @State private var tick = 0
     private let poll = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 

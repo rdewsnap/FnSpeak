@@ -14,7 +14,7 @@ struct HomeView: View {
 
     @ObservedObject private var downloader = ModelDownloader.shared
     @ObservedObject private var upcoming = UpcomingMeetings.shared
-    @AppStorage("calendarPromptHidden") private var calendarPromptHidden = false
+    @AppStorage("calendarPromptHidden", store: AppDefaults.shared) private var calendarPromptHidden = false
     @State private var stats: HistoryStats?
     @State private var recent: [HistoryEntry] = []
     @State private var micGranted = Permission.microphone.state == .allowed

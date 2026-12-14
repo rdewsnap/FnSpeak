@@ -37,10 +37,10 @@ final class SettingsRenderTests: XCTestCase {
                        "notesExportFolder", "notesSendToFolder", "meetingAutoExport", "meetingsEnabled", "meetingNotifyBefore",
                        "meetingNotifyMinutes", "meetingSendToAppleNotes", "meetingSendContent", "indexContacts",
                        "categoryStyles", "styleOverrides", "settingsTab"]
-        let saved = touched.map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        let saved = touched.map { ($0, AppDefaults.shared.object(forKey: $0)) }
         defer {
             for (key, value) in saved {
-                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+                if let value { AppDefaults.shared.set(value, forKey: key) } else { AppDefaults.shared.removeObject(forKey: key) }
             }
         }
 

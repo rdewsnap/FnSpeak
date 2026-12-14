@@ -118,10 +118,10 @@ final class SoundTimingTests: XCTestCase {
         defer { prefs.startSound = start; prefs.stopSound = stop }
         prefs.startSound = "Submarine"
         prefs.stopSound = "Glass"
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "startSound"), "Submarine")
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "stopSound"), "Glass")
+        XCTAssertEqual(AppDefaults.shared.string(forKey: "startSound"), "Submarine")
+        XCTAssertEqual(AppDefaults.shared.string(forKey: "stopSound"), "Glass")
         prefs.startSound = "Tink"
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "startSound"), "Tink")
+        XCTAssertEqual(AppDefaults.shared.string(forKey: "startSound"), "Tink")
     }
 
     func testEveryChoiceIsASystemSoundThisMacHas() {

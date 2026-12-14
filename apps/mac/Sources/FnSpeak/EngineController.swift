@@ -618,7 +618,7 @@ final class EngineController: ObservableObject {
             Log.error("No word packs found in the app bundle")
             return []
         }
-        let old = UserDefaults.standard.dictionary(forKey: wordPackChoicesKey) as? [String: Bool] ?? [:]
+        let old = AppDefaults.shared.dictionary(forKey: wordPackChoicesKey) as? [String: Bool] ?? [:]
         _ = logged("bringing over word pack choices") { try matrix.migrate(old: old) }
         return logged("loading word packs") { try engine.loadWordPacks(dir: dir.path, overrides: matrix.overrides()) } ?? []
     }

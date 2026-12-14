@@ -109,7 +109,7 @@ final class SettingsRouter: ObservableObject {
     @Published private(set) var page: SettingsTab = .home
     /// The page in the settings window.
     @Published private(set) var settingsPage: SettingsTab {
-        didSet { UserDefaults.standard.set(settingsPage.rawValue, forKey: "settingsTab") }
+        didSet { AppDefaults.shared.set(settingsPage.rawValue, forKey: "settingsTab") }
     }
 
     /// Set by the app: bring up the settings window.
@@ -130,7 +130,7 @@ final class SettingsRouter: ObservableObject {
     }
 
     private init() {
-        let saved = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "").map { $0 == .phone ? .selfHosting : $0 }
+        let saved = SettingsTab(rawValue: AppDefaults.shared.string(forKey: "settingsTab") ?? "").map { $0 == .phone ? .selfHosting : $0 }
         settingsPage = saved.flatMap { SettingsTab.settings.contains($0) ? $0 : nil } ?? .general
     }
 }

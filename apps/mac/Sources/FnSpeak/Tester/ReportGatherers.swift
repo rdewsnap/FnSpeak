@@ -35,8 +35,8 @@ enum ReportGatherers {
     /// Everything in the app's preferences domain. ProblemReport.scrubbed
     /// takes the secrets out before it is written.
     static func storedSettings() -> [String: Any] {
-        guard let id = Bundle.main.bundleIdentifier else { return [:] }
-        return UserDefaults.standard.persistentDomain(forName: id) ?? [:]
+        guard let id = AppDefaults.domainName else { return [:] }
+        return AppDefaults.shared.persistentDomain(forName: id) ?? [:]
     }
 
     /// Every setting as the app is using it, defaults filled in.

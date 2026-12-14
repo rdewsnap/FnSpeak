@@ -9,7 +9,7 @@ import Security
 /// in the Keychain.
 final class Preferences: ObservableObject {
     static let shared = Preferences()
-    private let defaults = UserDefaults.standard
+    private let defaults = AppDefaults.shared
 
     enum CloudProviderChoice: String, CaseIterable, Identifiable {
         case anthropic, groq, custom, fnspeak
@@ -393,12 +393,12 @@ enum Keychain {
 /// stored settings above.
 extension Preferences {
     private func stored<T>(_ key: String, _ fallback: T) -> T {
-        UserDefaults.standard.object(forKey: key) as? T ?? fallback
+        AppDefaults.shared.object(forKey: key) as? T ?? fallback
     }
 
     private func store(_ value: Any, _ key: String) {
         objectWillChange.send()
-        UserDefaults.standard.set(value, forKey: key)
+        AppDefaults.shared.set(value, forKey: key)
     }
 
     var notesHotkeyKeyCode: Int {

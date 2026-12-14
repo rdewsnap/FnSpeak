@@ -7,7 +7,7 @@ import SwiftUI
 /// from cards with an example each, then the apps that get one of their own.
 struct StyleTab: View {
     @ObservedObject var prefs = Preferences.shared
-    @AppStorage(AutomaticLists.key) private var automaticLists = true
+    @AppStorage(AutomaticLists.key, store: AppDefaults.shared) private var automaticLists = true
     /// The kind of app whose style the cards show.
     @State private var category: AppCategory = .chat
 

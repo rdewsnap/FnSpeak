@@ -43,7 +43,7 @@ final class PhoneLink: ObservableObject {
     @Published var enabled: Bool {
         didSet {
             guard enabled != oldValue else { return }
-            UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            AppDefaults.shared.set(enabled, forKey: Self.enabledKey)
             if enabled { start() } else { stop() }
         }
     }
@@ -55,7 +55,7 @@ final class PhoneLink: ObservableObject {
     private var key: Data?
 
     private init() {
-        enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        enabled = AppDefaults.shared.bool(forKey: Self.enabledKey)
     }
 
     /// Called once the engine is loading. Starts listening if it's switched on.

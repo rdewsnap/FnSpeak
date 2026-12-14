@@ -114,7 +114,7 @@ struct HotkeyStep: View {
         .onAppear {
             if recordAtOnce { recordingNewKey = true }
             onlyThirdParty = AttachedKeyboard.onlyThirdParty(AttachedKeyboard.read())
-            let stored = UserDefaults.standard.string(forKey: "hotkeyPreset")
+            let stored = AppDefaults.shared.string(forKey: "hotkeyPreset")
             if let preset = FnFallback.firstRunPreset(stored: stored, onlyThirdParty: onlyThirdParty, fnSeen: FnKeyWatch.shared.fnSeen) {
                 Log.info("Hotkey: only non-Apple keyboards and Fn never seen, so onboarding starts on \(preset.rawValue)")
                 prefs.hotkeyPreset = preset.rawValue

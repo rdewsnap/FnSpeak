@@ -223,7 +223,7 @@ enum TextInserter {
     /// `defaults write com.fnspeak.FnSpeak clipboardRestoreDelay -float 1`
     /// for an app that still pastes the old clipboard.
     private static var restoreDelay: TimeInterval {
-        let value = UserDefaults.standard.object(forKey: "clipboardRestoreDelay") as? Double ?? 0.6
+        let value = AppDefaults.shared.object(forKey: "clipboardRestoreDelay") as? Double ?? 0.6
         return min(max(value, 0.1), 5)
     }
 

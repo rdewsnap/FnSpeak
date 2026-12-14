@@ -17,7 +17,7 @@ final class CaptureSettings: ObservableObject {
     @Published var retentionDays: Int { didSet { defaults.set(retentionDays, forKey: "capture.retentionDays") } }
     @Published var excludedApps: [String] { didSet { defaults.set(excludedApps, forKey: "capture.excludedApps") } }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = AppDefaults.shared) {
         self.defaults = defaults
         paused = defaults.bool(forKey: "capture.paused")
         retentionDays = defaults.object(forKey: "capture.retentionDays") as? Int ?? 90

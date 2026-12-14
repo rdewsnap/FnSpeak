@@ -33,7 +33,7 @@ enum FnKeySetting {
     static var doesSomethingElse: Bool { current != doNothing }
 
     /// FnSpeak is holding the setting at Do Nothing.
-    static var isHeld: Bool { UserDefaults.standard.object(forKey: savedKey) != nil }
+    static var isHeld: Bool { AppDefaults.shared.object(forKey: savedKey) != nil }
 
     /// Apple's own setter, the one the Keyboard pane uses, so the change
     /// takes effect at once. It isn't public; without it there is nothing
@@ -80,21 +80,21 @@ enum FnKeySetting {
             return
         }
         // Remember only the first value seen, which is the user's own choice.
-        if !isHeld { UserDefaults.standard.set(Int(now), forKey: savedKey) }
+        if !isHeld { AppDefaults.shared.set(Int(now), forKey: savedKey) }
         if set(doNothing) {
             mine = true
             Log.info("Fn key: holding the system's Globe key action off while FnSpeak runs")
         } else {
-            UserDefaults.standard.removeObject(forKey: savedKey)
+            AppDefaults.shared.removeObject(forKey: savedKey)
             Log.error("Fn key: couldn't switch off the system's Globe key action")
         }
     }
 
     /// Put back what the user had. Safe to call when nothing is held.
     static func release() {
-        guard mine, let saved = UserDefaults.standard.object(forKey: savedKey) as? Int else { return }
+        guard mine, let saved = AppDefaults.shared.object(forKey: savedKey) as? Int else { return }
         mine = false
-        UserDefaults.standard.removeObject(forKey: savedKey)
+        AppDefaults.shared.removeObject(forKey: savedKey)
         // Only if it's still as FnSpeak left it; a change made in System
         // Settings since then is the user's and stays.
         if current == doNothing, set(Int32(saved)) {

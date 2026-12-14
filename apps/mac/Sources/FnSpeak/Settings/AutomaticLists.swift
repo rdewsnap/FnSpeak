@@ -9,7 +9,7 @@ import Foundation
 enum AutomaticLists {
     static let key = "automaticLists"
 
-    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+    static func isEnabled(in defaults: UserDefaults = AppDefaults.shared) -> Bool {
         defaults.object(forKey: key) as? Bool ?? true
     }
 

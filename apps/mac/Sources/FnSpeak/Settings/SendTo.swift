@@ -114,7 +114,7 @@ struct FolderConnection: Equatable {
     static var current: FolderConnection {
         let prefs = Preferences.shared
         return FolderConnection(notesFolder: prefs.notesExportFolder, meetingsFolder: prefs.meetingExportFolder,
-                                meetingsFolderChosen: UserDefaults.standard.string(forKey: "meetingExportFolder") != nil,
+                                meetingsFolderChosen: AppDefaults.shared.string(forKey: "meetingExportFolder") != nil,
                                 sendNotes: prefs.notesSendToFolder, sendMeetings: prefs.meetingAutoExport)
     }
 

@@ -69,7 +69,7 @@ enum ModelLocator {
     /// fine-tune if present, else any GGUF.
     static var cleanupModel: URL? {
         let files = cleanupModelCandidates
-        if let name = UserDefaults.standard.string(forKey: cleanupModelKey), !name.isEmpty,
+        if let name = AppDefaults.shared.string(forKey: cleanupModelKey), !name.isEmpty,
            let chosen = files.first(where: { $0.lastPathComponent == name }) {
             return chosen
         }
@@ -84,7 +84,7 @@ enum ModelLocator {
     /// Clean up with the downloaded model, whatever else is in the folder.
     static func useDownloadedCleanupModel() {
         guard downloadedCleanupModel != nil, cleanupModel != downloadedCleanupModel else { return }
-        UserDefaults.standard.set(ModelDownloader.Item.cleanup.fileName, forKey: cleanupModelKey)
+        AppDefaults.shared.set(ModelDownloader.Item.cleanup.fileName, forKey: cleanupModelKey)
     }
 
     /// What "Automatic" resolves to, for the picker.
@@ -133,7 +133,7 @@ enum ModelLocator {
 
     /// The fast model for simple dictations, if one is chosen and still on disk.
     static var fastCleanupModel: URL? {
-        guard let name = UserDefaults.standard.string(forKey: fastModelKey), !name.isEmpty else { return nil }
+        guard let name = AppDefaults.shared.string(forKey: fastModelKey), !name.isEmpty else { return nil }
         return fastModelCandidates.first { $0.lastPathComponent == name }
     }
 

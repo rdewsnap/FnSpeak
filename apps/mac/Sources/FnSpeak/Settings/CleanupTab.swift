@@ -9,7 +9,7 @@ struct CleanupTab: View {
 
     @State private var hardware: Hardware?
     @State private var keptWords: [String] = []
-    @AppStorage(ModelLocator.cleanupModelKey) private var cleanupModel = ""
+    @AppStorage(ModelLocator.cleanupModelKey, store: AppDefaults.shared) private var cleanupModel = ""
     @ObservedObject private var downloader = ModelDownloader.shared
     @ObservedObject private var account = AccountController.shared
 

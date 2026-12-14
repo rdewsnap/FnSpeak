@@ -16,7 +16,7 @@ enum TesterNotice {
     /// The first launch of a tester build. A new install sees the notice in
     /// onboarding; one installed over an app that was already set up skips
     /// onboarding, so it gets the notice once as an alert instead.
-    static func showOnce(onboarded: Bool, defaults: UserDefaults = .standard) {
+    static func showOnce(onboarded: Bool, defaults: UserDefaults = AppDefaults.shared) {
         guard !defaults.bool(forKey: shownKey) else { return }
         defaults.set(true, forKey: shownKey)
         guard onboarded else { return }

@@ -162,11 +162,11 @@ final class FnKeyRecordingTests: XCTestCase {
     func testARecordedFnSurvivesBeingSavedAndLoaded() {
         let prefs = Preferences.shared
         let preset = prefs.hotkeyPreset, custom = prefs.customHotkey
-        let fnCode = UserDefaults.standard.object(forKey: "fnKeyCode")
+        let fnCode = AppDefaults.shared.object(forKey: "fnKeyCode")
         defer {
             prefs.hotkeyPreset = preset
             prefs.customHotkey = custom
-            UserDefaults.standard.set(fnCode, forKey: "fnKeyCode")
+            AppDefaults.shared.set(fnCode, forKey: "fnKeyCode")
         }
 
         prefs.useRecordedHotkey(.fnKey(code: 200))
@@ -174,7 +174,7 @@ final class FnKeyRecordingTests: XCTestCase {
         XCTAssertEqual(prefs.hotkey, .fnKey(code: 200))
 
         // What a relaunch reads back from disk.
-        let defaults = UserDefaults.standard
+        let defaults = AppDefaults.shared
         let reloaded = Preferences.dictationHotkey(
             preset: defaults.string(forKey: "hotkeyPreset") ?? "",
             fnKeyCode: defaults.integer(forKey: "fnKeyCode"),

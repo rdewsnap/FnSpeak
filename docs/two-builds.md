@@ -402,6 +402,12 @@ the setup window instead of Home. To see what a new user gets without a second
 Mac, render a throwaway copy under another bundle id (so it reads empty
 defaults, not yours) with an empty data folder:
 
+A run with `FNSPEAK_DATA_DIR` set keeps its settings in `settings.plist`
+inside that folder (loaded into a domain of its own, `<bundle id>.standin`,
+at launch and written back on every change). It never reads or writes the
+app's own defaults, so the real app's settings, ticked action items and
+onboarding stay as they were.
+
     # Quit the real app first: two copies means two hotkey listeners and
     # two pills, and every press drives both.
     osascript -e 'tell application id "com.fnspeak.FnSpeak" to quit'

@@ -706,7 +706,7 @@ final class MeetingController: NSObject, ObservableObject {
     /// tasks). Move them into the meetings once, then forget them.
     private func migrateActionItemsDone() {
         let key = "meetingActionItemsDone"
-        guard let legacy = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]], let core else { return }
+        guard let legacy = AppDefaults.shared.dictionary(forKey: key) as? [String: [String]], let core else { return }
         DispatchQueue.global(qos: .utility).async {
             for (idText, ticked) in legacy {
                 guard let id = Int64(idText), let meeting = try? core.meeting(id: id) else { continue }
@@ -716,7 +716,7 @@ final class MeetingController: NSObject, ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                UserDefaults.standard.removeObject(forKey: key)
+                AppDefaults.shared.removeObject(forKey: key)
                 self.revision += 1
                 Log.info("Moved ticked action items for \(legacy.count) meetings into the meetings database")
             }
