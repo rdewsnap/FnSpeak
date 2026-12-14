@@ -35,7 +35,7 @@ struct ModelDownloadRow: View {
     private func detail(present: Bool) -> String {
         if present { return "Installed" }
         switch downloader.state(item) {
-        case .failed(let message): return "Download failed. \(message)"
+        case .failed(let message): return message
         case .unpacking: return "Unpacking…"
         case .downloading(let fraction):
             return fraction.map { "Downloading, \(Int($0 * 100))% of \(item.size)" } ?? "Starting…"

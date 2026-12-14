@@ -115,7 +115,7 @@ struct GeneralTab: View {
                     case .available(let version, let page):
                         Text("FnSpeak \(version) is out.")
                         Link("Get it", destination: page)
-                    case .failed(let message): Text(message).foregroundStyle(.orange).lineLimit(2)
+                    case .failed(let message): Text(message).foregroundStyle(.secondary).lineLimit(2)
                     }
                 }
                 Text("FnSpeak only checks when you ask. The check is one request to GitHub.")

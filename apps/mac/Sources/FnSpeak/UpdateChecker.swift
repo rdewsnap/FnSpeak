@@ -38,8 +38,12 @@ final class UpdateChecker: ObservableObject {
 
     private static let releasesAPI = URL(string: "https://api.github.com/repos/rdewsnap/FnSpeak/releases?per_page=100")!
 
-    static let unreadable = "Couldn't read GitHub's answer. Try again later."
-    static let noAnswer = "GitHub didn't answer."
+    /// Every failure but GitHub's rate limit says this: no network, a 404
+    /// (the repo isn't public yet), a server error, an answer that doesn't
+    /// read. The reason goes to the log.
+    static let unavailable = "Couldn't check for updates right now. Try again later."
+    static let unreadable = unavailable
+    static let noAnswer = unavailable
 
     func check() {
         guard state != .checking else { return }
@@ -49,7 +53,7 @@ final class UpdateChecker: ObservableObject {
         URLSession.shared.dataTask(with: request) { data, response, error in
             let result: State
             if let error {
-                result = .failed(error.localizedDescription)
+                result = Self.outcome(error: error)
             } else if let http = response as? HTTPURLResponse {
                 result = Self.outcome(status: http.statusCode,
                                       resetHeader: http.value(forHTTPHeaderField: "X-RateLimit-Reset"),
@@ -61,6 +65,12 @@ final class UpdateChecker: ObservableObject {
         }.resume()
     }
 
+    /// No answer at all: no network, a timeout, a refused connection.
+    static func outcome(error: Error) -> State {
+        Log.info("Update check: no answer (\((error as NSError).domain) \((error as NSError).code))")
+        return .failed(unavailable)
+    }
+
     /// What one answer from GitHub means. `resetHeader` is GitHub's
     /// `X-RateLimit-Reset`, seconds since 1970.
     static func outcome(status: Int, resetHeader: String?, data: Data?, running: String, now: Date) -> State {
@@ -68,10 +78,13 @@ final class UpdateChecker: ObservableObject {
         case 200:
             guard let data, let list = releases(from: data) else { return .failed(unreadable) }
             return state(for: list, running: running)
-        case 403, 429:
+        case 429:
+            return .failed(busy(resetHeader: resetHeader, now: now))
+        case 403 where resetHeader != nil:
             return .failed(busy(resetHeader: resetHeader, now: now))
         default:
-            return .failed(noAnswer)
+            Log.info("Update check: HTTP \(status)")
+            return .failed(unavailable)
         }
     }
 

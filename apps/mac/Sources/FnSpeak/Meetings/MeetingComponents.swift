@@ -368,7 +368,7 @@ struct MeetingSummaryModelNotice: View {
             case .unpacking:
                 ProgressView().controlSize(.small)
             case .failed(let message):
-                Text("Download failed. \(message)").font(.callout).foregroundStyle(.orange)
+                Text(message).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try again") { downloader.download(item) }.controlSize(.small)
             case .idle:

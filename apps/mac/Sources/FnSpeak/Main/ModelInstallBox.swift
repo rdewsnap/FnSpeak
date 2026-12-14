@@ -75,9 +75,13 @@ struct ModelInstallBox: View {
                 Text("\(Int(fraction * 100))%").monospacedDigit().foregroundStyle(.secondary)
                 Button("Cancel") { downloader.cancel(items) }
             }
+            if let message = downloader.failure(of: items) {
+                Text(message).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 6) {
-                Text("Download failed. \(message)").font(.callout).foregroundStyle(.orange)
+                Text(message).font(.callout).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try Again", action: install)
             }

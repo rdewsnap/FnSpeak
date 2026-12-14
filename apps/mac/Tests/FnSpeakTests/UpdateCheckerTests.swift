@@ -178,7 +178,7 @@ final class UpdateCheckerTests: XCTestCase {
 
     func testRateLimitSaysGitHubIsBusy() {
         let now = Date(timeIntervalSince1970: 1_000_000)
-        XCTAssertEqual(UpdateChecker.outcome(status: 403, resetHeader: nil, data: nil, running: "1.0.0", now: now),
+        XCTAssertEqual(UpdateChecker.outcome(status: 429, resetHeader: nil, data: nil, running: "1.0.0", now: now),
                        .failed("GitHub is busy. Try again in a few minutes."))
         XCTAssertEqual(UpdateChecker.outcome(status: 429, resetHeader: "1000600", data: nil, running: "1.0.0", now: now),
                        .failed("GitHub is busy. Try again in 10 minutes."))
@@ -186,5 +186,22 @@ final class UpdateCheckerTests: XCTestCase {
                        .failed("GitHub is busy. Try again in a minute."))
         XCTAssertEqual(UpdateChecker.outcome(status: 500, resetHeader: nil, data: nil, running: "1.0.0", now: now),
                        .failed(UpdateChecker.noAnswer))
+    }
+
+    /// The repo isn't public yet: GitHub answers 404. Any failure reads the
+    /// same calm line, never GitHub's or the system's words.
+    func testA404OrNoNetworkSaysItCouldntCheck() {
+        let now = Date()
+        for status in [404, 401, 403, 500, 502] {
+            XCTAssertEqual(UpdateChecker.outcome(status: status, resetHeader: nil, data: json(#"{"message": "Not Found"}"#),
+                                                 running: "1.0.0-beta.1", now: now),
+                           .failed("Couldn't check for updates right now. Try again later."), "\(status)")
+        }
+        XCTAssertEqual(UpdateChecker.outcome(status: 200, resetHeader: nil, data: json("<html>"), running: "1.0.0-beta.1", now: now),
+                       .failed(UpdateChecker.unavailable))
+        XCTAssertFalse(UpdateChecker.unavailable.contains("GitHub"))
+        for code in [URLError.Code.notConnectedToInternet, .timedOut, .cannotFindHost, .secureConnectionFailed] {
+            XCTAssertEqual(UpdateChecker.outcome(error: URLError(code)), .failed(UpdateChecker.unavailable))
+        }
     }
 }

@@ -78,6 +78,21 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
             }
         }
 
+        /// What the user is told when the download doesn't come through
+        /// (the server says no, it's missing, or there's no connection). The
+        /// reason goes to the log only. Without the cleanup model local
+        /// cleanup uses the filter, so nothing else stops working.
+        var unavailable: String {
+            let name: String
+            switch self {
+            case .whisper, .parakeet: name = "speech model"
+            case .cleanup: name = "cleanup model"
+            case .speakers: name = "speaker model"
+            case .general: name = "summary model"
+            }
+            return "The \(name) isn't available right now. Try again later."
+        }
+
         /// What the download is saved as in the models folder.
         var fileName: String {
             switch self {
@@ -116,7 +131,14 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     /// Called on the main queue when a model is ready to use.
     var onReady: ((Item) -> Void)?
 
-    private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: .main)
+    private let configuration: URLSessionConfiguration
+    private lazy var session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+
+    /// `configuration` lets a test answer the requests itself.
+    init(configuration: URLSessionConfiguration = .default) {
+        self.configuration = configuration
+        super.init()
+    }
     private var tasks: [Item: URLSessionDownloadTask] = [:]
 
     func state(_ item: Item) -> State { states[item] ?? .idle }
@@ -197,21 +219,23 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     /// The pieces: each model, its state, and whether it's on disk.
     static func progress(_ parts: [(item: Item, state: State, present: Bool)]) -> Progress {
         if parts.allSatisfy(\.present) { return .done }
-        if let failure = parts.lazy.compactMap({ part -> String? in
-            if case .failed(let message) = part.state, !part.present { return message }
-            return nil
-        }).first {
-            return .failed(failure)
-        }
         let running = parts.contains { part in
             switch part.state {
             case .downloading, .unpacking: return !part.present
             case .idle, .failed: return false
             }
         }
+        // A model that didn't come through doesn't hide the others still
+        // coming: the bar runs over those, and the failure shows once
+        // they're done (`failure(_:)` has it meanwhile).
+        if !running, let failure = failure(parts) { return .failed(failure) }
         guard running else { return .idle }
-        let total = parts.reduce(0) { $0 + $1.item.megabytes }
-        let fetched = parts.reduce(0.0) { sum, part in
+        let counted = parts.filter { part in
+            if case .failed = part.state, !part.present { return false }
+            return true
+        }
+        let total = counted.reduce(0) { $0 + $1.item.megabytes }
+        let fetched = counted.reduce(0.0) { sum, part in
             let share: Double
             if part.present {
                 share = 1
@@ -225,6 +249,18 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
             return sum + share * Double(part.item.megabytes)
         }
         return .running(total > 0 ? fetched / Double(total) : 0)
+    }
+
+    /// The first model in `items` that didn't come through, if any.
+    func failure(of items: [Item]) -> String? {
+        Self.failure(items.map { ($0, state($0), $0.isPresent) })
+    }
+
+    static func failure(_ parts: [(item: Item, state: State, present: Bool)]) -> String? {
+        parts.lazy.compactMap { part -> String? in
+            if case .failed(let message) = part.state, !part.present { return message }
+            return nil
+        }.first
     }
 
     // MARK: - URLSessionDownloadDelegate
@@ -245,11 +281,11 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let item = item(for: downloadTask), tasks[item] === downloadTask else { return }
         if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            return fail(item, "The server answered \(http.statusCode).")
+            return fail(item, item.unavailable, detail: "HTTP \(http.statusCode)")
         }
         // A sign-in page or an error page, say from a hotel's Wi-Fi.
         if item.fileName.hasSuffix(".gguf"), !CleanupProblem.isModelFile(location) {
-            return fail(item, "What arrived isn't the model. Check your connection.")
+            return fail(item, "What arrived isn't the model. Check your connection and try again.", detail: "not a GGUF file")
         }
         // The temporary file is gone once this returns, so move it now.
         let folder = ModelLocator.modelsDirectory
@@ -259,7 +295,7 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: location, to: destination)
         } catch {
-            return fail(item, error.localizedDescription)
+            return fail(item, "Couldn't save the \(item == .cleanup ? "cleanup" : "downloaded") model on this Mac.", detail: error.localizedDescription)
         }
         tasks[item] = nil
         if item == .parakeet {
@@ -272,13 +308,14 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let item = item(for: task), tasks[item] === task else { return }
         if (error as NSError).code == NSURLErrorCancelled { return }
-        fail(item, error.localizedDescription)
+        fail(item, item.unavailable, detail: "\((error as NSError).domain) \((error as NSError).code)")
     }
 
-    private func fail(_ item: Item, _ message: String) {
+    /// `message` is for the user; `detail` only goes to the log.
+    private func fail(_ item: Item, _ message: String, detail: String? = nil) {
         tasks[item] = nil
         states[item] = .failed(message)
-        Log.error("Downloading \(item.rawValue) model failed: \(message)")
+        Log.error("Downloading \(item.rawValue) model failed: \(detail ?? message)")
     }
 
     private func finish(_ item: Item) {

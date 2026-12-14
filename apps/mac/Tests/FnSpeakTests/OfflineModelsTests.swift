@@ -190,8 +190,12 @@ final class OfflineModelsTests: XCTestCase {
     func testOneBarForTheWholeInstall() {
         XCTAssertEqual(ModelDownloader.progress([(.whisper, .idle, false), (.cleanup, .idle, false)]), .idle)
         XCTAssertEqual(ModelDownloader.progress([(.whisper, .idle, true), (.cleanup, .idle, true)]), .done)
-        XCTAssertEqual(ModelDownloader.progress([(.whisper, .failed("No connection."), false), (.cleanup, .downloading(0.5), false)]),
+        XCTAssertEqual(ModelDownloader.progress([(.whisper, .failed("No connection."), false), (.cleanup, .idle, false)]),
                        .failed("No connection."))
+        // A model that isn't available doesn't hide the one still coming.
+        XCTAssertEqual(ModelDownloader.progress([(.whisper, .downloading(0.5), false), (.cleanup, .failed("Later."), false)]),
+                       .running(0.5))
+        XCTAssertEqual(ModelDownloader.failure([(.whisper, .downloading(0.5), false), (.cleanup, .failed("Later."), false)]), "Later.")
         // Weighted by size: Whisper done (550) and cleanup half way (550 of 1,100).
         guard case .running(let fraction) = ModelDownloader.progress([(.whisper, .idle, true), (.cleanup, .downloading(0.5), false)]) else {
             return XCTFail("should be running")
