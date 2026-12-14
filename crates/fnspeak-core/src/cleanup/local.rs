@@ -59,10 +59,9 @@ pub struct LlamaServer {
     pub base_url: String,
 }
 
-/// Our own cleanup models were trained to write an empty thinking block
-/// before every answer, which the server then throws away. Telling the
-/// server not to ask for one saves those tokens on every dictation and
-/// changes no answer. Set through the environment, so a llama-server too old
+/// Our own cleanup models answer without thinking, so a thinking block
+/// would only be thrown away. Telling the server not to ask for one saves
+/// those tokens on every dictation and changes no answer. Set through the environment, so a llama-server too old
 /// to know the setting still starts. Any other model is left as it is: one
 /// used for summaries may need to think.
 fn no_thinking(model: &Path) -> Vec<(&'static str, &'static str)> {

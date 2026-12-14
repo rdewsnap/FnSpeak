@@ -2,7 +2,7 @@
 
 Copyright © 2026 Ryan Dewsnap ("the Licensor").
 
-This licence covers the FnSpeak cleanup model: every weights file the Licensor publishes under a name beginning `fnspeak-cleanup`, in any format (GGUF, safetensors, MLX, adapters), and anything derived from those files ("the Model").
+This licence covers the FnSpeak cleanup model: every weights file the Licensor publishes under a name beginning `fnspeak-cleanup`, in any format, and anything derived from those files ("the Model").
 
 It does not cover the FnSpeak source code. That is under the [GNU Affero General Public License](LICENSE). The Model is a separate work, and the AGPL gives you no rights to it.
 
@@ -34,7 +34,7 @@ To ask for a commercial licence, get in touch through fnspeak.com.
 
 Every copy of the Model, changed or not, must come with this licence and the notices below.
 
-The Model is a fine-tune of Qwen3 by Alibaba Cloud, used under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). It was changed by training it to clean up dictated text.
+The Model is based on Qwen3 by Alibaba Cloud, used under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0), and was modified by the Licensor.
 
 ## 4. Name
 
