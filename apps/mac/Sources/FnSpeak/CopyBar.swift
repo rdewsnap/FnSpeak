@@ -139,8 +139,27 @@ struct CopyBarView: View {
         textBottom > textHeight(scale) + 1
     }
 
-    /// Where the words end, relative to the top of their scroll box.
-    @State private var textBottom: CGFloat = 0
+    /// Fade the top once the words are scrolled down: `textTop` is where
+    /// they start, measured from the box's top, so it goes below zero.
+    static func fadesTop(textTop: CGFloat) -> Bool {
+        textTop < -1
+    }
+
+    /// The mask's stops: opaque, with a short fade at each end that has
+    /// words past it.
+    static func fadeStops(top: Bool, bottom: Bool) -> [Gradient.Stop] {
+        var stops: [Gradient.Stop] = []
+        if top { stops += [.init(color: .clear, location: 0), .init(color: .black, location: 0.3)] } else {
+            stops.append(.init(color: .black, location: 0))
+        }
+        if bottom { stops += [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)] } else {
+            stops.append(.init(color: .black, location: 1))
+        }
+        return stops
+    }
+
+    /// Where the words start and end, relative to the top of their scroll box.
+    @State private var textSpan = CardTextSpan()
 
     private var noteLabel: String {
         switch model.note {
@@ -183,8 +202,8 @@ struct CopyBarView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .background(GeometryReader { geo in
-                        Color.clear.preference(key: CardTextBottom.self,
-                                               value: geo.frame(in: .named(Self.textSpace)).maxY)
+                        let frame = geo.frame(in: .named(Self.textSpace))
+                        Color.clear.preference(key: CardTextSpan.Key.self, value: CardTextSpan(top: frame.minY, bottom: frame.maxY))
                     })
             }
             .coordinateSpace(name: Self.textSpace)
@@ -192,19 +211,13 @@ struct CopyBarView: View {
             // About five lines, then it scrolls.
             .frame(maxHeight: Self.textHeight(scale))
             .fixedSize(horizontal: false, vertical: true)
-            .onPreferenceChange(CardTextBottom.self) { textBottom = $0 }
-            // Longer text fades out at the bottom, so it reads as "more
-            // below" rather than a line cut in half, until the last line
-            // is in view.
+            .onPreferenceChange(CardTextSpan.Key.self) { textSpan = $0 }
+            // Longer text fades out at whichever end has more past it, so
+            // it reads as "more this way" rather than a line cut in half.
             .mask {
-                if Self.fadesBottom(textBottom: textBottom, scale: scale) {
-                    LinearGradient(stops: [.init(color: .black, location: 0),
-                                           .init(color: .black, location: 0.7),
-                                           .init(color: .clear, location: 1)],
-                                   startPoint: .top, endPoint: .bottom)
-                } else {
-                    Color.black
-                }
+                LinearGradient(stops: Self.fadeStops(top: Self.fadesTop(textTop: textSpan.top),
+                                                     bottom: Self.fadesBottom(textBottom: textSpan.bottom, scale: scale)),
+                               startPoint: .top, endPoint: .bottom)
             }
 
             HStack(spacing: 4 * scale) {
@@ -255,7 +268,12 @@ private extension CopyBarView {
     static let textSpace = "copyBarText"
 }
 
-private struct CardTextBottom: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+struct CardTextSpan: Equatable {
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+
+    struct Key: PreferenceKey {
+        static var defaultValue = CardTextSpan()
+        static func reduce(value: inout CardTextSpan, nextValue: () -> CardTextSpan) { value = nextValue() }
+    }
 }
