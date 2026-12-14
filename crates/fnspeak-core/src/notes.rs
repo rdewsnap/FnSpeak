@@ -829,9 +829,14 @@ impl NotesStore {
 /// A snippet line that only repeats the title (match marks and markdown
 /// heading or list marks aside).
 fn is_just_title(line: &str, title: &str) -> bool {
-    let bare = line.replace("**", "");
-    let bare = bare.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim();
-    !bare.is_empty() && bare.eq_ignore_ascii_case(title.trim())
+    let line = bare(line);
+    !line.is_empty() && line.eq_ignore_ascii_case(&bare(title))
+}
+
+/// A line or title with match marks and leading markdown or tag marks
+/// (`#`, `-`, `*`, `>`) off, so `#roadmap` and `# **Roadmap**` compare equal.
+fn bare(text: &str) -> String {
+    text.replace("**", "").trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim().to_string()
 }
 
 /// The snippet with lines that only repeat the title taken out, and the
@@ -848,7 +853,7 @@ fn first_words(text: &str, title: &str, max: usize) -> String {
     let line = text
         .lines()
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', '>', ' ']).trim())
-        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case(title.trim()))
+        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&bare(title)))
         .unwrap_or("");
     if line.chars().count() <= max {
         return line.to_string();
@@ -1189,6 +1194,22 @@ mod tests {
         assert!(!is_just_title("**Pricing** review went long", "Pricing review"));
         assert!(is_just_title("**Pricing** review", "Pricing review"));
         assert_eq!(without_title("# **Pricing** review", "Pricing review"), "");
+    }
+
+    /// A title written as a tag (`#roadmap`) is the same title once the
+    /// marks are off, on either side.
+    #[test]
+    fn a_tag_title_is_not_repeated_under_itself() {
+        assert!(is_just_title("**#roadmap**", "#roadmap"));
+        assert!(is_just_title("**roadmap**", "#roadmap"));
+        assert!(is_just_title("# Roadmap", "#roadmap"));
+        assert_eq!(first_words("#roadmap\n\nShip the importer first", "#roadmap", 120), "Ship the importer first");
+
+        let store = NotesStore::in_memory().unwrap();
+        store.create_note(&quick("#roadmap", "#roadmap\n\nShip the importer first")).unwrap();
+        let hits = store.search_one_per_meeting("roadmap", 50).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "Ship the importer first");
     }
 
     #[test]
