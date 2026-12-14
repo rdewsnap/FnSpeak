@@ -84,6 +84,9 @@ struct ChoiceMark: View {
             }
         }
         .frame(width: 16, height: 16)
+        // Sit on the title's line the same way picked or not: the tick has a
+        // baseline of its own and would otherwise lift the picked card's title.
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
         .accessibilityHidden(true)
     }
 }
