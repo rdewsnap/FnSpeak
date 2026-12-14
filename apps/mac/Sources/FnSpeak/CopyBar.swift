@@ -130,6 +130,10 @@ struct CopyBarView: View {
     var scale: CGFloat = 1
 
     static func width(_ scale: CGFloat) -> CGFloat { 300 * scale }
+    static func textHeight(_ scale: CGFloat) -> CGFloat { 92 * scale }
+
+    /// How tall the words are, to tell when they run past the card.
+    @State private var textHeight: CGFloat = 0
 
     private var noteLabel: String {
         switch model.note {
@@ -171,11 +175,27 @@ struct CopyBarView: View {
                     .lineSpacing(1.5 * scale)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: CardTextHeight.self, value: geo.size.height)
+                    })
             }
             .scrollIndicators(.never)
             // About five lines, then it scrolls.
-            .frame(maxHeight: 92 * scale)
+            .frame(maxHeight: Self.textHeight(scale))
             .fixedSize(horizontal: false, vertical: true)
+            .onPreferenceChange(CardTextHeight.self) { textHeight = $0 }
+            // Longer text fades out at the bottom, so it reads as "more
+            // below" rather than a line cut in half.
+            .mask {
+                if textHeight > Self.textHeight(scale) + 1 {
+                    LinearGradient(stops: [.init(color: .black, location: 0),
+                                           .init(color: .black, location: 0.7),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                } else {
+                    Color.black
+                }
+            }
 
             HStack(spacing: 4 * scale) {
                 Spacer(minLength: 0)
@@ -219,4 +239,9 @@ struct CopyBarView: View {
         .onHover { model.hovering($0) }
         .contentShape(shape)
     }
+}
+
+private struct CardTextHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
