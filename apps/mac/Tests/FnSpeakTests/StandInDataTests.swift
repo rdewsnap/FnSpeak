@@ -13,6 +13,11 @@ final class StandInDataTests: XCTestCase {
         XCTAssertEqual(ModelLocator.standInDataDirectory(environment: ["FNSPEAK_DATA_DIR": "/tmp/x"]), "/tmp/x")
     }
 
+    func testFnSpeakMigrationIsSkippedOnAStandInFolder() {
+        XCTAssertTrue(ModelLocator.runsLegacyMigration(environment: [:]))
+        XCTAssertFalse(ModelLocator.runsLegacyMigration(environment: ["FNSPEAK_DATA_DIR": "/tmp/x"]))
+    }
+
     func testSnapshotsOfTheRealDataAreRefused() {
         XCTAssertNotNil(DevTools.snapshotRefusal(environment: ["FNSPEAK_SNAPSHOTS": "/tmp/shots"]))
         XCTAssertNil(DevTools.snapshotRefusal(environment: ["FNSPEAK_SNAPSHOTS": "/tmp/shots", "FNSPEAK_DATA_DIR": "/tmp/x"]))

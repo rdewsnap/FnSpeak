@@ -13,6 +13,12 @@ enum ModelLocator {
         return dir
     }
 
+    /// The one-time move from FnSpeak reads, writes and deletes real
+    /// Keychain items and settings: never on a stand-in data folder.
+    static func runsLegacyMigration(environment: [String: String]) -> Bool {
+        standInDataDirectory(environment: environment) == nil
+    }
+
     static var supportDirectory: URL {
         // For development: keep a test run away from your real notes and history.
         if let override = ProcessInfo.processInfo.environment["FNSPEAK_DATA_DIR"], !override.isEmpty {

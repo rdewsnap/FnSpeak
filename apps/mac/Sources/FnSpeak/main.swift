@@ -8,7 +8,9 @@ import AppKit
 // (KitTip, 0.35 s). Registered, so a delay set with `defaults` still wins,
 // and before anything shows a tooltip: AppKit reads it once.
 UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 350])
-LegacyMigration.run()
+if ModelLocator.runsLegacyMigration(environment: ProcessInfo.processInfo.environment) {
+    LegacyMigration.run()
+}
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
