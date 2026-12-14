@@ -259,8 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showOffline(_ code: String) {
         let broken = engine.speechModelBroken
         overlay.showOffline(OfflineModels.message(for: broken ? OfflineModels.brokenModelCode : code)) {
-            ModelInstallWindow.show(OfflineModels.toInstall(after: code, isPresent: \.isPresent),
-                                    replacing: broken ? [.whisper] : [])
+            let items = code == OfflineModels.noModelCode
+                ? OfflineModels.forThisSetup(usesCloud: false, mode: self.prefs.mode, stored: self.prefs.speechEngine, isPresent: \.isPresent)
+                : OfflineModels.toInstall(after: code, isPresent: \.isPresent)
+            ModelInstallWindow.show(items, replacing: broken ? [.whisper] : [])
         }
     }
 
@@ -1221,7 +1223,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func downloadOfflineModels() {
-        ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+        ModelInstallWindow.show(OfflineModels.forThisSetup(usesCloud: prefs.usesCloud, mode: prefs.mode,
+                                                           stored: prefs.speechEngine, isPresent: \.isPresent))
     }
 
     @objc private func togglePause() {

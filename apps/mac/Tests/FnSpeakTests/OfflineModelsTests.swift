@@ -47,6 +47,17 @@ final class OfflineModelsTests: XCTestCase {
         XCTAssertNil(OfflineModels.blocked(hasLocalSpeech: true, cloudSignedIn: false, usesCloud: false))
     }
 
+    /// Settings, the menu and the pill offer what Home offers on Local, and
+    /// the offline backup on Cloud.
+    func testDownloadButtonsOfferWhatTheSetupNeeds() {
+        let none: (ModelDownloader.Item) -> Bool = { _ in false }
+        for mode in ["local", "filterOnly", "raw", "ownModel"] {
+            XCTAssertEqual(OfflineModels.forThisSetup(usesCloud: false, mode: mode, stored: "whisper", isPresent: none),
+                           OfflineModels.setupNeeds(usesCloud: false, mode: mode, stored: "whisper", isPresent: none), mode)
+        }
+        XCTAssertEqual(OfflineModels.forThisSetup(usesCloud: true, mode: "local", stored: "whisper", isPresent: none), OfflineModels.backup)
+    }
+
     func testOnlyLocalWithNoModelNeedsTheModels() {
         XCTAssertTrue(OfflineModels.needsModels(hasLocalSpeech: false, usesCloud: false))
         XCTAssertFalse(OfflineModels.needsModels(hasLocalSpeech: false, usesCloud: true))

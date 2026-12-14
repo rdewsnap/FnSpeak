@@ -22,7 +22,8 @@ struct GeneralTab: View {
                         Text("FnSpeak can't dictate until the models are downloaded.").foregroundStyle(.secondary)
                         Spacer()
                         Button("Download the models") {
-                            ModelInstallWindow.show(OfflineModels.toInstall(isPresent: \.isPresent))
+                            ModelInstallWindow.show(OfflineModels.forThisSetup(usesCloud: prefs.usesCloud, mode: prefs.mode,
+                                                                                stored: prefs.speechEngine, isPresent: \.isPresent))
                         }
                     }
                 }

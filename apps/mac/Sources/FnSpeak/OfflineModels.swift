@@ -18,6 +18,15 @@ enum OfflineModels {
         return items.filter { !isPresent($0) }
     }
 
+    /// What a "Download the models" button outside Home fetches: on
+    /// FnSpeak Cloud the offline backup; on Local what the setup needs, the
+    /// same as Home offers.
+    static func forThisSetup(usesCloud: Bool, mode: String, stored: String,
+                             isPresent: (ModelDownloader.Item) -> Bool) -> [ModelDownloader.Item] {
+        usesCloud ? toInstall(isPresent: isPresent)
+                  : setupNeeds(usesCloud: false, mode: mode, stored: stored, isPresent: isPresent)
+    }
+
     /// The reason a meeting gives; the engine's own word for it.
     static let meetingCode = "meeting"
     /// No speech model here and FnSpeak Cloud isn't set up.
