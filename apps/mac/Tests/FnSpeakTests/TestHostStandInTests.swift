@@ -42,6 +42,13 @@ final class TestHostStandInTests: XCTestCase {
             XCTAssertTrue(TestData.isClear(dir, realFolders: real))
         }
 
+        // A TMPDIR where the folder can't be made (it's a file) falls back too.
+        let file = temp.appendingPathComponent("a-file")
+        try Data("x".utf8).write(to: file)
+        let fallback = try XCTUnwrap(TestData.forProcess(environment: [:], testing: true, realFolders: real, temporary: file).standIn)
+        XCTAssertEqual(fallback.path, TestData.resolved(URL(fileURLWithPath: "/private/tmp/FnSpeakTests-\(getuid())-\(getpid())")).path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fallback.path))
+
         // A valid one is kept; outside tests nothing changes.
         let own = ["FNSPEAK_DATA_DIR": temp.appendingPathComponent("own").path]
         XCTAssertEqual(TestData.forProcess(environment: own, testing: true, realFolders: real, temporary: temp).standIn?.lastPathComponent, "own")

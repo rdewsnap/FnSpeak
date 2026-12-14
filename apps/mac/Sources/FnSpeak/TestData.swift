@@ -75,7 +75,18 @@ enum TestData {
         var checked = 0
         while let next = folders.popLast() {
             let (folder, depth) = next
-            let entries = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            // A folder that can't be listed can't be checked: refused. Only a
+            // stand-in that isn't made yet has nothing to check.
+            let entries: [URL]
+            do {
+                entries = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            } catch {
+                if folder == dir, !fm.fileExists(atPath: dir.path), (try? fm.destinationOfSymbolicLink(atPath: dir.path)) == nil {
+                    return nil
+                }
+                return "\(folder.path) in FNSPEAK_DATA_DIR can't be read, so it can't be checked for links to the real data. "
+                    + "Make it readable or take it out.\n"
+            }
             for entry in entries {
                 checked += 1
                 if checked > maxLinkCheckEntries || depth > maxLinkCheckDepth {
@@ -91,9 +102,13 @@ enum TestData {
                 }
                 // A hard link is the same file as another name somewhere
                 // else, which a path check can't see: refused whatever it is.
-                let attributes = try? fm.attributesOfItem(atPath: target.path)
-                let type = attributes?[.type] as? FileAttributeType
-                if type == .typeRegular, let count = attributes?[.referenceCount] as? Int, count > 1 {
+                // Anything that can't be looked at (a link to nothing, no
+                // permission) can't be checked: refused.
+                guard let attributes = try? fm.attributesOfItem(atPath: target.path) else {
+                    return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which can't be checked. Take it out.\n"
+                }
+                let type = attributes[.type] as? FileAttributeType
+                if type == .typeRegular, let count = attributes[.referenceCount] as? Int, count > 1 {
                     return "\(entry.path) in FNSPEAK_DATA_DIR is a hard link (\(count) names for one file). "
                         + "Give the stand-in its own copy.\n"
                 }
@@ -143,8 +158,9 @@ enum TestData {
         for candidate in candidates {
             guard let dir = resolvedIfPossible(candidate) else { continue }
             guard isClear(dir, realFolders: realFolders) else { continue }
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            guard isClear(dir, realFolders: realFolders) else { continue }
+            // A folder that can't be made is no stand-in either: next one.
+            guard (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+                  FileManager.default.fileExists(atPath: dir.path), isClear(dir, realFolders: realFolders) else { continue }
             return .standIn(dir)
         }
         return .refused("No temporary folder for the tests is clear of the real FnSpeak folders.\n")

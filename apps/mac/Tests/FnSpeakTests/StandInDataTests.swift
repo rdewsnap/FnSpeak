@@ -228,6 +228,26 @@ final class StandInDataTests: XCTestCase {
         XCTAssertEqual(TestData.resolved(home.appendingPathComponent("a/b/../c")).path, home.appendingPathComponent("a/c").path)
     }
 
+    /// What can't be listed or looked at can't be checked: refused, never
+    /// taken as empty.
+    func testWhatCantBeCheckedIsRefused() throws {
+        let fm = FileManager.default
+        let locked = home.appendingPathComponent("standin-locked-\(UUID().uuidString)")
+        try fm.createDirectory(at: locked.appendingPathComponent("Models"), withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.appendingPathComponent("Models").path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.appendingPathComponent("Models").path) }
+        guard case .refused = mode(locked.path) else { return XCTFail("a folder that can't be listed should be refused") }
+
+        let dangling = home.appendingPathComponent("standin-dangling-\(UUID().uuidString)")
+        try fm.createDirectory(at: dangling, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: dangling.appendingPathComponent("Models"),
+                                  withDestinationURL: home.appendingPathComponent("nowhere-\(UUID().uuidString)"))
+        guard case .refused = mode(dangling.path) else { return XCTFail("a link to nothing should be refused") }
+
+        // A stand-in not made yet is fine: there's nothing in it.
+        XCTAssertNotNil(mode(home.appendingPathComponent("not-made-\(UUID().uuidString)").path).standIn)
+    }
+
     /// A loop of links has no end: refused, never taken as written.
     func testALoopOfLinksIsRefused() throws {
         let fm = FileManager.default
