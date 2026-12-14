@@ -71,7 +71,10 @@ enum TestData {
         // safe-looking linked folder can't hold a link to a real one.
         let fm = FileManager.default
         var folders: [(url: URL, depth: Int)] = [(dir, 0)]
-        var seen: Set<String> = [dir.path.lowercased()]
+        // Folders are told apart by what they are (device and inode), not by
+        // name: on a case-sensitive disk `qa` and `QA` are two folders.
+        var seen: Set<FileID> = []
+        if let root = FileID(dir) { seen.insert(root) }
         var checked = 0
         while let next = folders.popLast() {
             let (folder, depth) = next
@@ -112,12 +115,29 @@ enum TestData {
                     return "\(entry.path) in FNSPEAK_DATA_DIR is a hard link (\(count) names for one file). "
                         + "Give the stand-in its own copy.\n"
                 }
-                if type == .typeDirectory, seen.insert(target.path.lowercased()).inserted {
+                if type == .typeDirectory {
+                    guard let id = FileID(target) else {
+                        return "\(entry.path) in FNSPEAK_DATA_DIR can't be checked. Take it out.\n"
+                    }
+                    guard seen.insert(id).inserted else { continue }
                     folders.append((target, depth + 1))
                 }
             }
         }
         return nil
+    }
+
+    /// A file or folder as the disk knows it, whatever it's called.
+    struct FileID: Hashable {
+        let device: dev_t
+        let inode: ino_t
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+        }
     }
 
     /// How far the link check walks before it gives up and refuses.
