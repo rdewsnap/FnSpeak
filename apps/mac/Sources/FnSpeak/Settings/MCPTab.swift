@@ -48,6 +48,10 @@ struct MCPTab: View {
                                     ?? "Added. Quit and reopen \(client.label) to see it."
                                 refresh += 1
                             }
+                            .disabled(!MCPSetup.writesClientConfigs())
+                            if !MCPSetup.writesClientConfigs() {
+                                Text(MCPSetup.notOnATestRun).font(.callout).foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .id(refresh)
@@ -136,6 +140,15 @@ enum MCPSetup {
             }
         }
     }
+
+    /// The buttons that write an AI app's own config (outside the data
+    /// folder, and naming a server that would read the real data) only work
+    /// on a real run.
+    static func writesClientConfigs(_ mode: TestData.Mode = TestData.current) -> Bool {
+        TestData.allowsOutsideWrites(mode)
+    }
+
+    static let notOnATestRun = "Not on a test run. Copy the setup below by hand if you need it."
 
     /// A config was just written: look again next time.
     static func forgetConnected() {
@@ -245,7 +258,10 @@ enum MCPSetup {
 
         /// Add the server to the app's config, keeping everything else in it
         /// and a copy of the file as it was. Returns what went wrong, if anything.
-        func add(allowWrite: Bool) -> String? {
+        func add(allowWrite: Bool, mode: TestData.Mode = TestData.current) -> String? {
+            // A test run's server would point at the real data: the config
+            // is the real AI app's, and a test run never writes it.
+            guard MCPSetup.writesClientConfigs(mode) else { return MCPSetup.notOnATestRun }
             guard canAddForYou, let file = configFile else { return "FnSpeak can't set this one up for you. Paste the snippet in by hand." }
             var config: [String: Any] = [:]
             if let data = try? Data(contentsOf: file), !data.isEmpty {
