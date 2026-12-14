@@ -1264,8 +1264,10 @@ extension AppDelegate: NSMenuDelegate {
         let status: String
         switch engine.status {
         case .loading: status = "Loading speech model…"
-        case .ready where engine.needsModels: status = "Download the models to dictate"
-        case .ready: status = prefs.triggerStyle == "toggle" ? "Ready — press \(key) to dictate" : "Ready — hold \(key) to dictate"
+        case .ready:
+            // Only asked without a model: it reads the Keychain.
+            let blocked = engine.lacksLocalSpeech ? engine.blockedReason : nil
+            status = OfflineModels.menuStatus(blocked: blocked, toggle: prefs.triggerStyle == "toggle", key: key)
         case .failed(let message): status = "Problem: \(message)"
         }
         let open = NSMenuItem(title: "Open FnSpeak", action: #selector(openHome), keyEquivalent: "")

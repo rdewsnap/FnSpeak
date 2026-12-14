@@ -57,6 +57,16 @@ enum OfflineModels {
         return .cloudOnly
     }
 
+    /// The menu's status line once the engine is up. `blocked` is the
+    /// `blocked` reason, if any: then it says what would let it dictate.
+    static func menuStatus(blocked: String?, toggle: Bool, key: String) -> String {
+        switch blocked {
+        case nil: return toggle ? "Ready — press \(key) to dictate" : "Ready — hold \(key) to dictate"
+        case noModelCode?: return "Download the models to dictate"
+        default: return "Sign in, or download the models, to dictate"
+        }
+    }
+
     /// Whether the engine will load a speech model from disk.
     static func speechOnDisk(whisper: URL?, parakeet: URL?, stored: String) -> Bool {
         if case .cloudOnly = speech(whisper: whisper, parakeet: parakeet, stored: stored, usesCloud: false) { return false }

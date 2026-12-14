@@ -214,4 +214,14 @@ final class OfflineModelsTests: XCTestCase {
         XCTAssertFalse(EngineController.lacksLocalSpeech(status: .ready, loaded: true, onDisk: { false }))
         XCTAssertFalse(EngineController.lacksLocalSpeech(status: .failed("x"), loaded: false, onDisk: { false }))
     }
+
+    /// The menu never says Ready when a key press would be refused.
+    func testTheMenuSaysWhatWouldLetItDictate() {
+        XCTAssertEqual(OfflineModels.menuStatus(blocked: nil, toggle: false, key: "fn"), "Ready — hold fn to dictate")
+        XCTAssertEqual(OfflineModels.menuStatus(blocked: nil, toggle: true, key: "fn"), "Ready — press fn to dictate")
+        XCTAssertEqual(OfflineModels.menuStatus(blocked: OfflineModels.noModelCode, toggle: false, key: "fn"), "Download the models to dictate")
+        // Cloud chosen, signed out, no models here.
+        let signedOut = OfflineModels.blocked(hasLocalSpeech: false, cloudSignedIn: false, usesCloud: true)
+        XCTAssertEqual(OfflineModels.menuStatus(blocked: signedOut, toggle: false, key: "fn"), "Sign in, or download the models, to dictate")
+    }
 }
