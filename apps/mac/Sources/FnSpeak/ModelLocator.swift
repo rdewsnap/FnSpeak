@@ -7,6 +7,12 @@ import Foundation
 /// ~/Library/Application Support/FnSpeak/Models (scripts/fetch-models.sh
 /// puts them there).
 enum ModelLocator {
+    /// The stand-in data folder a developer run was given, if any.
+    static func standInDataDirectory(environment: [String: String]) -> String? {
+        guard let dir = environment["FNSPEAK_DATA_DIR"], !dir.isEmpty else { return nil }
+        return dir
+    }
+
     static var supportDirectory: URL {
         // For development: keep a test run away from your real notes and history.
         if let override = ProcessInfo.processInfo.environment["FNSPEAK_DATA_DIR"], !override.isEmpty {

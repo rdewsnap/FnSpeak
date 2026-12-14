@@ -8,7 +8,8 @@ import SwiftUI
 /// in the UI. They let the build be checked without a person at the keyboard.
 ///
 ///   FNSPEAK_SNAPSHOTS=/some/dir   draw every page of the main window to PNGs
-///                                 there (light and dark), then quit
+///                                 there (light and dark), then quit; needs
+///                                 FNSPEAK_DATA_DIR, except with SNAPSHOT_ONLY=pill
 ///   FNSPEAK_SELFTEST=clip.wav     with the above: also run that 16 kHz mono
 ///                                 WAV through the loaded engine and write the
 ///                                 result to selftest.txt
@@ -31,14 +32,30 @@ import SwiftUI
 ///   FNSPEAK_NOTES_QUERY=word     with FNSPEAK_SNAPSHOTS: draw the Notes page searching for that
 ///   FNSPEAK_FIX_CLEANUP=1         with FNSPEAK_SNAPSHOTS: press the button that fixes AI cleanup
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
-///                                 (see ModelLocator), to leave real data alone
+///                                 (see ModelLocator), to leave real data alone;
+///                                 also keeps its own Keychain items and log,
+///                                 and skips the FnSpeak migration
 enum DevTools {
     static var snapshotDirectory: URL? {
         ProcessInfo.processInfo.environment["FNSPEAK_SNAPSHOTS"].map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    /// Why these snapshots won't be drawn, or nil to go ahead. Every page
+    /// but the pill's reads stored notes, meetings and dictations, and those
+    /// must never come from the real data folder into a picture.
+    static func snapshotRefusal(environment: [String: String]) -> String? {
+        if environment["FNSPEAK_SNAPSHOT_ONLY"] == "pill" { return nil }
+        if ModelLocator.standInDataDirectory(environment: environment) != nil { return nil }
+        return "Snapshots need FNSPEAK_DATA_DIR set to a stand-in data folder, so no real notes, meetings or dictations end up in the pictures.\n"
+    }
+
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if let refusal = snapshotRefusal(environment: ProcessInfo.processInfo.environment) {
+            try? refusal.write(to: directory.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+            FileHandle.standardError.write(Data(refusal.utf8))
+            return NSApp.terminate(nil)
+        }
         // What a normal launch with these settings would open (AppDelegate:
         // onboarding until it's been finished once), and which build this is.
         let opens = Preferences.shared.onboarded ? "home" : "onboarding"
