@@ -8,8 +8,9 @@ import SwiftUI
 /// in the UI. They let the build be checked without a person at the keyboard.
 ///
 ///   FNSPEAK_SNAPSHOTS=/some/dir   draw every page of the main window to PNGs
-///                                 there (light and dark), then quit; needs
-///                                 FNSPEAK_DATA_DIR, except with SNAPSHOT_ONLY=pill
+///                                 there (light and dark), then quit; always
+///                                 needs FNSPEAK_DATA_DIR, and a folder outside
+///                                 the real FnSpeak, FnSpeak and log folders
 ///   FNSPEAK_SELFTEST=clip.wav     with the above: also run that 16 kHz mono
 ///                                 WAV through the loaded engine and write the
 ///                                 result to selftest.txt
@@ -37,7 +38,7 @@ import SwiftUI
 ///                                 and skips the FnSpeak migration
 enum DevTools {
     static var snapshotDirectory: URL? {
-        ProcessInfo.processInfo.environment["FNSPEAK_SNAPSHOTS"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        TestData.snapshotFolder(ProcessInfo.processInfo.environment)
     }
 
     /// Why these snapshots won't be drawn, or nil to go ahead. Every page
@@ -49,12 +50,15 @@ enum DevTools {
     }
 
     static func run(engine: EngineController, indexer: PersonalIndexer, into directory: URL) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if let refusal = snapshotRefusal(environment: ProcessInfo.processInfo.environment) {
-            try? refusal.write(to: directory.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+            if TestData.refusalNoteFolder(environment: ProcessInfo.processInfo.environment) != nil {
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try? refusal.write(to: directory.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+            }
             FileHandle.standardError.write(Data(refusal.utf8))
             return NSApp.terminate(nil)
         }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // What a normal launch with these settings would open (AppDelegate:
         // onboarding until it's been finished once), and which build this is.
         let opens = Preferences.shared.onboarded ? "home" : "onboarding"

@@ -133,12 +133,59 @@ final class StandInDataTests: XCTestCase {
     }
 
     func testSnapshotsOfTheRealDataAreRefused() {
-        let shots = ["FNSPEAK_SNAPSHOTS": "/tmp/shots"]
-        XCTAssertNotNil(TestData.launchRefusal(environment: shots, mode: .real))
-        XCTAssertNil(TestData.launchRefusal(environment: shots, mode: mode(home.appendingPathComponent("x").path)))
-        // The pill and its cards read no data, so they can still be drawn for artwork.
-        XCTAssertNil(TestData.launchRefusal(environment: shots.merging(["FNSPEAK_SNAPSHOT_ONLY": "pill"]) { $1 }, mode: .real))
-        XCTAssertNotNil(TestData.launchRefusal(environment: shots.merging(["FNSPEAK_SNAPSHOT_ONLY": "pill"]) { $1 },
-                                               mode: .refused("no")))
+        let shots = ["FNSPEAK_SNAPSHOTS": home.appendingPathComponent("shots").path]
+        let standIn = mode(home.appendingPathComponent("x").path)
+        XCTAssertNotNil(TestData.launchRefusal(environment: shots, mode: .real, realFolders: real))
+        XCTAssertNil(TestData.launchRefusal(environment: shots, mode: standIn, realFolders: real))
+        // The pill's snapshots too: a launch without a stand-in migrates,
+        // logs and uses the Keychain for real.
+        let pill = shots.merging(["FNSPEAK_SNAPSHOT_ONLY": "pill"]) { $1 }
+        XCTAssertNotNil(TestData.launchRefusal(environment: pill, mode: .real, realFolders: real))
+        XCTAssertNotNil(TestData.launchRefusal(environment: pill, mode: .refused("no"), realFolders: real))
+        XCTAssertNil(TestData.launchRefusal(environment: pill, mode: standIn, realFolders: real))
+    }
+
+    /// The pictures (and refused.txt) never go into a real folder.
+    func testASnapshotFolderInARealFolderIsRefused() throws {
+        let standIn = mode(home.appendingPathComponent("x").path)
+        let support = home.appendingPathComponent("Library/Application Support")
+        let link = home.appendingPathComponent("shots-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: support.appendingPathComponent("FnSpeak"))
+        for folder in [support.appendingPathComponent("FnSpeak/shots"),
+                       support.appendingPathComponent("FnSpeak"),
+                       home.appendingPathComponent("Library/Logs/FnSpeak/shots"),
+                       support,                                   // holds the real folder
+                       link, link.appendingPathComponent("new")] {
+            XCTAssertFalse(TestData.isSafeSnapshotFolder(folder, realFolders: real), folder.path)
+            XCTAssertNotNil(TestData.launchRefusal(environment: ["FNSPEAK_SNAPSHOTS": folder.path], mode: standIn, realFolders: real),
+                            folder.path)
+        }
+        XCTAssertTrue(TestData.isSafeSnapshotFolder(home.appendingPathComponent("shots"), realFolders: real))
+    }
+
+    /// A refusal is noted beside the pictures only when that folder is safe;
+    /// with both paths in the real folder it goes to stderr alone.
+    func testARefusalIsNeverWrittenIntoARealFolder() {
+        let realShots = home.appendingPathComponent("Library/Application Support/FnSpeak/shots").path
+        let both = ["FNSPEAK_DATA_DIR": home.appendingPathComponent("Library/Application Support/FnSpeak").path,
+                    "FNSPEAK_SNAPSHOTS": realShots]
+        guard case .refused = mode(both["FNSPEAK_DATA_DIR"]) else { return XCTFail("the real folder should be refused") }
+        XCTAssertNil(TestData.refusalNoteFolder(environment: both, realFolders: real))
+        let safe = ["FNSPEAK_SNAPSHOTS": home.appendingPathComponent("shots").path]
+        XCTAssertEqual(TestData.refusalNoteFolder(environment: safe, realFolders: real)?.lastPathComponent, "shots")
+        XCTAssertNil(TestData.refusalNoteFolder(environment: [:], realFolders: real))
+    }
+
+    /// Set but empty is refused, and DevTools reads it the same way (no
+    /// snapshot folder), so it can't draw from wherever the app started.
+    func testABlankSnapshotFolderIsRefused() {
+        let standIn = mode(home.appendingPathComponent("x").path)
+        for blank in ["", " "] {
+            let env = ["FNSPEAK_SNAPSHOTS": blank]
+            XCTAssertNotNil(TestData.launchRefusal(environment: env, mode: standIn, realFolders: real))
+            XCTAssertNotNil(TestData.launchRefusal(environment: env, mode: .real, realFolders: real))
+            XCTAssertNil(TestData.snapshotFolder(env))
+            XCTAssertNil(TestData.refusalNoteFolder(environment: env, realFolders: real))
+        }
     }
 }

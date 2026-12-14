@@ -9,8 +9,8 @@ import AppKit
 let environment = ProcessInfo.processInfo.environment
 if let refusal = TestData.launchRefusal(environment: environment, mode: TestData.current) {
     FileHandle.standardError.write(Data(refusal.utf8))
-    if let shots = environment["FNSPEAK_SNAPSHOTS"], !shots.isEmpty {
-        let dir = URL(fileURLWithPath: shots, isDirectory: true)
+    // Leave a note beside the pictures, unless that folder is itself real.
+    if let dir = TestData.refusalNoteFolder(environment: environment) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? refusal.write(to: dir.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
     }

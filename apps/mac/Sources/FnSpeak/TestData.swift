@@ -109,14 +109,48 @@ enum TestData {
     }
 
     /// Why this launch must stop before it touches anything, or nil to go
-    /// ahead: a stand-in that's really the real data, or snapshots (which
-    /// draw stored notes, meetings and dictations) without a stand-in. The
-    /// pill's snapshots read no data, so they may run without one.
-    static func launchRefusal(environment: [String: String], mode: Mode) -> String? {
+    /// ahead: a stand-in that's really the real data, snapshots without a
+    /// valid stand-in (every snapshot run, the pill's included: a launch
+    /// without one migrates, logs and uses the Keychain for real), or a
+    /// snapshot folder that is, or is inside, a real folder.
+    static func launchRefusal(environment: [String: String], mode: Mode,
+                              realFolders: [URL] = realFolders()) -> String? {
         if case .refused(let why) = mode { return why }
-        guard let shots = environment["FNSPEAK_SNAPSHOTS"], !shots.isEmpty,
-              environment["FNSPEAK_SNAPSHOT_ONLY"] != "pill", mode.standIn == nil else { return nil }
-        return "Snapshots need FNSPEAK_DATA_DIR set to a stand-in data folder, so no real notes, meetings or dictations end up in the pictures.\n"
+        // Set but empty is still a snapshot run asked for: refused, not
+        // quietly read as the current folder or as a normal launch.
+        if let raw = environment["FNSPEAK_SNAPSHOTS"], raw.trimmingCharacters(in: .whitespaces).isEmpty {
+            return "FNSPEAK_SNAPSHOTS is set but empty. Give it a folder of its own, or unset it.\n"
+        }
+        guard let shots = snapshotFolder(environment) else { return nil }
+        if !isSafeSnapshotFolder(shots, realFolders: realFolders) {
+            return "FNSPEAK_SNAPSHOTS is \(resolved(shots).path), which is or is inside a real FnSpeak, FnSpeak or log folder. "
+                + "Give it a folder of its own.\n"
+        }
+        if mode.standIn == nil {
+            return "Snapshots need FNSPEAK_DATA_DIR set to a stand-in data folder, so no real notes, meetings or dictations end up in the pictures.\n"
+        }
+        return nil
+    }
+
+    /// Where a refusal may be noted beside the pictures (refused.txt), or
+    /// nil for stderr only: no snapshot folder, or one that is real.
+    static func refusalNoteFolder(environment: [String: String], realFolders: [URL] = realFolders()) -> URL? {
+        guard let dir = snapshotFolder(environment), isSafeSnapshotFolder(dir, realFolders: realFolders) else { return nil }
+        return dir
+    }
+
+    /// The snapshot folder asked for, or nil when there's none to use. The
+    /// one rule DevTools and the launch check share: unset or blank is nil.
+    static func snapshotFolder(_ environment: [String: String]) -> URL? {
+        guard let raw = environment["FNSPEAK_SNAPSHOTS"], !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// Pictures and refused.txt may be written here: not a real folder,
+    /// nothing inside one, and not a folder holding one.
+    static func isSafeSnapshotFolder(_ folder: URL, realFolders: [URL] = realFolders()) -> Bool {
+        let dir = resolved(folder)
+        return !realFolders.map(resolved).contains { isSameOrInside(dir, $0) || isSameOrInside($0, dir) }
     }
 
     /// Follow symlinks in the part of the path that exists, then put back
