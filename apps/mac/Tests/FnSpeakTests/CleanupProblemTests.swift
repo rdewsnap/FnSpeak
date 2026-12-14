@@ -129,4 +129,11 @@ final class CleanupProblemTests: XCTestCase {
         XCTAssertFalse(CleanupProblem.isModelFile(try model("page.gguf", magic: "<!DO", bytes: 900)))
         XCTAssertFalse(CleanupProblem.isModelFile(folder.appendingPathComponent("gone.gguf")))
     }
+
+    /// The download and the file it's kept as: existing installs look for
+    /// this name, so it doesn't change with the URL.
+    func testTheCleanupDownloadComesFromOneURL() {
+        XCTAssertEqual(ModelDownloader.Item.cleanup.url, ModelDownloader.cleanupModelURL)
+        XCTAssertEqual(ModelDownloader.Item.cleanup.fileName, "fnspeak-cleanup-qwen3-1.7b-Q4_K_M.gguf")
+    }
 }

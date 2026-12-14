@@ -9,6 +9,11 @@ import Foundation
 final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = ModelDownloader()
 
+    /// FnSpeak's own fine-tuned cleanup model, under MODEL-LICENSE.md with
+    /// the licence text in its metadata. `CleanupProblem.downloadBytes` and
+    /// `downloadSHA256` describe this file: change them with it.
+    static let cleanupModelURL = URL(string: "https://github.com/rdewsnap/FnSpeak/releases/download/cleanup-r5/fnspeak-cleanup-qwen3-1.7b-Q4_K_M.gguf")!
+
     enum Item: String, CaseIterable, Identifiable {
         case whisper, cleanup, speakers
         /// Not offered anywhere any more: local speech is Whisper. Kept so
@@ -62,9 +67,7 @@ final class ModelDownloader: NSObject, ObservableObject, URLSessionDownloadDeleg
             case .whisper:
                 return URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin")!
             case .cleanup:
-                // FnSpeak's own fine-tune, under MODEL-LICENSE.md, with the
-                // licence text in its metadata.
-                return URL(string: "https://github.com/rdewsnap/FnSpeak/releases/download/cleanup-r5/fnspeak-cleanup-qwen3-1.7b-Q4_K_M.gguf")!
+                return ModelDownloader.cleanupModelURL
             case .general:
                 return URL(string: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")!
             case .parakeet:

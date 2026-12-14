@@ -22,7 +22,7 @@ enum CleanupProblem: Equatable, CaseIterable {
     /// The user's own model, outside this Mac, isn't set up.
     case notSetUp
 
-    /// The cleanup model at `ModelDownloader.Item.cleanup.url`: change these
+    /// The cleanup model at `ModelDownloader.cleanupModelURL`: change these
     /// with it. Only looked at once the model has failed.
     static let downloadBytes: UInt64 = 1_107_409_184
     static let downloadSHA256 = "1a297ed1a17a14f2bdeedb3ccd72de76e8295d4cb3fdf75b5091731c9c3c923d"
