@@ -126,7 +126,7 @@ final class CalendarAccountList: ObservableObject {
             ]
             return
         }
-        switch EKEventStore.authorizationStatus(for: .event) {
+        switch PersonalAccess.calendarStatus() {
         case .notDetermined: access = .notAsked
         case .fullAccess: access = .allowed
         default: access = .refused

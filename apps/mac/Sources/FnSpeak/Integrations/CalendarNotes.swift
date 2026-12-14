@@ -11,7 +11,7 @@ enum CalendarNotes {
     private static let store = EKEventStore()
 
     static var hasAccess: Bool {
-        EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        PersonalAccess.calendarStatus() == .fullAccess
     }
 
     static func link(for meeting: Meeting) -> String {

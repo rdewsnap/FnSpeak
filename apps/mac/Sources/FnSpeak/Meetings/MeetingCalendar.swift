@@ -29,12 +29,12 @@ enum MeetingCalendar {
     static let linkSearchAhead: TimeInterval = 14 * 24 * 3600
 
     static var hasAccess: Bool {
-        EKEventStore.authorizationStatus(for: .event) == .fullAccess
+        PersonalAccess.calendarStatus() == .fullAccess
     }
 
     /// Asks for calendar access if it hasn't been asked yet.
     static func requestAccessIfNeeded(_ completion: @escaping () -> Void) {
-        guard EKEventStore.authorizationStatus(for: .event) == .notDetermined else { return completion() }
+        guard PersonalAccess.calendarStatus() == .notDetermined else { return completion() }
         store.requestFullAccessToEvents { _, _ in DispatchQueue.main.async(execute: completion) }
     }
 
@@ -178,7 +178,7 @@ enum MeetingCalendar {
     /// Look for the event a meeting starting (or recording) at `now` is:
     /// by the links of the calls on screen first, then by time.
     static func lookup(at now: Date = Date(), open: Set<MeetingLink>) -> (event: Event?, outcome: Outcome) {
-        let status = EKEventStore.authorizationStatus(for: .event)
+        let status = PersonalAccess.calendarStatus()
         guard status == .fullAccess else { return (nil, .noAccess(describe(status))) }
         let near = store.events(matching: store.predicateForEvents(
             withStart: now.addingTimeInterval(-12 * 3600), end: now.addingTimeInterval(lookAhead), calendars: nil))
@@ -287,7 +287,7 @@ enum MeetingCalendar {
     /// The name in Contacts for an address, if Contacts is connected.
     /// Never asks for access.
     private static func contactName(_ email: String) -> String? {
-        guard Preferences.shared.indexContacts, CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return nil }
+        guard Preferences.shared.indexContacts, PersonalAccess.contactsStatus() == .authorized else { return nil }
         let keys = [CNContactGivenNameKey, CNContactFamilyNameKey] as [CNKeyDescriptor]
         let found = try? contacts.unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: email), keysToFetch: keys)
         return found?.lazy

@@ -405,7 +405,7 @@ final class UpcomingMeetings: ObservableObject {
 
     /// Ask macOS for the calendar, or open its settings if that was refused.
     func connectCalendar() {
-        if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+        if PersonalAccess.calendarStatus() == .notDetermined {
             MeetingCalendar.requestAccessIfNeeded { [weak self] in self?.refresh() }
         } else if !MeetingCalendar.hasAccess,
                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {

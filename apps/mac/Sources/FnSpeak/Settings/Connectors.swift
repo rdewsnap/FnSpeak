@@ -85,7 +85,7 @@ enum ContactsAccess: Equatable {
     case allowed, refused, notAsked
 
     static var current: ContactsAccess {
-        switch CNContactStore.authorizationStatus(for: .contacts) {
+        switch PersonalAccess.contactsStatus() {
         case .notDetermined: return .notAsked
         case .denied, .restricted: return .refused
         default: return .allowed
@@ -292,6 +292,7 @@ final class ConnectorsModel: ObservableObject {
         case .refused:
             Self.openPrivacy("Privacy_Contacts")
         case .notAsked, .allowed:
+            guard PersonalAccess.contactsStatus() != .denied else { return }
             contacts.requestAccess(for: .contacts) { granted, _ in
                 DispatchQueue.main.async {
                     self.contactsAccess = ContactsAccess.current

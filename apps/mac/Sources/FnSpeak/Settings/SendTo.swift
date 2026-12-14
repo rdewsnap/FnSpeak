@@ -295,7 +295,7 @@ struct MeetingsSendToSection: View {
                         Spacer()
                         Button("Allow") {
                             MeetingCalendar.requestAccessIfNeeded { calendarAccess = CalendarNotes.hasAccess }
-                            if EKEventStore.authorizationStatus(for: .event) != .notDetermined, !CalendarNotes.hasAccess,
+                            if PersonalAccess.calendarStatus() != .notDetermined, !CalendarNotes.hasAccess,
                                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
                                 NSWorkspace.shared.open(url)
                             }
