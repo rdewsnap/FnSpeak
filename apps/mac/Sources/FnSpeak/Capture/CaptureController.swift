@@ -165,7 +165,7 @@ final class CaptureController {
         let focused = Self.readFocusedRoles()
         return CaptureRules.skip(appId: appId, focusedRole: focused.role, focusedSubrole: focused.subrole,
                                  paused: settings.paused, excludedFromDictation: Preferences.shared.excludedApps,
-                                 excludedFromCapture: settings.excludedApps, privateInput: privateInput || SecureInput.isOn)
+                                 excludedFromCapture: settings.excludedApps, privateInput: privateInput || Self.readSecureInput())
     }
 
     func dictationFailed(_ error: Error, audio: [Float], context: Context) {
@@ -395,6 +395,10 @@ final class CaptureController {
 
     /// The field around the caret, as classes. Read only when the app may
     /// read the field at all; password fields are never read.
+    /// Whether some app holds secure keyboard input (a password field, the
+    /// lock screen). Replaced in tests, which mustn't depend on the screen.
+    static var readSecureInput: () -> Bool = { SecureInput.isOn }
+
     /// The bundle id of the app in front. Replaced in tests.
     static var readFrontmostApp: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
 

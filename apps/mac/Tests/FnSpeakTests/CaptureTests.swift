@@ -249,11 +249,21 @@ final class CaptureControllerTests: XCTestCase {
         CaptureController.readField = { .init(before: "mid_sentence", endsWithSpace: true, textAfter: false, target: "field") }
         CaptureController.readFocusedRoles = { ("AXTextArea", nil) }
         CaptureController.readFrontmostApp = { nil }
+        // A locked screen holds secure input, which would drop every capture.
+        CaptureController.readSecureInput = { false }
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: root)
         defaults.removePersistentDomain(forName: suite)
+        CaptureController.readSecureInput = { SecureInput.isOn }
+    }
+
+    func testSecureInputHeldElsewhereDropsTheCapture() {
+        CaptureController.readSecureInput = { true }
+        let (c, _) = controller()
+        dictate(c, app: "com.apple.Terminal")
+        XCTAssertEqual(all.count, 0)
     }
 
     private func controller() -> (CaptureController, CaptureStore) {
