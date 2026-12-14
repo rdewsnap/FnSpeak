@@ -213,8 +213,8 @@ pub(crate) fn raise_quiet(audio: &[f32]) -> std::borrow::Cow<'_, [f32]> {
     audio.iter().map(|s| (s * gain).clamp(-1.0, 1.0)).collect::<Vec<f32>>().into()
 }
 
-/// Phrases speech models are known to invent from noise, mostly picked up
-/// from video subtitles in their training data.
+/// Phrases speech models are known to invent from noise, most of them
+/// subtitle sign-offs.
 const PHANTOM_PHRASES: &[&str] = &[
     "thank you",
     "thank you.",

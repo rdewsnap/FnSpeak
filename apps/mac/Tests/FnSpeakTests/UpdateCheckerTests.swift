@@ -84,6 +84,7 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.10", than: "1.0.0-beta.9"))
         XCTAssertTrue(UpdateChecker.isNewer("1.0.0-rc.1", than: "1.0.0-beta.3"))
         XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.1", than: "1.0.0-beta"))
+        XCTAssertTrue(UpdateChecker.isNewer("1.0.0-beta.-1", than: "1.0.0-beta.0"), "-1 is text, which ranks above numbers")
         XCTAssertTrue(UpdateChecker.isNewer("1.0.1-beta.1", than: "1.0.0"))
         XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta.2", than: "1.0.0"))
         XCTAssertFalse(UpdateChecker.isNewer("1.0.0-beta.1", than: "1.0.0-beta.2"))

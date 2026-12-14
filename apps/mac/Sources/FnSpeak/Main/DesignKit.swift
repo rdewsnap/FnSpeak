@@ -13,8 +13,6 @@ import SwiftUI
 /// background or a font size of their own; they ask `Theme` for a role
 /// ("the page", "a raised panel", "a page title") and get whatever the
 /// current skin says that is.
-///
-/// The written guide, with when to use what, is docs/design-kit.md.
 struct Skin {
     /// A colour that is one thing in light mode and another in dark.
     struct Pair {

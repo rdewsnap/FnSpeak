@@ -171,7 +171,9 @@ final class UpdateChecker: ObservableObject {
             }
             if a.pre.isEmpty || b.pre.isEmpty { return !a.pre.isEmpty && b.pre.isEmpty }
             for (x, y) in zip(a.pre, b.pre) where x != y {
-                switch (Int(x), Int(y)) {
+                // SemVer numeric identifiers are digits only, so "-1" is text.
+                let digits = { (s: String) in s.allSatisfy { $0.isASCII && $0.isNumber } ? Int(s) : nil }
+                switch (digits(x), digits(y)) {
                 case let (m?, n?): return m < n
                 case (.some, nil): return true
                 case (nil, .some): return false
