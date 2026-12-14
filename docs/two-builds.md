@@ -427,6 +427,9 @@ onboarding stay as they were.
     ln "$T/FnSpeak.app/Contents/MacOS/FnSpeak" "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     # As on a new Mac: nothing to bring over from the app's old FnSpeak name.
     defaults write com.fnspeak.FnSpeak.freshcheck migratedFromFnSpeak -bool true
+    # CFFIXED_USER_HOME keeps the copy's other per-user files apart. The
+    # app finds the real folders from the user database, not from it, so
+    # it can't make the real data pass as the stand-in.
     CFFIXED_USER_HOME="$T/home" FNSPEAK_DATA_DIR="$T/data" FNSPEAK_SNAPSHOTS="$T/shots" \
         "$T/FnSpeak.app/Contents/MacOS/FnSpeakFreshCheck"
     # Afterwards: forget the copy completely, then reopen the real app.

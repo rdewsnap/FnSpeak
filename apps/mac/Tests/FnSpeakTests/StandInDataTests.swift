@@ -53,6 +53,20 @@ final class StandInDataTests: XCTestCase {
         XCTAssertNotNil(mode(support.appendingPathComponent("FnSpeak-test").path).standIn)
     }
 
+    /// CFFIXED_USER_HOME and HOME move what `homeDirectoryForCurrentUser`
+    /// and NSHomeDirectory say, but not the real folders.
+    func testTheRealHomeIgnoresTheEnvironment() {
+        let fromDatabase = String(cString: getpwuid(getuid())!.pointee.pw_dir)
+        XCTAssertEqual(TestData.realHome().path, fromDatabase)
+        XCTAssertEqual(TestData.realFolders().first?.path,
+                       fromDatabase + "/Library/Application Support/FnSpeak")
+        // This test process may itself run with a moved home; the real
+        // folders never follow it.
+        if let moved = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] {
+            XCTAssertFalse(TestData.realHome().path.hasPrefix(moved))
+        }
+    }
+
     func testFnSpeakMigrationRunsOnlyOnTheRealData() {
         XCTAssertTrue(ModelLocator.runsLegacyMigration(mode: .real))
         XCTAssertFalse(ModelLocator.runsLegacyMigration(mode: mode(home.appendingPathComponent("x").path)))

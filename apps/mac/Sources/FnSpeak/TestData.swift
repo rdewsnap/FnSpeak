@@ -19,11 +19,24 @@ enum TestData {
 
     /// The folders a stand-in may never be, or sit inside: the real data
     /// folder, the old FnSpeak one it was moved from, and the real logs.
-    static func realFolders(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+    static func realFolders(home: URL = realHome()) -> [URL] {
         let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
         return [support.appendingPathComponent("FnSpeak", isDirectory: true),
                 support.appendingPathComponent("FnSpeak", isDirectory: true),
                 home.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true)]
+    }
+
+    /// The user's home as the user database has it. Not
+    /// `homeDirectoryForCurrentUser` or HOME: both follow CFFIXED_USER_HOME
+    /// and HOME, so a test run that sets them would move the real folders
+    /// out of the way and let the real data pass as a stand-in.
+    static func realHome(uid: uid_t = getuid()) -> URL {
+        if let entry = getpwuid(uid), let dir = entry.pointee.pw_dir {
+            return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+        }
+        // No entry for this user: the system's own lookup by name, which
+        // also reads the directory service rather than the environment.
+        return URL(fileURLWithPath: NSHomeDirectoryForUser(NSUserName()) ?? "/Users/\(NSUserName())", isDirectory: true)
     }
 
     static func mode(environment: [String: String], realFolders: [URL] = realFolders()) -> Mode {
