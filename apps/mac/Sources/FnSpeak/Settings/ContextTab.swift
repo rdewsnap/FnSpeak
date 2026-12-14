@@ -100,11 +100,13 @@ struct ContextTab: View {
                 let pending = Self.suggestions.filter { suggestion in suggestion.ids.contains { !prefs.excludedApps.contains($0) } }
                 if !pending.isEmpty {
                     LabeledContent("Suggested") {
-                        HStack {
-                            ForEach(pending, id: \.name) { suggestion in
-                                Button(suggestion.name) {
-                                    for id in suggestion.ids where !prefs.excludedApps.contains(id) { prefs.excludedApps.append(id) }
-                                }
+                        // One row when the names fit, two when they don't, so
+                        // no name is cut short.
+                        ViewThatFits(in: .horizontal) {
+                            HStack { suggestionButtons(pending) }
+                            VStack(alignment: .trailing) {
+                                HStack { suggestionButtons(Array(pending.prefix((pending.count + 1) / 2))) }
+                                HStack { suggestionButtons(Array(pending.dropFirst((pending.count + 1) / 2))) }
                             }
                         }
                     }
@@ -142,6 +144,15 @@ struct ContextTab: View {
     }
 
     /// The engine may be busy with a dictation, so ask off the main thread.
+    @ViewBuilder private func suggestionButtons(_ list: [(name: String, ids: [String])]) -> some View {
+        ForEach(list, id: \.name) { suggestion in
+            Button(suggestion.name) {
+                for id in suggestion.ids where !prefs.excludedApps.contains(id) { prefs.excludedApps.append(id) }
+            }
+            .fixedSize()
+        }
+    }
+
     private func loadAppKnowledge(reload: Bool) {
         guard let core = engine.core else { return }
         DispatchQueue.global(qos: .userInitiated).async {
