@@ -133,8 +133,10 @@ struct KitSwitchStyle: ToggleStyle {
                 .fill(on ? Theme.accent : Theme.textFaint.opacity(0.4))
                 .frame(width: 34, height: 20)
                 .overlay(alignment: on ? .trailing : .leading) {
+                    // On the accent the knob takes the colour drawn on it,
+                    // so a white accent in dark mode doesn't hide a white knob.
                     Circle()
-                        .fill(Color.white)
+                        .fill(on ? Theme.onAccent : Color.white)
                         .frame(width: 16, height: 16)
                         .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
                         .padding(2)
