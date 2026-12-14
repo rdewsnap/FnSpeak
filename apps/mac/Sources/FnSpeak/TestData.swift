@@ -122,6 +122,14 @@ enum TestData {
         mode == .real
     }
 
+    /// Whether this run may read the Mac's Contacts and Calendar for
+    /// vocabulary. A stand-in run doesn't, even once onboarded with access
+    /// granted, unless FNSPEAK_STANDIN_PERSONAL_DATA=1 asks for it: a test
+    /// run's vocabulary shouldn't fill up with real names.
+    static func readsPersonalData(mode: Mode = current, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        mode == .real || (mode.standIn != nil && environment["FNSPEAK_STANDIN_PERSONAL_DATA"] == "1")
+    }
+
     /// Why this launch must stop before it touches anything, or nil to go
     /// ahead: a stand-in that's really the real data, snapshots without a
     /// valid stand-in (every snapshot run, the pill's included: a launch

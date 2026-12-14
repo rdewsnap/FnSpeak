@@ -35,7 +35,9 @@ import SwiftUI
 ///   FNSPEAK_DATA_DIR=/some/dir    use this instead of Application Support
 ///                                 (see ModelLocator), to leave real data alone;
 ///                                 also keeps its own Keychain items and log,
-///                                 and skips the FnSpeak migration
+///                                 and skips the FnSpeak migration; doesn't
+///                                 read Contacts or Calendar for vocabulary
+///   FNSPEAK_STANDIN_PERSONAL_DATA=1  with FNSPEAK_DATA_DIR: read them anyway
 enum DevTools {
     static var snapshotDirectory: URL? {
         TestData.snapshotFolder(ProcessInfo.processInfo.environment)

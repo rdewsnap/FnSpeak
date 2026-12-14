@@ -34,6 +34,7 @@ final class PersonalIndexer {
     }
 
     func indexContacts() {
+        guard TestData.readsPersonalData() else { return }
         contacts.requestAccess(for: .contacts) { granted, _ in
             guard granted else { return }
             let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactNicknameKey, CNContactOrganizationNameKey] as [CNKeyDescriptor]
@@ -49,6 +50,7 @@ final class PersonalIndexer {
     }
 
     func indexCalendar() {
+        guard TestData.readsPersonalData() else { return }
         events.requestFullAccessToEvents { granted, _ in
             guard granted else { return }
             let now = Date()
