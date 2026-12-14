@@ -8,10 +8,18 @@ import XCTest
 /// A stand-in run keeps window positions in its own settings; a real run
 /// keeps AppKit's autosave names, so existing positions survive an upgrade.
 final class WindowFramesTests: XCTestCase {
-    private let suiteName = "com.fnspeak.FnSpeak.tests.windowframes"
+    /// A path, as a stand-in's own settings are: a named suite would leave
+    /// an empty plist in ~/Library/Preferences after every run.
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("windowframes-\(UUID().uuidString)")
+    private var suiteName: String { folder.appendingPathComponent("settings").path }
 
     override func tearDown() {
-        UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testTheSettingsStayOutOfThePreferencesFolder() {
+        XCTAssertFalse(suiteName.contains("/Library/Preferences"))
+        XCTAssertTrue(suiteName.hasPrefix("/"))
     }
 
     private func window() -> NSWindow {
