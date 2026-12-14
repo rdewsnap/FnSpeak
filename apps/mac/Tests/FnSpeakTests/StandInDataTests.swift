@@ -109,6 +109,25 @@ final class StandInDataTests: XCTestCase {
             guard case .refused = mode(standIn.path) else { return XCTFail("\(folder)/link → \(target.path) should be refused") }
         }
 
+        // A settings.plist linked to the real preferences (even a domain
+        // that doesn't exist yet), a link to the Keychains, and a hard link.
+        let library = support.deletingLastPathComponent()
+        for (name, target) in [("settings.plist", library.appendingPathComponent("Preferences/com.fnspeak.FnSpeak.plist")),
+                               ("keys", library.appendingPathComponent("Keychains/new-\(UUID().uuidString)"))] {
+            let standIn = home.appendingPathComponent("standin-prefs-\(UUID().uuidString)")
+            try fm.createDirectory(at: standIn, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: standIn.appendingPathComponent(name), withDestinationURL: target)
+            guard case .refused = mode(standIn.path) else { return XCTFail("\(name) → \(target.path) should be refused") }
+        }
+        let scratchFile = home.appendingPathComponent("scratch-\(UUID().uuidString).db")
+        try Data("x".utf8).write(to: scratchFile)
+        let hard = home.appendingPathComponent("standin-hard-\(UUID().uuidString)")
+        try fm.createDirectory(at: hard.appendingPathComponent("Models"), withIntermediateDirectories: true)
+        try fm.linkItem(at: scratchFile, to: hard.appendingPathComponent("Models/model.bin"))
+        guard case .refused = mode(hard.path) else { return XCTFail("a hard link should be refused") }
+        XCTAssertTrue(real.contains { $0.lastPathComponent == "Preferences" })
+        XCTAssertTrue(real.contains { $0.lastPathComponent == "Keychains" })
+
         // Its own folders, and links to other scratch, are fine.
         let ok = home.appendingPathComponent("standin-ok")
         try fm.createDirectory(at: ok.appendingPathComponent("Models"), withIntermediateDirectories: true)

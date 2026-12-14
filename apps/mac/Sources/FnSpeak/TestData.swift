@@ -17,13 +17,17 @@ enum TestData {
         case refused(String)
     }
 
-    /// The folders a stand-in may never be, or sit inside: the real data
-    /// folder, the old FnSpeak one it was moved from, and the real logs.
+    /// The folders a stand-in may never be, sit inside or link into: the
+    /// real data folder, the old FnSpeak one it was moved from, the real
+    /// logs, and where the app's settings (every one of its defaults
+    /// domains) and Keychain items are kept.
     static func realFolders(home: URL = realHome()) -> [URL] {
         let support = home.appendingPathComponent("Library/Application Support", isDirectory: true)
         return [support.appendingPathComponent("FnSpeak", isDirectory: true),
                 support.appendingPathComponent("FnSpeak", isDirectory: true),
-                home.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true)]
+                home.appendingPathComponent("Library/Logs/FnSpeak", isDirectory: true),
+                home.appendingPathComponent("Library/Preferences", isDirectory: true),
+                home.appendingPathComponent("Library/Keychains", isDirectory: true)]
     }
 
     /// The user's home as the user database has it. Not
@@ -62,9 +66,18 @@ enum TestData {
         }
         // Links aren't followed while walking, so each is checked where it
         // points rather than walked through.
-        let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [])
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isRegularFileKey]
+        let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: Array(keys), options: [])
         while let entry = walk?.nextObject() as? URL {
-            guard (try? entry.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true else { continue }
+            let values = try? entry.resourceValues(forKeys: keys)
+            // A hard link is the same file as another name somewhere else,
+            // which a path check can't see: refused whatever it is.
+            if values?.isRegularFile == true, values?.isSymbolicLink != true,
+               let count = (try? FileManager.default.attributesOfItem(atPath: entry.path))?[.referenceCount] as? Int, count > 1 {
+                return "\(entry.path) in FNSPEAK_DATA_DIR is a hard link (\(count) names for one file). "
+                    + "Give the stand-in its own copy.\n"
+            }
+            guard values?.isSymbolicLink == true else { continue }
             let target = resolvedEntry(entry)
             for real in reals where isSameOrInside(target, real) || isSameOrInside(real, target) {
                 return "\(entry.path) in FNSPEAK_DATA_DIR leads to \(target.path), which is or holds the real folder \(real.path). "
@@ -158,7 +171,7 @@ enum TestData {
         }
         guard let shots = snapshotFolder(environment) else { return nil }
         if !isSafeSnapshotFolder(shots, realFolders: realFolders) {
-            return "FNSPEAK_SNAPSHOTS is \(shots.path), which is or is inside a real FnSpeak, FnSpeak or log folder. "
+            return "FNSPEAK_SNAPSHOTS is \(shots.path), which is, is inside or holds a real FnSpeak, settings or Keychain folder. "
                 + "Give it a folder of its own.\n"
         }
         if mode.standIn == nil {
