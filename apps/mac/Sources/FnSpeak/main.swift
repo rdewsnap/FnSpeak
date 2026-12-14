@@ -3,6 +3,19 @@
 
 import AppKit
 
+// First, before anything reads or writes: a stand-in data folder that is
+// really the real one, or snapshots without a stand-in, stop here. Nothing
+// has touched the FnSpeak folder, the Keychain or the logs yet.
+let environment = ProcessInfo.processInfo.environment
+if let refusal = TestData.launchRefusal(environment: environment, mode: TestData.current) {
+    FileHandle.standardError.write(Data(refusal.utf8))
+    if let shots = environment["FNSPEAK_SNAPSHOTS"], !shots.isEmpty {
+        let dir = URL(fileURLWithPath: shots, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? refusal.write(to: dir.appendingPathComponent("refused.txt"), atomically: true, encoding: .utf8)
+    }
+    exit(2)
+}
 // AppKit waits 1.5 s before a tooltip (`.help`, `toolTip`), long enough
 // that people think there isn't one. Match the kit's own hover labels
 // (KitTip, 0.35 s). Registered, so a delay set with `defaults` still wins,
