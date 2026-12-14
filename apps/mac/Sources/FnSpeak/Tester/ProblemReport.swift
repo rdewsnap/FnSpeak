@@ -8,7 +8,7 @@ import Foundation
 /// trace a bug, as readable files in one zip the tester sends us himself.
 /// Nothing is uploaded. Dictated text, captures and meeting content go in
 /// unredacted, as the tester agreed; secrets that open accounts (API keys,
-/// tokens, passwords, payment ids) never do. See docs/two-builds.md.
+/// tokens, passwords, payment ids) never do. See docs/build-flavors.md.
 ///
 /// Pure apart from the file system: it takes the folders to read and what
 /// the app knew when the report was asked for, so tests run it on fixtures.

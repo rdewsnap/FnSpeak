@@ -1,9 +1,9 @@
 # FnSpeak Cloud without local models
 
-FnSpeak Cloud does both speech and cleanup, so a Mac set up for Cloud should
-not need any model on disk. Until now the engine refused to start without a
-local speech model, and the local model was also the fallback when Cloud
-couldn't take a dictation. This note says how it works now.
+FnSpeak Cloud does both speech and cleanup, so a Mac set up for Cloud needs
+no model on disk. Local models are still the fallback when Cloud can't take a
+dictation, if they are installed. This page describes how the app behaves
+with and without them.
 
 ## States
 
@@ -34,7 +34,7 @@ before; only when that upload also fails does the dictation fail.
 
 ## What each screen says
 
-Onboarding (cards since the onboarding redesign):
+Onboarding:
 
 1. Welcome.
 2. "Where should FnSpeak run?" On this Mac or FnSpeak Cloud as two cards,
@@ -86,13 +86,11 @@ same offer.
 `Pipeline::offline_cleaner` holds the local cleanup model, loaded beside
 FnSpeak Cloud when it is on disk (`set_offline_cleanup` in the FFI). When
 the host can't take a dictation, the fallback cleans with it in local mode;
-with none loaded it stays filter-only. This is the only change in
-`pipeline.rs`. The Cloud server's copy of the core needs the same lines at
-its next sync, though it never takes this path. Keeping the backup loaded
+with none loaded it stays filter-only. Keeping the backup loaded
 costs a running cleanup server (about 1.2 GB of memory) on a Cloud Mac that
 has the model.
 
-## Engine changes
+## In the engine
 
 - `SpeechEngine::CloudOnly`: no speech model on this computer. The engine
   starts with a stand-in recognizer that always fails.
@@ -109,9 +107,6 @@ has the model.
   last dictation, cleared when one goes through.
 - `has_local_speech()` on the engine, for the shell.
 
-Nothing in `pipeline.rs`, `filter.rs`, `cleanup/` or `apps/` changes, so the
-text a dictation produces is identical.
-
 ## Meetings
 
 Meetings are transcribed on this Mac with the local speech model
@@ -122,8 +117,9 @@ when it is chosen.
 
 ## The older speech engine
 
-The engine offered beside Whisper before is gone: not in onboarding, Settings, the gallery or
-any download list, and Home never names it. Someone whose stored
+Whisper is the only local speech engine offered: Parakeet is not in
+onboarding, Settings, the gallery or any download list, and Home never names
+it. Someone whose stored
 `speechEngine` is `parakeet` keeps dictating on it (and keeps Cloud's
 offline fallback) until Whisper is on disk and loads; only then is the
 setting changed to `whisper`. Nothing is downloaded at launch: Home and
@@ -138,7 +134,7 @@ Recording isn't offered: no pill prompt, no call notification, no Record or
 Join and Record in the menu. Starting one any other way shows the offline
 pill with the install, and leaves any prompt where it was.
 
-## Out of scope
+## Not supported yet
 
 - Keeping the audio of a dictation that failed so it can be retried.
 - Smaller model variants; none exist yet.

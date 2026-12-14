@@ -9,7 +9,7 @@ import Combine
 /// The developer build's capture of each dictation: audio, the text at
 /// every step, how cleanup went, and what the user changed by hand. Fed by
 /// a few hooks in `AppDelegate`; everything is written on a serial queue to
-/// `CaptureStore`. See docs/two-builds.md.
+/// `CaptureStore`. See docs/build-flavors.md.
 final class CaptureController {
     /// The running controller, for the settings page.
     private(set) static weak var shared: CaptureController?

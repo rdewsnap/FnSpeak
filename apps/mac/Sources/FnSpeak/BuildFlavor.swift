@@ -3,10 +3,10 @@
 
 import Foundation
 
-/// Which build this is: the customer build everyone gets, the owner's
-/// developer build, which also captures his dictations on his Mac, or a
+/// Which build this is: the customer build everyone gets, the developer
+/// build, which also captures dictations on the developer's own Mac, or a
 /// tester's build, which is the customer app plus capture and Report a
-/// Problem (docs/two-builds.md). Set at compile time by scripts/build-mac.sh
+/// Problem (docs/build-flavors.md). Set at compile time by scripts/build-mac.sh
 /// (`FNSPEAK_BUILD=developer` or `tester`); there is no setting that turns a
 /// customer build into either.
 enum BuildFlavor {

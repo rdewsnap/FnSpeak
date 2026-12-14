@@ -18,7 +18,7 @@
 #
 # Environment:
 #   FNSPEAK_BUILD  customer (default), developer or tester; see
-#              docs/two-builds.md. The customer build has no capture code
+#              docs/build-flavors.md. The customer build has no capture code
 #              compiled in at all; the developer build adds the `capture`
 #              cargo feature and the FNSPEAK_CAPTURE Swift condition; the
 #              tester build adds both plus FNSPEAK_TESTER.
@@ -40,7 +40,7 @@
 #   scripts/notarize.sh build-tester/FnSpeak.app
 #   scripts/make-dmg.sh build-tester/FnSpeak.app build-tester/FnSpeak-Tester.dmg
 #   scripts/notarize.sh build-tester/FnSpeak-Tester.dmg
-# The details, and what each step needs, are in docs/two-builds.md.
+# What each flavour includes is in docs/build-flavors.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

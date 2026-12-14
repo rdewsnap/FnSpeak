@@ -31,5 +31,5 @@ windows = ["parakeet"]
 windows-whisper = ["windows", "whisper"]
 # The developer build: notes what the speech engine and cleanup model
 # returned for each dictation, for the Mac app's capture. Never in a
-# customer build; see docs/two-builds.md.
+# customer build; see docs/build-flavors.md.
 capture = []
