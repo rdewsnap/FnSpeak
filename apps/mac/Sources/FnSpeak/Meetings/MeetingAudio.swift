@@ -107,7 +107,14 @@ final class MeetingAudio: NSObject, MicLender {
             tallies = [:]
         }
 
-        try startMicEngine()
+        // Watching before the start, so a change while it starts isn't lost.
+        watchConfiguration()
+        do {
+            try startMicEngine()
+        } catch {
+            unwatchConfiguration()
+            throw error
+        }
         lock.withLock {
             isRunning = true
             run += 1
@@ -115,6 +122,9 @@ final class MeetingAudio: NSObject, MicLender {
         startPadding()
         watchOutput()
         AudioRecorder.lender = self
+        // AirPods can switch to call mode between the start and here, and the
+        // news of it was dropped while the meeting wasn't running yet.
+        if !mic.isRunning, !AudioRecorder.usesTestAudio { configurationChanged() }
     }
 
     /// Starts the mic engine as a plain microphone. The system's echo
@@ -155,6 +165,11 @@ final class MeetingAudio: NSObject, MicLender {
     private var sourceListener: AudioObjectPropertyListenerBlock?
     /// The output the mic engine was last started for.
     private var micRoute = ""
+    private var configObserver: NSObjectProtocol?
+    /// Tries left for the restart in progress, and which restart that is, so
+    /// a retry still waiting gives way to a newer change. Main queue only.
+    private var configRetries = 0
+    private var restartToken = 0
 
     private static func outputKey() -> String {
         var device = AudioDeviceID(0)
@@ -216,18 +231,80 @@ final class MeetingAudio: NSObject, MicLender {
         unwatchDataSource()
     }
 
+    /// The engine stops itself when its input changes format: AirPods
+    /// switching to or from call mode, a microphone connected or removed.
+    /// Start it again on the new format so the meeting keeps its "Me" side.
+    ///
+    /// This arrives on the engine's own queue and must not be made to wait
+    /// (see AudioRecorder), so the work is handed to the main queue.
+    private func watchConfiguration() {
+        guard configObserver == nil else { return }
+        configRetries = 0
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: mic, queue: nil
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.configurationChanged() }
+        }
+    }
+
+    private func unwatchConfiguration() {
+        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+        configObserver = nil
+    }
+
+    /// On the main queue.
+    private func configurationChanged() {
+        guard lock.withLock({ isRunning }) else { return }
+        // A real change stops the engine. Pointing the engine at the chosen
+        // microphone is announced the same way while it keeps running;
+        // answering that would reopen it for ever.
+        if mic.isRunning || AudioRecorder.usesTestAudio { return }
+        Log.info("Meeting: microphone format changed, restarting the microphone")
+        restartMic()
+    }
+
+    /// On the main queue. A Bluetooth microphone can take a moment to settle
+    /// after it switches mode, so a failed restart is tried a few more times.
+    private func restartMic(retry: Bool = false) {
+        if !retry {
+            restartToken += 1
+            configRetries = 0
+        }
+        stopMicEngine()
+        do {
+            try startMicEngine()
+            configRetries = 0
+            // Back after giving up: dictation can borrow it again.
+            if AudioRecorder.lender == nil { AudioRecorder.lender = self }
+        } catch {
+            guard configRetries < Self.restartAttempts else {
+                Log.error("Meeting: microphone didn't restart (\(error.localizedDescription))")
+                configRetries = 0
+                // A dictation now opens its own microphone instead of
+                // borrowing one that hears nothing.
+                if AudioRecorder.lender === self { AudioRecorder.lender = nil }
+                return
+            }
+            configRetries += 1
+            let started = lock.withLock { run }
+            let token = restartToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.restartToken == token,
+                      self.lock.withLock({ self.isRunning && self.run == started }) else { return }
+                self.restartMic(retry: true)
+            }
+        }
+    }
+
+    static let restartAttempts = 4
+
     /// On the main queue.
     private func outputChanged() {
         guard lock.withLock({ isRunning }) else { return }
         watchDataSource()
         guard Self.outputKey() != micRoute else { return }
         Log.info("Meeting: sound output changed, restarting the microphone")
-        stopMicEngine()
-        do {
-            try startMicEngine()
-        } catch {
-            Log.error("Meeting: microphone didn't restart after the output changed (\(error.localizedDescription))")
-        }
+        restartMic()
     }
 
     private func startEngine() throws {
@@ -250,8 +327,6 @@ final class MeetingAudio: NSObject, MicLender {
         // Off is the default, but an engine keeps the mode it was last in.
         try? input.setVoiceProcessingEnabled(false)
 
-        let format = input.outputFormat(forBus: 0)
-        micResampler = Resampler(from: format)
         // Each opening of the mic is lined up with the clock on its first
         // chunk; a buffer still in flight from the last one is dropped.
         let generation = lock.withLock { () -> Int in
@@ -260,8 +335,17 @@ final class MeetingAudio: NSObject, MicLender {
         }
         // Tapping can raise an Objective-C exception while a microphone is
         // connecting or changing mode; that must fail the start, not the app.
+        // The format is what the hardware gives right now, read after the
+        // device was picked: AirPods in call mode run at 16 or 24 kHz while
+        // the node still reports the format it was made with.
+        var switching = false
         let raised = FNSCatch {
             input.removeTap(onBus: 0)
+            guard let format = AudioRecorder.tapFormat(for: input) else {
+                switching = true
+                return
+            }
+            self.micResampler = Resampler(from: format)
             input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
                 self?.handleMic(buffer, end: AudioRecorder.end(of: buffer, at: when), generation: generation)
             }
@@ -269,6 +353,7 @@ final class MeetingAudio: NSObject, MicLender {
         }
         do {
             if let raised { throw MicFault(reason: raised.reason ?? raised.name.rawValue) }
+            if switching { throw MicFault(reason: "the microphone is still connecting") }
             try mic.start()
         } catch {
             input.removeTap(onBus: 0)
@@ -388,6 +473,7 @@ final class MeetingAudio: NSObject, MicLender {
             return taken
         }
         unwatchOutput()
+        unwatchConfiguration()
         if wasRunning { stopMicEngine() }
         stream?.stopCapture { _ in }
         if #available(macOS 14.2, *), let tap = tap as? SystemAudioTap {
