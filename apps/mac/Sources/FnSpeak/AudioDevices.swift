@@ -264,11 +264,16 @@ final class MicLevelMeter: ObservableObject {
             AudioDevices.apply(device: device, to: engine)
         }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 else { return }
         // An Objective-C exception here (a device mid-switch) would abort the app.
+        var noFormat = false
         let raised = FNSCatch {
             input.removeTap(onBus: 0)
+            // What the hardware gives now, not the node's stale format: the
+            // device may have just been switched above.
+            guard let format = AudioRecorder.tapFormat(for: input) else {
+                noFormat = true
+                return
+            }
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 guard let data = buffer.floatChannelData?[0] else { return }
                 let count = Int(buffer.frameLength)
@@ -279,7 +284,7 @@ final class MicLevelMeter: ObservableObject {
             }
             self.engine.prepare()
         }
-        guard raised == nil else { return }
+        guard raised == nil, !noFormat else { return }
         do {
             try engine.start()
             running = true

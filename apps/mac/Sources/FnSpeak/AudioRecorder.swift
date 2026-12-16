@@ -546,13 +546,7 @@ final class AudioRecorder {
                 AudioDevices.apply(device: pinned.device, to: engine)
             }
             let input = engine.inputNode
-            // What the hardware is giving, which is what a tap has to ask
-            // for. The node's own output format is fixed when the node is
-            // made and goes stale the moment the device is changed.
-            let hardware = input.inputFormat(forBus: 0)
-            // A device that's still switching reports no format.
-            guard hardware.sampleRate > 0, hardware.channelCount > 0,
-                  let format = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount) else {
+            guard let format = Self.tapFormat(for: input) else {
                 failure = NoInput()
                 return
             }
@@ -569,6 +563,21 @@ final class AudioRecorder {
             throw failure
         }
         return rate
+    }
+
+    /// The format a tap on this input has to ask for: what the hardware is
+    /// giving right now. The node's own output format is fixed when the node
+    /// is made and goes stale the moment the device changes (AirPods drop to
+    /// 16 or 24 kHz in call mode), and a tap in a stale format is refused.
+    /// Nil while a device is still switching and reports no format. Read it
+    /// right before installing the tap; it can raise like any engine call.
+    static func tapFormat(for input: AVAudioInputNode) -> AVAudioFormat? {
+        tapFormat(hardware: input.inputFormat(forBus: 0))
+    }
+
+    static func tapFormat(hardware: AVAudioFormat?) -> AVAudioFormat? {
+        guard let hardware, hardware.sampleRate > 0, hardware.channelCount > 0 else { return nil }
+        return AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount)
     }
 
     /// Take the tap off, stop the engine and let it go. Never throws, never
