@@ -378,6 +378,8 @@ enum ServerError: LocalizedError, Equatable {
     case unexpectedResponse
     /// The account's plan doesn't include this. The message says which does.
     case planRequired(message: String)
+    /// New Cloud purchases are switched off on the server for now.
+    case purchasesPaused(message: String)
     /// Anything else the server said no to, with its message.
     case rejected(status: Int, message: String)
 
@@ -401,7 +403,7 @@ enum ServerError: LocalizedError, Equatable {
             return "That server address isn't a valid URL."
         case .unexpectedResponse:
             return "The server sent something FnSpeak didn't understand. Is this a FnSpeak server?"
-        case .planRequired(let message), .rejected(_, let message):
+        case .planRequired(let message), .purchasesPaused(let message), .rejected(_, let message):
             return message.prefix(1).uppercased() + message.dropFirst()
         }
     }
@@ -417,6 +419,9 @@ enum ServerError: LocalizedError, Equatable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let body = (try? decoder.decode(Envelope.self, from: data))?.error
+        if status == 409, body?.code == "purchases_paused" {
+            return .purchasesPaused(message: body?.message ?? AccountController.purchasesPaused)
+        }
         switch status {
         case 401: return .signedOut
         case 429: return .rateLimited

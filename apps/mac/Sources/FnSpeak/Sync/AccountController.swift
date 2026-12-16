@@ -33,7 +33,10 @@ final class AccountController: ObservableObject {
     /// A delete-account request is on its way.
     @Published private(set) var deletingAccount = false
     @Published var error: String?
-    @Published var notice: String?
+    @Published var notice: String? { didSet { noticeSymbol = "checkmark.circle" } }
+    /// The symbol beside `notice`: a tick for something done, a pause for
+    /// purchases that are switched off. Set after the notice it goes with.
+    @Published var noticeSymbol = "checkmark.circle"
 
     /// Set by the app delegate at launch.
     weak var engine: EngineController?
@@ -377,13 +380,33 @@ final class AccountController: ObservableObject {
     func open(_ action: ServerClient.Plan.Action) {
         guard ServerClient.Plan.offersTeamPlans || !ServerClient.Plan.isTeamPlan(action) else { return }
         run { client in
-            let url = try await client.planLink(for: action)
+            let url: URL
+            do {
+                url = try await client.planLink(for: action)
+            } catch {
+                guard let notice = Self.purchaseNotice(for: error) else { throw error }
+                Log.info("Account: checkout refused (\(error.localizedDescription)), shown as paused")
+                self.notice = notice
+                self.noticeSymbol = "pause.circle"
+                return
+            }
             // A web page and nothing else: never a file or another app's URL scheme.
             let local = url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")
             guard url.scheme == "https" || local else { throw ServerError.unexpectedResponse }
             NSWorkspace.shared.open(url)
             self.notice = "Finish in your browser. This page updates when you come back."
         }
+    }
+
+    nonisolated static let purchasesPaused = "Cloud purchases are paused for now. Everything you already have keeps working."
+
+    /// What to say, calmly, when the server won't open a checkout because
+    /// purchases are switched off for now. Nil for anything else, which keeps
+    /// its own message: offline, signed out, a portal that failed, or a
+    /// subscriber told to use Manage billing instead.
+    nonisolated static func purchaseNotice(for error: Error) -> String? {
+        if case .purchasesPaused(let message) = error as? ServerError { return message }
+        return nil
     }
 
     func loadTeam(_ id: String, client: ServerClient) async throws {
