@@ -28,7 +28,7 @@ struct AccountTab: View {
             if let message = account.error {
                 KitSection { Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             } else if let notice = account.notice {
-                KitSection { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
+                KitSection { Label(notice, systemImage: account.noticeSymbol).foregroundStyle(.secondary) }
             }
             privacySection
             selfHostedSection

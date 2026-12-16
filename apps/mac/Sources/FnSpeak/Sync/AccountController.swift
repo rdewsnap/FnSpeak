@@ -33,7 +33,10 @@ final class AccountController: ObservableObject {
     /// A delete-account request is on its way.
     @Published private(set) var deletingAccount = false
     @Published var error: String?
-    @Published var notice: String?
+    @Published var notice: String? { didSet { noticeSymbol = "checkmark.circle" } }
+    /// The symbol beside `notice`: a tick for something done, a pause for
+    /// purchases that are switched off. Set after the notice it goes with.
+    @Published var noticeSymbol = "checkmark.circle"
 
     /// Set by the app delegate at launch.
     weak var engine: EngineController?
@@ -377,12 +380,34 @@ final class AccountController: ObservableObject {
     func open(_ action: ServerClient.Plan.Action) {
         guard ServerClient.Plan.offersTeamPlans || !ServerClient.Plan.isTeamPlan(action) else { return }
         run { client in
-            let url = try await client.planLink(for: action)
+            let url: URL
+            do {
+                url = try await client.planLink(for: action)
+            } catch {
+                guard let notice = Self.purchaseNotice(for: error) else { throw error }
+                Log.info("Account: checkout refused (\(error.localizedDescription)), shown as paused")
+                self.notice = notice
+                self.noticeSymbol = "pause.circle"
+                return
+            }
             // A web page and nothing else: never a file or another app's URL scheme.
             let local = url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")
             guard url.scheme == "https" || local else { throw ServerError.unexpectedResponse }
             NSWorkspace.shared.open(url)
             self.notice = "Finish in your browser. This page updates when you come back."
+        }
+    }
+
+    nonisolated static let purchasesPaused = "Cloud purchases are paused for now. Everything you already have keeps working."
+
+    /// What to say, calmly, when the server won't open a checkout: purchases
+    /// switched off for now, however the server puts it. Nil for problems
+    /// that are worth showing as one (offline, signed out, a server fault).
+    nonisolated static func purchaseNotice(for error: Error) -> String? {
+        switch error as? ServerError {
+        case .purchasesPaused(let message): return message
+        case .rejected(let status, _) where [403, 409, 410, 503].contains(status): return purchasesPaused
+        default: return nil
         }
     }
 
