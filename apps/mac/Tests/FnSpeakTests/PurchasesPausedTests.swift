@@ -26,14 +26,16 @@ final class PurchasesPausedTests: XCTestCase {
         XCTAssertEqual(AccountController.purchaseNotice(for: noMessage), AccountController.purchasesPaused)
     }
 
-    func testAnyCheckoutRefusalReadsAsPaused() {
-        // However the server words it, a checkout it won't open right now
-        // shouldn't look like something broke.
+    func testOnlyThePausedCodeReadsAsPaused() {
+        // A subscriber sent to Manage billing, or a portal that failed, keeps
+        // the server's own words.
         for status in [403, 409, 410, 503] {
-            let error = ServerError.from(status: status, data: body("conflict", "checkout is disabled"))
-            XCTAssertEqual(AccountController.purchaseNotice(for: error), AccountController.purchasesPaused, "\(status)")
+            let error = ServerError.from(status: status, data: body("conflict", "Use Manage billing to change your plan."))
+            XCTAssertNil(AccountController.purchaseNotice(for: error), "\(status)")
         }
-        XCTAssertEqual(AccountController.purchaseNotice(for: ServerError.from(status: 503, data: Data())), AccountController.purchasesPaused)
+        // The code only counts on the status the server sends it with.
+        XCTAssertEqual(ServerError.from(status: 401, data: body("purchases_paused", "x")), .signedOut)
+        XCTAssertNil(AccountController.purchaseNotice(for: ServerError.from(status: 500, data: body("purchases_paused", "x"))))
     }
 
     func testOtherProblemsStillShowAsErrors() {

@@ -419,7 +419,7 @@ enum ServerError: LocalizedError, Equatable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let body = (try? decoder.decode(Envelope.self, from: data))?.error
-        if body?.code == "purchases_paused" {
+        if status == 409, body?.code == "purchases_paused" {
             return .purchasesPaused(message: body?.message ?? AccountController.purchasesPaused)
         }
         switch status {

@@ -400,15 +400,13 @@ final class AccountController: ObservableObject {
 
     nonisolated static let purchasesPaused = "Cloud purchases are paused for now. Everything you already have keeps working."
 
-    /// What to say, calmly, when the server won't open a checkout: purchases
-    /// switched off for now, however the server puts it. Nil for problems
-    /// that are worth showing as one (offline, signed out, a server fault).
+    /// What to say, calmly, when the server won't open a checkout because
+    /// purchases are switched off for now. Nil for anything else, which keeps
+    /// its own message: offline, signed out, a portal that failed, or a
+    /// subscriber told to use Manage billing instead.
     nonisolated static func purchaseNotice(for error: Error) -> String? {
-        switch error as? ServerError {
-        case .purchasesPaused(let message): return message
-        case .rejected(let status, _) where [403, 409, 410, 503].contains(status): return purchasesPaused
-        default: return nil
-        }
+        if case .purchasesPaused(let message) = error as? ServerError { return message }
+        return nil
     }
 
     func loadTeam(_ id: String, client: ServerClient) async throws {
